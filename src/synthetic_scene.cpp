@@ -1,0 +1,267 @@
+#include "garlyfg/synthetic_scene.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+
+#include "garlyfg/thread_pool.hpp"
+
+namespace gfg {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979f;
+
+inline uint32_t hash3(int32_t x, int32_t y, uint32_t seed) {
+    uint32_t h = static_cast<uint32_t>(x) * 0x8da6b343u ^ static_cast<uint32_t>(y) * 0xd8163841u ^ seed * 0xcb1ab31fu;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+inline float hashF(int32_t x, int32_t y, uint32_t seed) {
+    return static_cast<float>(hash3(x, y, seed) & 0xFFFFFFu) * (1.0f / 16777215.0f);
+}
+inline float smooth(float t) { return t * t * (3.0f - 2.0f * t); }
+
+float valueNoise(float x, float y, uint32_t seed) {
+    const float fx0 = std::floor(x), fy0 = std::floor(y);
+    const int ix = static_cast<int>(fx0), iy = static_cast<int>(fy0);
+    const float fx = smooth(x - fx0), fy = smooth(y - fy0);
+    const float a = hashF(ix, iy, seed), b = hashF(ix + 1, iy, seed);
+    const float c = hashF(ix, iy + 1, seed), d = hashF(ix + 1, iy + 1, seed);
+    const float ab = a + (b - a) * fx, cd = c + (d - c) * fx;
+    return ab + (cd - ab) * fy;
+}
+
+void hsv2rgb(float h, float s, float v, float& r, float& g, float& b) {
+    h = h - std::floor(h);
+    const float hh = h * 6.0f;
+    const int i = static_cast<int>(hh) % 6;
+    const float f = hh - std::floor(hh);
+    const float p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    switch (i) {
+        case 0: r = v; g = t; b = p; break;
+        case 1: r = q; g = v; b = p; break;
+        case 2: r = p; g = v; b = t; break;
+        case 3: r = p; g = q; b = v; break;
+        case 4: r = t; g = p; b = v; break;
+        default: r = v; g = p; b = q; break;
+    }
+}
+
+struct Rng {
+    uint32_t s;
+    explicit Rng(uint32_t seed) : s(seed * 2654435761u + 0x9E3779B9u) {}
+    uint32_t next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
+    float uni(float a, float b) { return a + (b - a) * (static_cast<float>(next() & 0xFFFFFF) / 16777215.0f); }
+};
+
+struct ObjState {
+    float cx, cy, cosA, sinA;
+};
+
+inline uint8_t toByte(float v) { return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
+
+}  // namespace
+
+const char* toString(SceneType s) {
+    switch (s) {
+        case SceneType::Objects: return "objects";
+        case SceneType::Pan: return "pan";
+        case SceneType::Rotate: return "rotate";
+        case SceneType::Fast: return "fast";
+        case SceneType::SceneCut: return "scenecut";
+        default: return "?";
+    }
+}
+
+bool parseScene(const std::string& s, SceneType& out) {
+    std::string v = s;
+    for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (int i = 0; i < static_cast<int>(SceneType::Count); ++i) {
+        if (v == toString(static_cast<SceneType>(i))) {
+            out = static_cast<SceneType>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+SyntheticScene::SyntheticScene(SceneType type, int width, int height, uint32_t seed)
+    : type_(type), width_(width), height_(height), scale_(static_cast<float>(width) / 1280.0f) {
+    buildLayer(layers_[0], seed);
+    buildLayer(layers_[1], seed * 7919u + 104729u);
+}
+
+void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
+    Rng rng(seed);
+    const float s = scale_;
+    L.bgSeed = rng.next();
+    L.hue = rng.uni(0.0f, 1.0f);
+    L.objects.clear();
+
+    auto addObj = [&](int shape, float speedMin, float speedMax, float sizeMin, float sizeMax, float omegaMax) {
+        Object o{};
+        o.shape = shape;
+        o.x0 = rng.uni(0.0f, static_cast<float>(width_));
+        o.y0 = rng.uni(0.0f, static_cast<float>(height_));
+        const float ang = rng.uni(0.0f, 2.0f * kPi);
+        const float sp = rng.uni(speedMin, speedMax) * s;
+        o.vx = std::cos(ang) * sp;
+        o.vy = std::sin(ang) * sp * 0.6f;
+        o.rx = rng.uni(sizeMin, sizeMax) * s;
+        o.ry = shape == 0 ? o.rx : o.rx * rng.uni(0.4f, 1.0f);
+        o.angle0 = rng.uni(0.0f, 2.0f * kPi);
+        o.omega = rng.uni(-omegaMax, omegaMax);
+        o.texSeed = rng.next();
+        hsv2rgb(rng.uni(0.0f, 1.0f), rng.uni(0.5f, 0.9f), rng.uni(0.7f, 1.0f), o.r, o.g, o.b);
+        L.objects.push_back(o);
+    };
+
+    switch (type_) {
+        case SceneType::Objects:
+            L.panX = 1.5f * s; L.panY = 0.5f * s;
+            for (int i = 0; i < 6; ++i) addObj(i & 1, 3.0f, 10.0f, 30.0f, 90.0f, 0.02f);
+            break;
+        case SceneType::Pan:
+            L.panX = 6.0f * s; L.panY = 2.5f * s;
+            break;
+        case SceneType::Rotate: {
+            L.panX = 0.0f; L.panY = 0.0f;
+            Object disk{};
+            disk.shape = 0;
+            disk.x0 = width_ * 0.5f; disk.y0 = height_ * 0.5f;
+            disk.rx = disk.ry = height_ * 0.3f;
+            disk.omega = 0.05f;
+            disk.texSeed = rng.next();
+            hsv2rgb(L.hue + 0.5f, 0.7f, 0.95f, disk.r, disk.g, disk.b);
+            L.objects.push_back(disk);
+            Object bar{};
+            bar.shape = 1;
+            bar.x0 = 0.0f; bar.y0 = height_ * 0.8f;
+            bar.vx = 5.0f * s;
+            bar.rx = 120.0f * s; bar.ry = 18.0f * s;
+            bar.omega = 0.03f;
+            bar.texSeed = rng.next();
+            hsv2rgb(L.hue + 0.25f, 0.8f, 0.9f, bar.r, bar.g, bar.b);
+            L.objects.push_back(bar);
+            break;
+        }
+        case SceneType::Fast:
+            L.panX = 24.0f * s; L.panY = 0.0f;
+            for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
+            break;
+        case SceneType::SceneCut:
+        default:
+            L.panX = 2.0f * s; L.panY = 1.0f * s;
+            for (int i = 0; i < 4; ++i) addObj(i & 1, 2.0f, 6.0f, 40.0f, 100.0f, 0.0f);
+            break;
+    }
+}
+
+void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) const {
+    if (out.width != width_ || out.height != height_) out.resize(width_, height_);
+
+    const Layer& L = (type_ == SceneType::SceneCut)
+                         ? layers_[static_cast<int64_t>(std::floor(time + 0.5)) & 1]
+                         : layers_[0];
+    const float s = scale_;
+    const float ft = static_cast<float>(time);
+
+    std::vector<ObjState> states(L.objects.size());
+    for (size_t i = 0; i < L.objects.size(); ++i) {
+        const Object& o = L.objects[i];
+        const float margin = std::hypot(o.rx, o.ry) + 4.0f;
+        const float pw = width_ + 2.0f * margin, ph = height_ + 2.0f * margin;
+        float cx = std::fmod(o.x0 + o.vx * ft + margin, pw);
+        if (cx < 0) cx += pw;
+        float cy = std::fmod(o.y0 + o.vy * ft + margin, ph);
+        if (cy < 0) cy += ph;
+        const float a = o.angle0 + o.omega * ft;
+        states[i] = {cx - margin, cy - margin, std::cos(a), std::sin(a)};
+    }
+
+    const float panU = L.panX * ft, panV = L.panY * ft;
+    const float inv40 = 1.0f / (40.0f * s), inv10 = 1.0f / (10.0f * s), inv4 = 1.0f / (4.0f * s);
+    const float grid = 64.0f * s;
+    float baseR, baseG, baseB;
+    hsv2rgb(L.hue, 0.55f, 1.0f, baseR, baseG, baseB);
+
+    // Static HUD rectangle (tests that overlays stay sharp).
+    const int hudX0 = static_cast<int>(16 * s), hudY0 = static_cast<int>(16 * s);
+    const int hudX1 = hudX0 + static_cast<int>(220 * s), hudY1 = hudY0 + static_cast<int>(40 * s);
+    const float cellW = 8.0f * s, cellH = 12.0f * s;
+
+    auto rows = [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* d = out.row(y);
+            for (int x = 0; x < width_; ++x, d += 4) {
+                const float px = static_cast<float>(x), py = static_cast<float>(y);
+                // --- background (world space) ---
+                const float u = px + panU, v = py + panV;
+                const float n1 = valueNoise(u * inv40, v * inv40, L.bgSeed);
+                const float n2 = valueNoise(u * inv10, v * inv10, L.bgSeed + 1);
+                const float n3 = valueNoise(u * inv4, v * inv4, L.bgSeed + 2);
+                const float val = 0.55f * n1 + 0.3f * n2 + 0.15f * n3;
+                const float gu = std::fabs(u - grid * std::floor(u / grid + 0.5f));
+                const float gv = std::fabs(v - grid * std::floor(v / grid + 0.5f));
+                const float line = std::clamp(1.5f * s - std::min(gu, gv), 0.0f, 1.0f);
+                const float lum = (0.25f + 0.75f * val) * (1.0f - 0.55f * line);
+                float r = baseR * lum * (0.8f + 0.4f * n2);
+                float g = baseG * lum;
+                float b = baseB * lum * (1.2f - 0.4f * n1);
+
+                // --- objects ---
+                for (size_t i = 0; i < L.objects.size(); ++i) {
+                    const Object& o = L.objects[i];
+                    const ObjState& st = states[i];
+                    const float dx = px - st.cx, dy = py - st.cy;
+                    if (std::fabs(dx) > o.rx + o.ry + 2 || std::fabs(dy) > o.rx + o.ry + 2) continue;
+                    const float lx = dx * st.cosA + dy * st.sinA;
+                    const float ly = -dx * st.sinA + dy * st.cosA;
+                    float dist;
+                    if (o.shape == 0) {
+                        dist = std::sqrt(lx * lx + ly * ly) - o.rx;
+                    } else {
+                        const float qx = std::fabs(lx) - o.rx, qy = std::fabs(ly) - o.ry;
+                        const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+                        dist = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f);
+                    }
+                    const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                    if (cov <= 0.0f) continue;
+                    const float tn = valueNoise(lx / (6.0f * s), ly / (6.0f * s), o.texSeed);
+                    const int cxI = static_cast<int>(std::floor(lx / (14.0f * s)));
+                    const int cyI = static_cast<int>(std::floor(ly / (14.0f * s)));
+                    const float stripe = ((cxI + cyI) & 1) ? 1.0f : 0.55f;
+                    const float rim = dist > -3.0f * s ? 0.35f : 1.0f;
+                    const float k = stripe * (0.65f + 0.35f * tn) * rim;
+                    r += (o.r * k - r) * cov;
+                    g += (o.g * k - g) * cov;
+                    b += (o.b * k - b) * cov;
+                }
+
+                // --- static HUD ---
+                if (x >= hudX0 && x < hudX1 && y >= hudY0 && y < hudY1) {
+                    const int cx = static_cast<int>((x - hudX0) / cellW);
+                    const int cy = static_cast<int>((y - hudY0) / cellH);
+                    const float lxc = std::fmod(static_cast<float>(x - hudX0), cellW);
+                    const float lyc = std::fmod(static_cast<float>(y - hudY0), cellH);
+                    const bool glyph = (hash3(cx, cy, 99u) & 3u) != 0 && lxc > 1.5f * s && lxc < 6.0f * s &&
+                                       lyc > 2.0f * s && lyc < 10.0f * s;
+                    r = glyph ? 0.95f : 0.05f;
+                    g = glyph ? 0.95f : 0.07f;
+                    b = glyph ? 0.85f : 0.10f;
+                }
+                d[0] = toByte(r);
+                d[1] = toByte(g);
+                d[2] = toByte(b);
+                d[3] = 255;
+            }
+        }
+    };
+    if (pool) pool->parallelFor(height_, rows, 8);
+    else rows(0, height_);
+}
+
+}  // namespace gfg

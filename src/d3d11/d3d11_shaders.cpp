@@ -1,0 +1,367 @@
+#include "d3d11/d3d11_shaders.hpp"
+
+// The kernels mirror src/cpu/cpu_interpolator.cpp step by step. Keep them in sync.
+
+namespace gfg::d3d11shaders {
+
+const char* const kCommon = R"HLSL(
+cbuffer Params : register(b0)
+{
+    int4   gSizes;    // xy: source size, zw: destination size
+    int4   gGrid;     // xy: flow grid size, zw: parent grid size
+    int4   gMotion;   // x: block size, y: has parent, z: coarse radius, w: refine radius
+    float4 gMotionF;  // x: lambda, y: is finest level, z: hard inconsistent fraction (scene cut)
+    float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
+    float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
+};
+)HLSL";
+
+const char* const kLuma = R"HLSL(
+Texture2D<float4>  gColor : register(t0);
+RWTexture2D<float> gOut   : register(u0);
+
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.x || id.y >= (uint)gSizes.y) return;
+    float3 c = gColor.Load(int3(id.xy, 0)).rgb;
+    gOut[id.xy] = dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+)HLSL";
+
+const char* const kDown = R"HLSL(
+Texture2D<float>   gIn  : register(t0);
+RWTexture2D<float> gOut : register(u0);
+
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
+    int2 m = gSizes.xy - 1;
+    int2 s = int2(id.xy) * 2;
+    float v = gIn.Load(int3(min(s, m), 0))
+            + gIn.Load(int3(min(s + int2(1, 0), m), 0))
+            + gIn.Load(int3(min(s + int2(0, 1), m), 0))
+            + gIn.Load(int3(min(s + int2(1, 1), m), 0));
+    gOut[id.xy] = v * 0.25;
+}
+)HLSL";
+
+const char* const kMotion = R"HLSL(
+Texture2D<float>    gA      : register(t0);
+Texture2D<float>    gB      : register(t1);
+Texture2D<float4>   gParent : register(t2);
+Texture2D<float4>   gSearch : register(t3);  // propagation pass input (search result)
+RWTexture2D<float4> gOut    : register(u0);
+
+float LA(int2 p) { return gA.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
+float LB(int2 p) { return gB.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
+
+float SAD(int2 o, int2 v)
+{
+    int bs = gMotion.x;
+    float s = 0.0;
+    [loop] for (int y = 0; y < bs; ++y)
+    {
+        [loop] for (int x = 0; x < bs; ++x)
+        {
+            int2 p = o + int2(x, y);
+            s += abs(LA(p) - LB(p + v));
+        }
+    }
+    return s / (float)(bs * bs);
+}
+
+float Cost(int2 o, int2 v, float2 pred)
+{
+    return SAD(o, v) + gMotionF.x * (abs((float)v.x - pred.x) + abs((float)v.y - pred.y));
+}
+
+float2 ParentPred(uint2 id)
+{
+    if (gMotion.y == 0) return float2(0.0, 0.0);
+    return gParent.Load(int3(min(int2(id) >> 1, gGrid.zw - 1), 0)).xy * 2.0;
+}
+
+// Pass 1: integer search seeded by the parent level.
+[numthreads(8, 8, 1)]
+void SearchMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
+    int  bs = gMotion.x;
+    int2 o = int2(id.xy) * bs;
+    float2 pred = float2(0.0, 0.0);
+    int2  best = int2(0, 0);
+    float bestCost = 1e30;
+
+    if (gMotion.y != 0)
+    {
+        int2 pg = min(int2(id.xy) >> 1, gGrid.zw - 1);
+        int2 qx = int2(clamp(pg.x + ((id.x & 1u) != 0u ? 1 : -1), 0, gGrid.z - 1), pg.y);
+        int2 qy = int2(pg.x, clamp(pg.y + ((id.y & 1u) != 0u ? 1 : -1), 0, gGrid.w - 1));
+        float2 p0 = gParent.Load(int3(pg, 0)).xy * 2.0;
+        float2 p1 = gParent.Load(int3(qx, 0)).xy * 2.0;
+        float2 p2 = gParent.Load(int3(qy, 0)).xy * 2.0;
+        pred = p0;
+        int2 cands[4] = { int2(round(p0)), int2(round(p1)), int2(round(p2)), int2(0, 0) };
+        [unroll] for (int i = 0; i < 4; ++i)
+        {
+            float c = Cost(o, cands[i], pred);
+            if (c < bestCost) { bestCost = c; best = cands[i]; }
+        }
+        int  r = gMotion.w;
+        int2 center = best;
+        [loop] for (int dy = -r; dy <= r; ++dy)
+        {
+            [loop] for (int dx = -r; dx <= r; ++dx)
+            {
+                if (dx == 0 && dy == 0) continue;
+                int2 v = center + int2(dx, dy);
+                float c = Cost(o, v, pred);
+                if (c < bestCost) { bestCost = c; best = v; }
+            }
+        }
+    }
+    else
+    {
+        int R = gMotion.z;
+        [loop] for (int dy = -R; dy <= R; ++dy)
+        {
+            [loop] for (int dx = -R; dx <= R; ++dx)
+            {
+                int2 v = int2(dx, dy);
+                float c = Cost(o, v, pred);
+                if (c < bestCost) { bestCost = c; best = v; }
+            }
+        }
+    }
+
+    gOut[id.xy] = float4(float2(best), bestCost, 0.0);
+}
+
+// Pass 2: propagation - adopt a 4-neighbour vector if it matches this block better,
+// then sub-pixel refinement on the finest level.
+[numthreads(8, 8, 1)]
+void PropagateMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
+    int  bs = gMotion.x;
+    int2 o = int2(id.xy) * bs;
+    float2 pred = ParentPred(id.xy);
+    float4 own = gSearch.Load(int3(id.xy, 0));
+    int2  best = int2(own.xy);
+    float bestCost = own.z;
+    const int2 nb[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        int2 q = clamp(int2(id.xy) + nb[i], int2(0, 0), gGrid.xy - 1);
+        int2 v = int2(gSearch.Load(int3(q, 0)).xy);
+        float c = Cost(o, v, pred);
+        if (c < bestCost) { bestCost = c; best = v; }
+    }
+
+    float  c0 = SAD(o, best);
+    float2 fv = float2(best);
+    if (gMotionF.y > 0.5)
+    {
+        // Sub-pixel refinement: parabola through SAD(-1), SAD(0), SAD(+1).
+        float cl = SAD(o, best - int2(1, 0));
+        float cr = SAD(o, best + int2(1, 0));
+        float cu = SAD(o, best - int2(0, 1));
+        float cd = SAD(o, best + int2(0, 1));
+        float dxDen = cl - 2.0 * c0 + cr;
+        float dyDen = cu - 2.0 * c0 + cd;
+        if (dxDen > 1e-6) fv.x += clamp(0.5 * (cl - cr) / dxDen, -0.5, 0.5);
+        if (dyDen > 1e-6) fv.y += clamp(0.5 * (cu - cd) / dyDen, -0.5, 0.5);
+    }
+    gOut[id.xy] = float4(fv, c0, 0.0);
+}
+)HLSL";
+
+const char* const kMedian = R"HLSL(
+Texture2D<float4>   gIn  : register(t0);
+RWTexture2D<float4> gOut : register(u0);
+
+#define S2(a, b) { float lo = min(a, b); b = max(a, b); a = lo; }
+
+float Med9(float p[9])
+{
+    S2(p[1], p[2]); S2(p[4], p[5]); S2(p[7], p[8]);
+    S2(p[0], p[1]); S2(p[3], p[4]); S2(p[6], p[7]);
+    S2(p[1], p[2]); S2(p[4], p[5]); S2(p[7], p[8]);
+    S2(p[0], p[3]); S2(p[5], p[8]); S2(p[4], p[7]);
+    S2(p[3], p[6]); S2(p[1], p[4]); S2(p[2], p[5]);
+    S2(p[4], p[7]); S2(p[4], p[2]); S2(p[6], p[4]);
+    S2(p[4], p[2]);
+    return p[4];
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
+    float xs[9];
+    float ys[9];
+    int n = 0;
+    [unroll] for (int j = -1; j <= 1; ++j)
+    {
+        [unroll] for (int i = -1; i <= 1; ++i)
+        {
+            int2 q = clamp(int2(id.xy) + int2(i, j), int2(0, 0), gGrid.xy - 1);
+            float2 v = gIn.Load(int3(q, 0)).xy;
+            xs[n] = v.x;
+            ys[n] = v.y;
+            ++n;
+        }
+    }
+    float cost = gIn.Load(int3(id.xy, 0)).z;
+    gOut[id.xy] = float4(Med9(xs), Med9(ys), cost, 0.0);
+}
+)HLSL";
+
+const char* const kConsistency = R"HLSL(
+Texture2D<float4>   gFwd   : register(t0);
+Texture2D<float4>   gBwd   : register(t1);
+RWByteAddressBuffer gStats : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
+    float bs = (float)gMotion.x;
+    float4 f = gFwd.Load(int3(id.xy, 0));
+    float2 c = (float2(id.xy) + 0.5) * bs + f.xy;
+    int2 tb = clamp(int2(floor(c / bs)), int2(0, 0), gGrid.xy - 1);
+    float2 b = gBwd.Load(int3(tb, 0)).xy;
+    bool bad = length(f.xy + b) > 1.0 + 0.1 * length(f.xy);
+    uint prev;
+    gStats.InterlockedAdd(0, (uint)(saturate(f.z) * 1024.0 + 0.5), prev);
+    if (bad) gStats.InterlockedAdd(4, 1u, prev);
+}
+)HLSL";
+
+const char* const kInterp = R"HLSL(
+Texture2D<float4> gColA : register(t0);
+Texture2D<float4> gColB : register(t1);
+Texture2D<float>  gLumA : register(t2);
+Texture2D<float>  gLumB : register(t3);
+Texture2D<float4> gFwd  : register(t4);
+Texture2D<float4> gBwd  : register(t5);
+SamplerState      gLinear : register(s0);
+RWTexture2D<unorm float4> gOut   : register(u0);
+RWByteAddressBuffer       gStats : register(u1);
+
+// The 4 grid vectors around p (full-res pixels) and the bilinear weights.
+void FlowCorners(Texture2D<float4> f, float2 p, out float2 c[4], out float2 fr)
+{
+    float2 g  = p / gInterp.z - 0.5;
+    float2 g0 = floor(g);
+    fr = g - g0;
+    int2   i0 = int2(g0);
+    int2   m  = gGrid.xy - 1;
+    float  s  = gInterp.y;
+    c[0] = f.Load(int3(clamp(i0,               int2(0, 0), m), 0)).xy * s;
+    c[1] = f.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), m), 0)).xy * s;
+    c[2] = f.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), m), 0)).xy * s;
+    c[3] = f.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), m), 0)).xy * s;
+}
+
+float2 Bilerp(float2 c[4], float2 fr)
+{
+    return lerp(lerp(c[0], c[1], fr.x), lerp(c[2], c[3], fr.x), fr.y);
+}
+
+float2 FlowAt(Texture2D<float4> f, float2 p)
+{
+    float2 c[4];
+    float2 fr;
+    FlowCorners(f, p, c, fr);
+    return Bilerp(c, fr);
+}
+
+float LumAt(Texture2D<float> L, float2 p)
+{
+    int2 mi = gSizes.zw - 1;
+    p = clamp(p, float2(0.0, 0.0), float2(mi));
+    int2   i0 = int2(p);
+    float2 fr = p - float2(i0);
+    int2   i1 = min(i0 + 1, mi);
+    float a = L.Load(int3(i0, 0));
+    float b = L.Load(int3(i1.x, i0.y, 0));
+    float c = L.Load(int3(i0.x, i1.y, 0));
+    float d = L.Load(int3(i1, 0));
+    return lerp(lerp(a, b, fr.x), lerp(c, d, fr.x), fr.y);
+}
+
+float4 ColAt(Texture2D<float4> C, float2 p)
+{
+    return C.SampleLevel(gLinear, (p + 0.5) / float2(gSizes.zw), 0);
+}
+
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
+    float t  = gInterp.x;
+    float t1 = 1.0 - t;
+
+    if (gScene.x > 0.5)
+    {
+        float total    = max(1.0, (float)(gGrid.x * gGrid.y));
+        float meanCost = (float)gStats.Load(0) / 1024.0 / total;
+        float frac     = (float)gStats.Load(4) / total;
+        bool cut = meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z);
+        if (cut)
+        {
+            gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+            return;
+        }
+    }
+
+    float2 p = float2(id.xy);
+    float2 fc[4], bc[4], ffr, bfr;
+    FlowCorners(gFwd, p, fc, ffr);
+    FlowCorners(gBwd, p, bc, bfr);
+    float2 F  = Bilerp(fc, ffr);
+    float2 Bk = Bilerp(bc, bfr);
+    // Candidates: smooth (bilinear) vectors, fixed-point re-samples, zero, and the pure
+    // corner vectors (keeps foreground / background vectors separate at object edges).
+    float2 cands[13];
+    cands[0] = F;
+    cands[1] = -Bk;
+    cands[2] = FlowAt(gFwd, p - F * t);
+    cands[3] = -FlowAt(gBwd, p - Bk * t1);
+    cands[4] = float2(0.0, 0.0);
+    [unroll] for (int k = 0; k < 4; ++k)
+    {
+        cands[5 + k] = fc[k];
+        cands[9 + k] = -bc[k];
+    }
+
+    const float2 st[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };
+    float2 v = cands[0];
+    float bestErr = 1e30;
+    [loop] for (int i = 0; i < 13; ++i)
+    {
+        float2 pa = p - cands[i] * t;
+        float2 pb = p + cands[i] * t1;
+        float e = 0.0;
+        [unroll] for (int k = 0; k < 5; ++k)
+            e += abs(LumAt(gLumA, pa + st[k]) - LumAt(gLumB, pb + st[k]));
+        if (e < bestErr) { bestErr = e; v = cands[i]; }
+    }
+
+    float2 pa = p - v * t;
+    float2 pb = p + v * t1;
+    float cA = length(FlowAt(gFwd, pa) - v);
+    float cB = length(-FlowAt(gBwd, pb) - v);
+    float invTau2 = 1.0 / (gInterp.w * gInterp.w);
+    float wA = t1 / (1.0 + cA * cA * invTau2);
+    float wB = t  / (1.0 + cB * cB * invTau2);
+    if (wA + wB < 1e-3) { wA = t1; wB = t; }
+    float4 col = (ColAt(gColA, pa) * wA + ColAt(gColB, pb) * wB) / (wA + wB);
+    gOut[id.xy] = col;
+}
+)HLSL";
+
+}  // namespace gfg::d3d11shaders

@@ -1,0 +1,80 @@
+#pragma once
+// Frame generation settings shared by all backends.
+
+#include <string>
+
+namespace gfg {
+
+enum class BackendType {
+    Auto,   // D3D11 if a DX11 GPU is available, otherwise CPU
+    CPU,    // portable multi-threaded reference implementation
+    D3D11,  // compute-shader backend, vendor agnostic (NVIDIA / AMD / Intel / any FL11 GPU)
+};
+
+enum class QualityPreset {
+    Performance,  // motion on 1/4 resolution, minimal refinement
+    Balanced,     // motion on 1/2 resolution
+    Quality,      // motion on full resolution, wider refinement
+};
+
+const char* toString(BackendType b);
+const char* toString(QualityPreset q);
+bool parseBackend(const std::string& s, BackendType& out);
+bool parseQuality(const std::string& s, QualityPreset& out);
+
+// Special adapter indices for the D3D11 backend.
+inline constexpr int kAdapterAuto = -1;  // pick the most capable hardware adapter
+inline constexpr int kAdapterWarp = -2;  // Microsoft WARP software rasterizer (testing)
+
+inline constexpr int kMinMultiplier = 2;
+inline constexpr int kMaxMultiplier = 4;
+
+struct FGSettings {
+    int multiplier = 2;  // 2x .. 4x  (1 real + N-1 generated frames per real frame)
+    QualityPreset quality = QualityPreset::Balanced;
+    BackendType backend = BackendType::Auto;
+    int adapterIndex = kAdapterAuto;
+    unsigned cpuThreads = 0;  // 0 = all hardware threads
+
+    // Scene-cut detection: when motion search fails globally, generated frames
+    // fall back to the nearest real frame instead of producing ghosted blends.
+    // Calibrated with fg_quality --verbose: normal motion stays below cost 0.025 and
+    // 5% inconsistent blocks, real cuts land around cost 0.08 and > 90% inconsistent.
+    bool sceneChangeDetection = true;
+    float sceneCostThreshold = 0.04f;          // mean |dLuma| per pixel after best match
+    float sceneFractionThreshold = 0.35f;      // fraction of forward/backward-inconsistent blocks
+    float sceneHardCostThreshold = 0.15f;      // cut regardless of consistency above this
+    float sceneHardFractionThreshold = 0.70f;  // cut regardless of cost above this
+
+    // Occlusion softness (full resolution pixels) for forward/backward consistency weights.
+    float occlusionTau = 2.0f;
+
+    // D3D11: wait for the GPU after each stage and measure it (accurate stats, adds sync points).
+    // Disable for maximum throughput when frames are presented directly on the GPU.
+    bool gpuTiming = true;
+};
+
+// Resolved motion-estimation parameters for a given resolution.
+struct MotionParams {
+    int blockSize = 8;     // block edge in pixels of the level being searched
+    int levels = 1;        // number of pyramid levels (level 0 = full resolution)
+    int finestLevel = 1;   // last level searched (flow lives on this level's block grid)
+    int coarseRadius = 4;  // exhaustive search radius at the coarsest level
+    int refineRadius = 1;  // local refinement radius on finer levels
+    float lambda = 0.004f; // smoothness penalty per pixel of deviation from the parent vector
+
+    int coarsestLevel() const { return levels - 1; }
+    float flowScale() const { return static_cast<float>(1 << finestLevel); }       // level px -> full px
+    float cellSize() const { return static_cast<float>(blockSize << finestLevel); }  // full px per grid cell
+};
+
+MotionParams resolveMotionParams(const FGSettings& s, int width, int height);
+
+inline bool isSceneCut(const FGSettings& s, float meanCost, float inconsistentFraction) {
+    if (!s.sceneChangeDetection) return false;
+    if (meanCost > s.sceneHardCostThreshold) return true;
+    if (inconsistentFraction > s.sceneHardFractionThreshold) return true;
+    return meanCost > s.sceneCostThreshold && inconsistentFraction > s.sceneFractionThreshold;
+}
+
+}  // namespace gfg

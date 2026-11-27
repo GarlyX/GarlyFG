@@ -1,0 +1,58 @@
+#include "garlyfg/metrics.hpp"
+
+#include <cmath>
+
+namespace gfg {
+
+double psnr(const ImageRGBA8& a, const ImageRGBA8& b) {
+    if (a.width != b.width || a.height != b.height || a.empty()) return 0.0;
+    double se = 0.0;
+    const size_t n = static_cast<size_t>(a.width) * a.height;
+    for (size_t i = 0; i < n; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            const double d = static_cast<double>(a.pixels[i * 4 + c]) - b.pixels[i * 4 + c];
+            se += d * d;
+        }
+    }
+    const double mse = se / (static_cast<double>(n) * 3.0);
+    if (mse <= 1e-10) return 99.0;
+    return std::min(99.0, 10.0 * std::log10(255.0 * 255.0 / mse));
+}
+
+double meanAbsDiff(const ImageRGBA8& a, const ImageRGBA8& b) {
+    if (a.width != b.width || a.height != b.height || a.empty()) return 255.0;
+    double s = 0.0;
+    const size_t n = static_cast<size_t>(a.width) * a.height;
+    for (size_t i = 0; i < n; ++i)
+        for (int c = 0; c < 3; ++c) s += std::abs(static_cast<int>(a.pixels[i * 4 + c]) - b.pixels[i * 4 + c]);
+    return s / (static_cast<double>(n) * 3.0);
+}
+
+double ssim(const ImageRGBA8& a, const ImageRGBA8& b) {
+    if (a.width != b.width || a.height != b.height || a.width < 8 || a.height < 8) return 0.0;
+    auto luma = [](const uint8_t* p) { return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; };
+    constexpr double C1 = (0.01 * 255) * (0.01 * 255);
+    constexpr double C2 = (0.03 * 255) * (0.03 * 255);
+    double total = 0.0;
+    int windows = 0;
+    for (int y = 0; y + 8 <= a.height; y += 4) {
+        for (int x = 0; x + 8 <= a.width; x += 4) {
+            double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+            for (int j = 0; j < 8; ++j) {
+                for (int i = 0; i < 8; ++i) {
+                    const double la = luma(a.at(x + i, y + j));
+                    const double lb = luma(b.at(x + i, y + j));
+                    sa += la; sb += lb; saa += la * la; sbb += lb * lb; sab += la * lb;
+                }
+            }
+            const double n = 64.0;
+            const double ma = sa / n, mb = sb / n;
+            const double va = saa / n - ma * ma, vb = sbb / n - mb * mb, cov = sab / n - ma * mb;
+            total += ((2 * ma * mb + C1) * (2 * cov + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
+            ++windows;
+        }
+    }
+    return windows ? total / windows : 0.0;
+}
+
+}  // namespace gfg

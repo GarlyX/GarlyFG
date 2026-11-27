@@ -1,0 +1,115 @@
+// fg_pacing - frame pacing simulator.
+// Simulates a game delivering real frames with jitter / hitches and compares the
+// output cadence of three presentation strategies:
+//   immediate : every frame shown as soon as it is ready (no pacing)
+//   fixed     : generated frames spaced by the nominal interval (no adaptation)
+//   garlyfg   : gfg::FramePacer (EMA interval estimate + slot queue + latency bound)
+//
+//   fg_pacing [--fps 30,45,60] [--multiplier 2,3,4] [--jitter 0.10] [--spikes 0.02]
+//             [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--csv out.csv] [--ci]
+
+#include <cmath>
+#include <random>
+
+#include "tool_common.hpp"
+
+using namespace gfg;
+
+namespace {
+
+struct Sim {
+    std::vector<double> immediate, fixed, paced;
+    double pacedLatencyMs = 0;
+};
+
+void monotonic(std::vector<double>& t) {
+    for (size_t i = 1; i < t.size(); ++i) t[i] = std::max(t[i], t[i - 1] + 1e-5);
+}
+
+Sim simulate(double fps, int m, double jitter, double spikes, double procMs, double seconds, uint32_t seed,
+             double bias) {
+    Sim s;
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    const double nominal = 1.0 / fps;
+    FramePacer pacer(m, bias);
+    std::vector<double> times;
+    double t = 0.0;
+    double latSum = 0.0;
+    int n = 0;
+    while (t < seconds) {
+        double dt = nominal * (1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
+        if (uni(rng) < spikes) dt += nominal * 2.0;  // hitch (shader compile, streaming, ...)
+        t += std::max(dt, nominal * 0.25);
+        const double proc = procMs / 1000.0 * (0.8 + 0.4 * uni(rng));
+        const double ready = t + proc;
+        for (int k = 0; k < m; ++k) {
+            s.immediate.push_back(ready + k * 0.0002);
+            s.fixed.push_back(ready + k * nominal / m);
+        }
+        pacer.onRealFrame(t, proc, times);
+        for (double p : times) s.paced.push_back(p);
+        latSum += pacer.queueLatency();
+        ++n;
+    }
+    monotonic(s.immediate);
+    monotonic(s.fixed);
+    monotonic(s.paced);
+    s.pacedLatencyMs = n ? latSum / n * 1000.0 : 0.0;
+    return s;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    tools::initConsole();
+    tools::Args args(argc, argv);
+    if (args.has("help") || args.has("h")) {
+        std::printf("fg_pacing [--fps 30,45,60] [--multiplier 2,3,4] [--jitter 0.10] [--spikes 0.02]\n"
+                    "          [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--csv out.csv] [--ci]\n");
+        return 0;
+    }
+    const auto fpsList = tools::parseIntList(args.get("fps"), {30, 45, 60});
+    const auto mults = tools::parseIntList(args.get("multiplier"), {2, 3, 4});
+    const double jitter = args.getDouble("jitter", 0.10);
+    const double spikes = args.getDouble("spikes", 0.02);
+    const double proc = args.getDouble("proc", 3.0);
+    const double seconds = args.getDouble("seconds", 20.0);
+    const uint32_t seed = static_cast<uint32_t>(args.getInt("seed", 1));
+    const double bias = args.getDouble("latency-bias", 0.03);
+
+    std::printf("GarlyFG pacing simülasyonu | jitter %.0f%% | takılma olasılığı %.1f%% | işlem %.1f ms | %.0f sn\n\n",
+                jitter * 100, spikes * 100, proc, seconds);
+    tools::Table table({"Temel FPS", "Çarpan", "Strateji", "Ort FPS", "%1 düşük FPS", "Std ms", "p99 ms", "Maks ms",
+                        "Takılma", "Gecikme ms"});
+    std::FILE* csv = args.has("csv") ? std::fopen(args.get("csv").c_str(), "w") : nullptr;
+    if (csv) std::fprintf(csv, "fps,multiplier,strategy,avg_fps,low1_fps,std_ms,p99_ms,max_ms,stutters\n");
+    int failures = 0;
+    for (int fps : fpsList) {
+        for (int m : mults) {
+            const Sim s = simulate(fps, m, jitter, spikes, proc, seconds, seed, bias);
+            const PacingStats si = computePacingStats(s.immediate);
+            const PacingStats sf = computePacingStats(s.fixed);
+            const PacingStats sp = computePacingStats(s.paced);
+            auto add = [&](const char* name, const PacingStats& st, const std::string& lat) {
+                table.add({std::to_string(fps), std::to_string(m) + "x", name, tools::f2(st.avgFps, "%.1f"),
+                           tools::f2(st.onePercentLowFps, "%.1f"), tools::f2(st.stddevMs), tools::f2(st.p99Ms),
+                           tools::f2(st.maxMs), std::to_string(st.stutters), lat});
+                if (csv)
+                    std::fprintf(csv, "%d,%d,%s,%.2f,%.2f,%.3f,%.3f,%.3f,%d\n", fps, m, name, st.avgFps,
+                                 st.onePercentLowFps, st.stddevMs, st.p99Ms, st.maxMs, st.stutters);
+            };
+            add("anında", si, "-");
+            add("sabit", sf, "-");
+            add("garlyfg", sp, tools::f2(s.pacedLatencyMs));
+            // The pacer must produce a smoother cadence than both naive strategies.
+            if (!(sp.stddevMs < si.stddevMs && sp.stddevMs <= sf.stddevMs * 1.05)) ++failures;
+        }
+    }
+    table.print();
+    if (csv) std::fclose(csv);
+    std::printf("\nGecikme = gerçek karenin gelişinden ekrana çıkışına kadar geçen ortalama süre (pacer kuyrugu dahil).\n");
+    std::printf("SONUÇ: %s\n", failures ? "pacer bazı senaryolarda daha pürüzsüz DEĞİL" : "pacer tüm senaryolarda en pürüzsüz");
+    return (args.has("ci") && failures) ? 1 : 0;
+}

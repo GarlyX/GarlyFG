@@ -1,0 +1,504 @@
+#include "d3d11/d3d11_interpolator.hpp"
+
+#include <d3dcompiler.h>
+#include <dxgi1_2.h>
+#include <timeapi.h>
+
+#include <cstring>
+#include <string>
+#include <thread>
+
+#include "d3d11/d3d11_shaders.hpp"
+#include "garlyfg/gpu_info.hpp"
+#include "garlyfg/timer.hpp"
+
+namespace gfg {
+
+namespace {
+
+std::string hrString(HRESULT hr) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+    return buf;
+}
+
+std::string narrow(const wchar_t* w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s(static_cast<size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+int divUp(int a, int b) { return (a + b - 1) / b; }
+
+}  // namespace
+
+D3D11Interpolator::D3D11Interpolator() {
+    // GPU drivers sleep inside query/map waits. With the default 15.6 ms OS timer tick every
+    // wait rounds up to a whole tick, which is fatal for frame generation (budget 4-16 ms).
+    timeBeginPeriod(1);
+}
+
+D3D11Interpolator::~D3D11Interpolator() {
+    if (ctx_) {
+        ctx_->ClearState();
+        ctx_->Flush();
+    }
+    timeEndPeriod(1);
+}
+
+bool D3D11Interpolator::createDevice(std::string* error) {
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    UINT flags = 0;
+    if (const char* dbg = std::getenv("GARLYFG_D3D_DEBUG"); dbg && dbg[0] == '1') flags |= D3D11_CREATE_DEVICE_DEBUG;
+
+    HRESULT hr = E_FAIL;
+    D3D_FEATURE_LEVEL got{};
+    if (settings_.adapterIndex == kAdapterWarp) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &device_,
+                               &got, &ctx_);
+        adapterName_ = "Microsoft WARP (yazılım)";
+    } else {
+        ComPtr<IDXGIFactory1> factory;
+        hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+        if (FAILED(hr)) {
+            if (error) *error = "CreateDXGIFactory1 başarısız " + hrString(hr);
+            return false;
+        }
+        ComPtr<IDXGIAdapter1> chosen;
+        if (settings_.adapterIndex >= 0) {
+            if (factory->EnumAdapters1(static_cast<UINT>(settings_.adapterIndex), &chosen) == DXGI_ERROR_NOT_FOUND) {
+                if (error) *error = "adaptör bulunamadı: #" + std::to_string(settings_.adapterIndex);
+                return false;
+            }
+        } else {
+            // Pick the hardware adapter with the most dedicated VRAM (discrete GPU first).
+            SIZE_T bestMem = 0;
+            ComPtr<IDXGIAdapter1> a;
+            for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
+                DXGI_ADAPTER_DESC1 d{};
+                a->GetDesc1(&d);
+                if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) { a.Reset(); continue; }
+                if (!chosen || d.DedicatedVideoMemory > bestMem) {
+                    // Ensure FL 11_0 is available on this adapter.
+                    if (SUCCEEDED(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, levels, 2,
+                                                    D3D11_SDK_VERSION, nullptr, nullptr, nullptr))) {
+                        chosen = a;
+                        bestMem = d.DedicatedVideoMemory;
+                    }
+                }
+                a.Reset();
+            }
+            if (!chosen) {
+                if (error) *error = "DX11 (FL 11_0) destekli donanım GPU bulunamadı";
+                return false;
+            }
+        }
+        DXGI_ADAPTER_DESC1 desc{};
+        chosen->GetDesc1(&desc);
+        adapterName_ = narrow(desc.Description) + " [" + vendorName(desc.VendorId) + "]";
+        hr = D3D11CreateDevice(chosen.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2, D3D11_SDK_VERSION,
+                               &device_, &got, &ctx_);
+    }
+    if (FAILED(hr)) {
+        if (error) *error = "D3D11CreateDevice başarısız " + hrString(hr);
+        return false;
+    }
+    return true;
+}
+
+bool D3D11Interpolator::compileShaders(std::string* error) {
+    struct Item {
+        const char* name;
+        const char* src;
+        const char* entry;
+        ComPtr<ID3D11ComputeShader>* out;
+    };
+    const Item items[] = {
+        {"luma", d3d11shaders::kLuma, "main", &csLuma_},
+        {"down", d3d11shaders::kDown, "main", &csDown_},
+        {"search", d3d11shaders::kMotion, "SearchMain", &csSearch_},
+        {"propagate", d3d11shaders::kMotion, "PropagateMain", &csPropagate_},
+        {"median", d3d11shaders::kMedian, "main", &csMedian_},
+        {"consistency", d3d11shaders::kConsistency, "main", &csConsistency_},
+        {"interp", d3d11shaders::kInterp, "main", &csInterp_},
+    };
+    for (const Item& it : items) {
+        const std::string src = std::string(d3d11shaders::kCommon) + it.src;
+        ComPtr<ID3DBlob> code, errs;
+        const HRESULT hr = D3DCompile(src.data(), src.size(), it.name, nullptr, nullptr, it.entry, "cs_5_0",
+                                      D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
+        if (FAILED(hr)) {
+            if (error) {
+                *error = std::string("shader derleme hatası (") + it.name + "): ";
+                if (errs) *error += static_cast<const char*>(errs->GetBufferPointer());
+            }
+            return false;
+        }
+        if (FAILED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                                it.out->GetAddressOf()))) {
+            if (error) *error = std::string("CreateComputeShader başarısız: ") + it.name;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool D3D11Interpolator::createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, Tex& out, std::string* error) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = static_cast<UINT>(w);
+    d.Height = static_cast<UINT>(h);
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = fmt;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
+    out = Tex{};
+    out.w = w;
+    out.h = h;
+    HRESULT hr = device_->CreateTexture2D(&d, nullptr, &out.tex);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(out.tex.Get(), nullptr, &out.srv);
+    if (SUCCEEDED(hr) && uav) hr = device_->CreateUnorderedAccessView(out.tex.Get(), nullptr, &out.uav);
+    if (FAILED(hr)) {
+        if (error) *error = "texture oluşturulamadı " + std::to_string(w) + "x" + std::to_string(h) + " " + hrString(hr);
+        return false;
+    }
+    return true;
+}
+
+bool D3D11Interpolator::createResources(std::string* error) {
+    const MotionParams& P = params_;
+    for (int s = 0; s < 2; ++s) {
+        if (!createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, false, color_[s], error)) return false;
+        luma_[s].assign(P.levels, Tex{});
+        int w = width_, h = height_;
+        for (int l = 0; l < P.levels; ++l) {
+            if (!createTexture(w, h, DXGI_FORMAT_R32_FLOAT, true, luma_[s][l], error)) return false;
+            w = std::max(1, w / 2);
+            h = std::max(1, h / 2);
+        }
+    }
+    flowLevels_.assign(P.levels, Tex{});
+    for (int l = P.finestLevel; l < P.levels; ++l) {
+        const int gw = divUp(luma_[0][l].w, P.blockSize), gh = divUp(luma_[0][l].h, P.blockSize);
+        if (!createTexture(gw, gh, DXGI_FORMAT_R32G32B32A32_FLOAT, true, flowLevels_[l], error)) return false;
+    }
+    const Tex& fin = flowLevels_[P.finestLevel];
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medF_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, search_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medB_, error)) return false;
+    if (!createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, true, out_, error)) return false;
+
+    D3D11_TEXTURE2D_DESC sd{};
+    out_.tex->GetDesc(&sd);
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device_->CreateTexture2D(&sd, nullptr, &outStaging_))) {
+        if (error) *error = "staging texture oluşturulamadı";
+        return false;
+    }
+
+    // Stats buffer: [0] sum of block costs * 1024, [1] inconsistent block count.
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    if (FAILED(device_->CreateBuffer(&bd, nullptr, &statsBuf_))) {
+        if (error) *error = "stats buffer oluşturulamadı";
+        return false;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 4;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    if (FAILED(device_->CreateUnorderedAccessView(statsBuf_.Get(), &ud, &statsUav_))) {
+        if (error) *error = "stats UAV oluşturulamadı";
+        return false;
+    }
+    D3D11_BUFFER_DESC sbd{};
+    sbd.ByteWidth = 16;
+    sbd.Usage = D3D11_USAGE_STAGING;
+    sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device_->CreateBuffer(&sbd, nullptr, &statsStaging_))) {
+        if (error) *error = "stats staging oluşturulamadı";
+        return false;
+    }
+
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = sizeof(Constants);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(&cbd, nullptr, &cb_))) {
+        if (error) *error = "constant buffer oluşturulamadı";
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC smp{};
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    smp.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(device_->CreateSamplerState(&smp, &linear_))) {
+        if (error) *error = "sampler oluşturulamadı";
+        return false;
+    }
+
+    D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    if (FAILED(device_->CreateQuery(&qd, &event_))) {
+        if (error) *error = "event query oluşturulamadı";
+        return false;
+    }
+    return true;
+}
+
+bool D3D11Interpolator::initialize(int width, int height, const FGSettings& s, std::string* error) {
+    if (width < 16 || height < 16) {
+        if (error) *error = "çözünürlük çok küçük (min 16x16)";
+        return false;
+    }
+    width_ = width;
+    height_ = height;
+    settings_ = s;
+    params_ = resolveMotionParams(s, width, height);
+    if (!device_ && !createDevice(error)) return false;
+    if (!csLuma_ && !compileShaders(error)) return false;
+    if (!createResources(error)) return false;
+    reset();
+    return true;
+}
+
+void D3D11Interpolator::reset() {
+    count_ = 0;
+    newest_ = 1;
+    stats_ = InterpStats{};
+    statsPending_ = false;
+}
+
+void D3D11Interpolator::setConstants(const Constants& c) {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(ctx_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        std::memcpy(m.pData, &c, sizeof(c));
+        ctx_->Unmap(cb_.Get(), 0);
+    }
+}
+
+void D3D11Interpolator::dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
+                                 std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY) {
+    ID3D11ShaderResourceView* srvArr[8] = {};
+    ID3D11UnorderedAccessView* uavArr[4] = {};
+    UINT ns = 0, nu = 0;
+    for (auto* s : srvs) srvArr[ns++] = s;
+    for (auto* u : uavs) uavArr[nu++] = u;
+    ctx_->CSSetShader(cs, nullptr, 0);
+    ID3D11Buffer* cbs[] = {cb_.Get()};
+    ctx_->CSSetConstantBuffers(0, 1, cbs);
+    ID3D11SamplerState* smp[] = {linear_.Get()};
+    ctx_->CSSetSamplers(0, 1, smp);
+    ctx_->CSSetShaderResources(0, ns, srvArr);
+    ctx_->CSSetUnorderedAccessViews(0, nu, uavArr, nullptr);
+    ctx_->Dispatch(static_cast<UINT>(std::max(1, groupsX)), static_cast<UINT>(std::max(1, groupsY)), 1);
+    // Unbind so the next pass can use these resources with the other view type.
+    ID3D11ShaderResourceView* nullSrv[8] = {};
+    ID3D11UnorderedAccessView* nullUav[4] = {};
+    ctx_->CSSetShaderResources(0, ns, nullSrv);
+    ctx_->CSSetUnorderedAccessViews(0, nu, nullUav, nullptr);
+}
+
+void D3D11Interpolator::buildPyramid(int slot) {
+    Constants c{};
+    c.sizes[0] = width_;
+    c.sizes[1] = height_;
+    setConstants(c);
+    dispatch(csLuma_.Get(), {color_[slot].srv.Get()}, {luma_[slot][0].uav.Get()}, divUp(width_, 16), divUp(height_, 16));
+    for (int l = 1; l < params_.levels; ++l) {
+        const Tex& src = luma_[slot][l - 1];
+        const Tex& dst = luma_[slot][l];
+        Constants d{};
+        d.sizes[0] = src.w; d.sizes[1] = src.h; d.sizes[2] = dst.w; d.sizes[3] = dst.h;
+        setConstants(d);
+        dispatch(csDown_.Get(), {src.srv.Get()}, {dst.uav.Get()}, divUp(dst.w, 16), divUp(dst.h, 16));
+    }
+}
+
+void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut) {
+    const MotionParams& P = params_;
+    for (int l = P.coarsestLevel(); l >= P.finestLevel; --l) {
+        const Tex& la = luma_[srcSlot][l];
+        const Tex& lb = luma_[dstSlot][l];
+        Tex& f = flowLevels_[l];
+        const bool hasParent = l < P.coarsestLevel();
+        Constants c{};
+        c.sizes[0] = la.w; c.sizes[1] = la.h;
+        c.grid[0] = f.w; c.grid[1] = f.h;
+        c.grid[2] = hasParent ? flowLevels_[l + 1].w : 1;
+        c.grid[3] = hasParent ? flowLevels_[l + 1].h : 1;
+        c.motion[0] = P.blockSize;
+        c.motion[1] = hasParent ? 1 : 0;
+        c.motion[2] = P.coarseRadius;
+        c.motion[3] = P.refineRadius;
+        c.motionF[0] = P.lambda;
+        c.motionF[1] = (l == P.finestLevel) ? 1.0f : 0.0f;
+        setConstants(c);
+        ID3D11ShaderResourceView* parent = hasParent ? flowLevels_[l + 1].srv.Get() : nullptr;
+        dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent}, {search_.uav.Get()}, divUp(f.w, 8), divUp(f.h, 8));
+        dispatch(csPropagate_.Get(), {la.srv.Get(), lb.srv.Get(), parent, search_.srv.Get()}, {f.uav.Get()},
+                 divUp(f.w, 8), divUp(f.h, 8));
+    }
+    const Tex& fin = flowLevels_[P.finestLevel];
+    Constants c{};
+    c.grid[0] = fin.w;
+    c.grid[1] = fin.h;
+    setConstants(c);
+    dispatch(csMedian_.Get(), {fin.srv.Get()}, {medianOut.uav.Get()}, divUp(fin.w, 8), divUp(fin.h, 8));
+}
+
+void D3D11Interpolator::waitIdle() {
+    // Event query: returns once all previously submitted GPU work has finished.
+    // Flush once, then poll without flushing: polling with flush lets some drivers put the
+    // thread to sleep inside GetData, which quantizes waits to the 15.6 ms OS timer tick.
+    ctx_->End(event_.Get());
+    ctx_->Flush();
+    BOOL done = FALSE;
+    while (ctx_->GetData(event_.Get(), &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+        std::this_thread::yield();
+}
+
+void D3D11Interpolator::resolveStats() {
+    if (!statsPending_) return;
+    statsPending_ = false;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(ctx_->Map(statsStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+        const uint32_t* v = static_cast<const uint32_t*>(m.pData);
+        const Tex& fin = flowLevels_[params_.finestLevel];
+        const float total = static_cast<float>(std::max(1, fin.w * fin.h));
+        stats_.meanCost = static_cast<float>(v[0]) / 1024.0f / total;
+        stats_.inconsistentFraction = static_cast<float>(v[1]) / total;
+        ctx_->Unmap(statsStaging_.Get(), 0);
+        stats_.sceneChange = isSceneCut(settings_, stats_.meanCost, stats_.inconsistentFraction);
+    }
+}
+
+bool D3D11Interpolator::pushFrame(const ImageRGBA8& frame) {
+    if (frame.width != width_ || frame.height != height_ || !device_) return false;
+    Timer timer;
+    newest_ ^= 1;
+    ctx_->UpdateSubresource(color_[newest_].tex.Get(), 0, nullptr, frame.pixels.data(),
+                            static_cast<UINT>(width_ * 4), 0);
+    if (settings_.gpuTiming) waitIdle();
+    stats_.uploadMs = timer.ms();
+    count_ = std::min(count_ + 1, 2);
+    if (count_ < 2) {
+        buildPyramid(newest_);
+        return false;
+    }
+    timer.reset();
+    buildPyramid(newest_);
+    const int prev = newest_ ^ 1;
+    estimateFlow(prev, newest_, medF_);
+    estimateFlow(newest_, prev, medB_);
+
+    const UINT zeros[4] = {0, 0, 0, 0};
+    ctx_->ClearUnorderedAccessViewUint(statsUav_.Get(), zeros);
+    Constants c{};
+    c.grid[0] = medF_.w;
+    c.grid[1] = medF_.h;
+    c.motion[0] = params_.blockSize;
+    setConstants(c);
+    dispatch(csConsistency_.Get(), {medF_.srv.Get(), medB_.srv.Get()}, {statsUav_.Get()}, divUp(medF_.w, 8),
+             divUp(medF_.h, 8));
+    ctx_->CopyResource(statsStaging_.Get(), statsBuf_.Get());
+    statsPending_ = true;
+    if (settings_.gpuTiming) {
+        waitIdle();
+        stats_.motionMs = timer.ms();
+        stats_.gpuTimes = true;
+        resolveStats();
+    }
+    return true;
+}
+
+bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
+    if (count_ < 2) return false;
+    t = std::clamp(t, 0.0f, 1.0f);
+    const int prev = newest_ ^ 1;
+
+    Timer timer;
+    Constants c{};
+    c.sizes[0] = c.sizes[2] = width_;
+    c.sizes[1] = c.sizes[3] = height_;
+    c.grid[0] = medF_.w;
+    c.grid[1] = medF_.h;
+    c.motion[0] = params_.blockSize;
+    c.interp[0] = t;
+    c.interp[1] = params_.flowScale();
+    c.interp[2] = params_.cellSize();
+    c.interp[3] = settings_.occlusionTau;
+    c.scene[0] = settings_.sceneChangeDetection ? 1.0f : 0.0f;
+    c.scene[1] = settings_.sceneCostThreshold;
+    c.scene[2] = settings_.sceneFractionThreshold;
+    c.scene[3] = settings_.sceneHardCostThreshold;
+    c.motionF[2] = settings_.sceneHardFractionThreshold;
+    setConstants(c);
+    dispatch(csInterp_.Get(),
+             {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
+              luma_[newest_][0].srv.Get(), medF_.srv.Get(), medB_.srv.Get()},
+             {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+    if (settings_.gpuTiming) {
+        waitIdle();
+        stats_.interpMs = timer.ms();
+    }
+
+    stats_.readbackMs = 0.0;
+    if (out) {
+        Timer rb;
+        if (out->width != width_ || out->height != height_) out->resize(width_, height_);
+        ctx_->CopyResource(outStaging_.Get(), out_.tex.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx_->Map(outStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        const auto* src = static_cast<const uint8_t*>(m.pData);
+        for (int y = 0; y < height_; ++y)
+            std::memcpy(out->row(y), src + static_cast<size_t>(y) * m.RowPitch, static_cast<size_t>(width_) * 4);
+        ctx_->Unmap(outStaging_.Get(), 0);
+        stats_.readbackMs = rb.ms();
+    }
+
+    if (out) resolveStats();
+    return true;
+}
+
+bool D3D11Interpolator::readFlow(FlowDebug& out) {
+    if (count_ < 2) return false;
+    if (!flowStaging_) {
+        D3D11_TEXTURE2D_DESC d{};
+        medF_.tex->GetDesc(&d);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &flowStaging_))) return false;
+    }
+    ctx_->CopyResource(flowStaging_.Get(), medF_.tex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx_->Map(flowStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    out.gridWidth = medF_.w;
+    out.gridHeight = medF_.h;
+    out.cellSize = params_.cellSize();
+    out.xy.resize(static_cast<size_t>(medF_.w) * medF_.h * 2);
+    const float scale = params_.flowScale();
+    for (int y = 0; y < medF_.h; ++y) {
+        const float* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(m.pData) + y * m.RowPitch);
+        for (int x = 0; x < medF_.w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * medF_.w + x) * 2;
+            out.xy[i] = row[x * 4] * scale;
+            out.xy[i + 1] = row[x * 4 + 1] * scale;
+        }
+    }
+    ctx_->Unmap(flowStaging_.Get(), 0);
+    return true;
+}
+
+}  // namespace gfg

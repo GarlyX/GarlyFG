@@ -1,0 +1,83 @@
+// fg_bench - frame generation performance benchmark.
+//
+//   fg_bench [--backend all|cpu|d3d11] [--adapter N|warp] [--res 720p,1080p,1440p,4k|WxH,...]
+//            [--multiplier 2,3,4] [--quality performance,balanced,quality|all] [--iters N] [--csv out.csv]
+
+#include <cstdio>
+
+#include "tool_common.hpp"
+
+using namespace gfg;
+
+int main(int argc, char** argv) {
+    tools::initConsole();
+    tools::Args args(argc, argv);
+    if (args.has("help") || args.has("h")) {
+        std::printf("fg_bench [--backend all|cpu|d3d11] [--adapter N|warp] [--res 720p,1080p,...]\n"
+                    "         [--multiplier 2,3,4] [--quality balanced|all|...] [--iters N] [--csv dosya.csv]\n");
+        return 0;
+    }
+    const auto backends = tools::parseBackends(args.get("backend", "all"));
+    const auto resList = tools::parseResList(args.get("res"), {{1280, 720}, {1920, 1080}, {2560, 1440}});
+    const auto mults = tools::parseIntList(args.get("multiplier"), {2, 3, 4});
+    std::vector<QualityPreset> qualities;
+    const std::string qs = args.get("quality", "balanced");
+    if (qs == "all") qualities = {QualityPreset::Performance, QualityPreset::Balanced, QualityPreset::Quality};
+    else
+        for (auto& q : tools::split(qs)) {
+            QualityPreset p;
+            if (parseQuality(q, p)) qualities.push_back(p);
+        }
+    const int adapter = tools::parseAdapter(args);
+
+    std::printf("GarlyFG benchmark (%s)\n\n", GARLYFG_VERSION_STRING);
+    tools::Table table({"Backend", "Cihaz", "Çözünürlük", "Kalite", "Çarpan", "Yükleme ms", "Hareket ms",
+                        "Ara kare ms", "İş yükü ms", "Duvar ms", "Maks temel FPS", "Maks çıkış FPS"});
+    std::FILE* csv = nullptr;
+    if (args.has("csv")) {
+        csv = std::fopen(args.get("csv").c_str(), "w");
+        if (csv)
+            std::fprintf(csv, "backend,device,width,height,quality,multiplier,upload_ms,motion_ms,interp_ms,work_ms,"
+                              "wall_ms,max_base_fps,max_output_fps,gpu_times\n");
+    }
+
+    ThreadPool pool;
+    int failures = 0;
+    for (BackendType b : backends) {
+        for (QualityPreset q : qualities) {
+            for (const auto& r : resList) {
+                FGSettings s;
+                s.backend = b;
+                s.quality = q;
+                s.adapterIndex = adapter;
+                std::string err;
+                auto fg = createAndInitialize(s, r.w, r.h, &err);
+                if (!fg) {
+                    std::fprintf(stderr, "[%s] %dx%d başlatılamadı: %s\n", toString(b), r.w, r.h, err.c_str());
+                    ++failures;
+                    continue;
+                }
+                const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
+                for (int m : mults) {
+                    const BenchResult br = benchmark(*fg, m, iters, &pool);
+                    table.add({fg->name(), fg->deviceName(), std::to_string(r.w) + "x" + std::to_string(r.h),
+                               toString(q), std::to_string(m) + "x", tools::f2(br.uploadMs, "%.3f"),
+                               tools::f2(br.motionMs, "%.3f"), tools::f2(br.interpMs, "%.3f"),
+                               tools::f2(br.perRealFrameMs, "%.3f"), tools::f2(br.wallPerRealMs, "%.3f"),
+                               tools::f2(br.maxBaseFps, "%.0f"), tools::f2(br.maxOutputFps, "%.0f")});
+                    if (csv)
+                        std::fprintf(csv, "%s,\"%s\",%d,%d,%s,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.1f,%d\n",
+                                     toString(fg->type()), fg->deviceName().c_str(), r.w, r.h, toString(q), m,
+                                     br.uploadMs, br.motionMs, br.interpMs, br.perRealFrameMs, br.wallPerRealMs,
+                                     br.maxBaseFps, br.maxOutputFps, br.gpuTimes ? 1 : 0);
+                }
+            }
+        }
+    }
+    table.print();
+    std::printf("\nNot: GPU süreleri her aşamadan sonra GPU senkronize edilerek ölçülür (geri okuma hariç).\n"
+                "     'Yükleme' = karenin CPU'dan GPU'ya kopyası; oyun yakalamada kare zaten GPU'dadır.\n"
+                "     'Maks temel FPS' = 1000 / (hareket + (çarpan-1) * ara kare).\n");
+    if (csv) std::fclose(csv);
+    return failures == 0 ? 0 : 1;
+}

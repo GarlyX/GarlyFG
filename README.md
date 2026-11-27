@@ -1,0 +1,127 @@
+# GarlyFG
+
+**Her ekran kartında çalışan Frame Generation — C++20, terminal arayüzlü.**
+
+GarlyFG, iki gerçek kare arasındaki hareketi tahmin edip aralarına yapay kareler üretir
+(**Frame Gen** 2x, **Multi Frame Gen** 3x / 4x). Üreticiye özel donanım (Tensor/Optical Flow
+Accelerator vb.) gerektirmez: GPU yolu D3D11 compute shader (Feature Level 11_0) kullanır, yani
+NVIDIA (Fermi+), AMD (HD 5000+) ve Intel (HD 4000+) dahil DX11 destekli her GPU'da çalışır.
+GPU olmayan makinelerde aynı algoritmanın çok iş parçacıklı CPU sürümü devreye girer.
+
+```
+gerçek kare N ──┐                      ┌── üretilmiş N+¼ ── N+½ ── N+¾ ── gerçek kare N+1
+                ├─ hareket tahmini ────┤
+gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
+```
+
+## Özellikler
+
+- **Frame Gen 2x** ve **Multi Frame Gen 3x / 4x** — hareket tahmini gerçek kare çifti başına bir kez yapılır,
+  her ek kare sadece ucuz bir ara kare geçişidir.
+- **Vendor bağımsız GPU backend** (D3D11 compute, çalışma anında derlenen HLSL) + **CPU referans backend**.
+  İki backend aynı algoritmayı uygular; çıktıları birbirine ~60 dB PSNR ile eşittir.
+- **Hiyerarşik blok eşleme**: luma piramidi, kaba seviyede tam arama, ince seviyelerde aday + yerel arama,
+  komşu yayılımı (propagation), alt piksel parabolik iyileştirme, 3x3 medyan filtre.
+- **Çift yönlü akış + tutarlılık kontrolü**: örtüşme (occlusion) bölgelerinde doğru taraftan örnekleme.
+- **Piksel başına aday seçimi** (13 aday): bilinear, sabit nokta yeniden örnekleme, sıfır ve köşe vektörleri;
+  nesne kenarlarındaki hale (halo) etkisini azaltır.
+- **Sahne kesmesi algılama**: ilgisiz iki kare asla harmanlanmaz, en yakın gerçek kare gösterilir.
+- **Frame pacing**: EMA aralık tahmini + slot kuyruğu + gecikme sınırı.
+- **Terminal UI**: canlı truecolor önizleme (yarım blok karakterler), ayarlar, GPU listesi, canlı performans,
+  bütçe göstergesi, süre grafiği, tek tuşla benchmark ve kalite testi.
+
+## Derleme
+
+Gereksinimler: CMake 3.20+, C++20 derleyici (MSVC 2022 önerilir), Windows 10/11 SDK (D3D11 backend için).
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Visual Studio Developer PowerShell'de çalıştırın (veya `vcvars64.bat` sonrası). Windows dışı platformlarda
+D3D11 backend otomatik kapanır; CPU backend, araçlar ve terminal arayüzü taşınabilir C++'tır.
+
+| CMake seçeneği         | Varsayılan | Açıklama                         |
+|------------------------|------------|----------------------------------|
+| `GARLYFG_BUILD_APP`    | ON         | `garlyfg` terminal uygulaması    |
+| `GARLYFG_BUILD_TOOLS`  | ON         | `tools/` altındaki araçlar + testler |
+| `GARLYFG_ENABLE_D3D11` | ON (Win)   | D3D11 compute backend            |
+
+## Kullanım
+
+```powershell
+build\bin\garlyfg.exe                       # interaktif terminal arayüzü
+build\bin\garlyfg.exe --headless -m 4 --res 1920x1080 --frames 120
+build\bin\garlyfg.exe --help
+```
+
+Arayüz tuşları: `↑↓` seç · `←→` değiştir · `Enter` demoyu başlat/durdur · `B` benchmark · `K` kalite testi ·
+`S` ağır çekim · `P` duraklat · `Q` çıkış. Pencere en az 90x28 karakter olmalı; Windows Terminal önerilir.
+
+## Araçlar (`tools/`)
+
+| Araç         | Ne yapar |
+|--------------|----------|
+| `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı |
+| `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM; naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme |
+| `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme) |
+| `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
+| `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
+
+## Ölçümler (RTX 3080 Ti, 0.1.0)
+
+Kalite (960x540, `fg_quality`, dengeli): GarlyFG'nin naif karışıma göre PSNR kazancı — kaydırma +10..16 dB,
+hızlı hareket +9 dB, nesneler +4 dB, dönme +2 dB; sahne kesmeleri 4/4 algılandı. CPU ve D3D11 sonuçları aynı.
+
+Performans (`fg_bench`, dengeli, GPU senkronize ölçüm, yükleme hariç):
+
+| Çözünürlük | Hareket | Ara kare (her biri) | 4x iş yükü / gerçek kare |
+|------------|---------|---------------------|--------------------------|
+| 1920x1080  | 1.8 ms  | 1.5 ms              | 6.4 ms                   |
+| 2560x1440  | 2.0 ms  | 2.7 ms              | 10.2 ms                  |
+| 3840x2160  | 3.6 ms  | 6.0 ms              | 21.8 ms                  |
+
+## Algoritma
+
+1. **Luma piramidi** — Rec.709 luma, 2x2 kutu küçültme; en kaba seviye ~48x32 piksel.
+2. **Hareket tahmini** (ileri A→B ve geri B→A), en kaba seviyeden `finestLevel`'a kadar, 8x8 blok:
+   - kaba seviyede ±4 tam arama; ince seviyelerde ebeveyn vektörü ×2, iki ebeveyn komşusu ve sıfır aday,
+     ardından ±r yerel arama. Maliyet = SAD + λ·|v − ebeveyn|.
+   - **yayılım**: blok, 4 komşusunun vektörü daha iyi eşleşiyorsa onu alır (periyodik dokulara karşı).
+   - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**.
+3. **Tutarlılık**: ileri vektörün işaret ettiği bloktaki geri vektör ile karşılaştırılır; tutarsız blok oranı
+   ve ortalama eşleşme maliyeti **sahne kesmesi** kararını verir.
+4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de
+   p + (1−t)·v) en iyi eşleşen seçilir; renkler örtüşme farkındalıklı ağırlıklarla karıştırılır:
+   `wA = (1−t)/(1+(cA/τ)²)`, `wB = t/(1+(cB/τ)²)` (cA, cB: o taraftaki akışın v ile uyumsuzluğu).
+
+Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte), **Dengeli** (1/2), **Kalite** (tam çözünürlük, ±2 arama).
+
+## Kütüphane API
+
+```cpp
+#include "garlyfg/garlyfg.hpp"
+
+gfg::FGSettings s;
+s.multiplier = 4;                          // 2x..4x
+s.backend    = gfg::BackendType::Auto;     // D3D11 varsa GPU, yoksa CPU
+gfg::FrameGenerator gen;
+gen.initialize(1920, 1080, s, &err);
+
+std::vector<gfg::OutputFrame> out;
+gen.submit(frame, timestampSeconds, out);  // üretilmiş kareler + gerçek kare, sunum sırasıyla
+```
+
+Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame()` / `interpolate(t, &img)`.
+
+## Yol haritası
+
+- Oyun penceresi yakalama (Windows.Graphics.Capture / DXGI Desktop Duplication) + üstte sunum penceresi
+- Sıfır kopya GPU yolu (yakalama → üretim → sunum aynı cihazda), FramePacer ile gerçek sunum
+- Vulkan compute backend (Linux / Steam Deck), HUD maskesi, shader önbelleği, groupshared optimizasyonları
+
+## Lisans
+
+Henüz bir lisans seçilmedi.

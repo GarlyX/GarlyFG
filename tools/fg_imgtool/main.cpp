@@ -1,0 +1,146 @@
+// fg_imgtool - offline image utilities for frame generation testing.
+//
+//   fg_imgtool interp A.bmp B.bmp [--multiplier 4] [--out prefix] [--backend cpu|d3d11] [--quality Q] [--flow flow.bmp]
+//   fg_imgtool make <scene> <WxH> <outdir> [--multiplier 4]   write a synthetic pair + ground truth frames
+//   fg_imgtool diff X.bmp Y.bmp                                 PSNR / SSIM / mean abs diff
+//   fg_imgtool selftest                                         BMP round trip + interpolation sanity check
+
+#include <cstdio>
+
+#include "tool_common.hpp"
+
+using namespace gfg;
+
+namespace {
+
+int usage() {
+    std::printf("fg_imgtool interp A.bmp B.bmp [--multiplier 4] [--out önek] [--backend cpu|d3d11] [--quality Q] [--flow f.bmp]\n"
+                "fg_imgtool make <sahne> <GENxYÜK> <klasör> [--multiplier 4]\n"
+                "fg_imgtool diff X.bmp Y.bmp\n"
+                "fg_imgtool selftest\n");
+    return 2;
+}
+
+int cmdInterp(const tools::Args& args) {
+    const auto& pos = args.positional();
+    if (pos.size() < 3) return usage();
+    ImageRGBA8 a, b;
+    std::string err;
+    if (!loadBMP(pos[1], a, &err) || !loadBMP(pos[2], b, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    if (a.width != b.width || a.height != b.height) {
+        std::fprintf(stderr, "HATA: görüntü boyutları farklı\n");
+        return 1;
+    }
+    FGSettings s;
+    s.backend = BackendType::Auto;
+    if (args.has("backend")) parseBackend(args.get("backend"), s.backend);
+    if (args.has("quality")) parseQuality(args.get("quality"), s.quality);
+    s.adapterIndex = tools::parseAdapter(args);
+    const int m = std::clamp(args.getInt("multiplier", 2), 2, 8);
+    auto fg = createAndInitialize(s, a.width, a.height, &err);
+    if (!fg) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    fg->setFrames(a, b);
+    const std::string prefix = args.get("out", "garlyfg_out");
+    std::printf("%s | %s | hareket %.2f ms%s\n", fg->name().c_str(), fg->deviceName().c_str(), fg->stats().motionMs,
+                fg->stats().sceneChange ? " | SAHNE KESMESİ algılandı" : "");
+    for (int k = 1; k < m; ++k) {
+        ImageRGBA8 out;
+        fg->interpolate(static_cast<float>(k) / m, &out);
+        const std::string path = prefix + "_" + std::to_string(k) + ".bmp";
+        saveBMP(path, out);
+        std::printf("  t=%.3f -> %s (%.2f ms)\n", static_cast<double>(k) / m, path.c_str(), fg->stats().interpMs);
+    }
+    if (args.has("flow")) {
+        FlowDebug fd;
+        if (fg->readFlow(fd)) {
+            saveBMP(args.get("flow"), visualizeFlow(fd, a.width, a.height));
+            std::printf("  hareket alanı -> %s\n", args.get("flow").c_str());
+        }
+    }
+    return 0;
+}
+
+int cmdMake(const tools::Args& args) {
+    const auto& pos = args.positional();
+    if (pos.size() < 4) return usage();
+    SceneType sc;
+    int w = 0, h = 0;
+    if (!parseScene(pos[1], sc) || std::sscanf(pos[2].c_str(), "%dx%d", &w, &h) != 2) return usage();
+    const std::string dir = pos[3];
+    const int m = std::clamp(args.getInt("multiplier", 4), 2, 8);
+    ThreadPool pool;
+    SyntheticScene scene(sc, w, h, 7);
+    ImageRGBA8 img;
+    scene.render(0, img, &pool);
+    saveBMP(dir + "/frame_a.bmp", img);
+    scene.render(1, img, &pool);
+    saveBMP(dir + "/frame_b.bmp", img);
+    for (int k = 1; k < m; ++k) {
+        scene.render(static_cast<double>(k) / m, img, &pool);
+        saveBMP(dir + "/gt_" + std::to_string(k) + ".bmp", img);
+    }
+    std::printf("%s sahnesi yazıldı: %s (frame_a, frame_b, gt_1..gt_%d)\n", toString(sc), dir.c_str(), m - 1);
+    return 0;
+}
+
+int cmdDiff(const tools::Args& args) {
+    const auto& pos = args.positional();
+    if (pos.size() < 3) return usage();
+    ImageRGBA8 a, b;
+    std::string err;
+    if (!loadBMP(pos[1], a, &err) || !loadBMP(pos[2], b, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("PSNR %.3f dB | SSIM %.5f | ort. mutlak fark %.3f\n", psnr(a, b), ssim(a, b), meanAbsDiff(a, b));
+    return 0;
+}
+
+int cmdSelftest() {
+    ThreadPool pool;
+    SyntheticScene scene(SceneType::Objects, 321, 179, 9);  // odd sizes exercise BMP row padding
+    ImageRGBA8 a, b, back;
+    scene.render(0, a, &pool);
+    const std::string path = "fg_imgtool_selftest.bmp";
+    if (!saveBMP(path, a) || !loadBMP(path, back)) {
+        std::printf("BMP yazma/okuma BAŞARISIZ\n");
+        return 1;
+    }
+    std::remove(path.c_str());
+    const bool roundtrip = psnr(a, back) >= 99.0;
+    scene.render(1, b, &pool);
+    FGSettings s;
+    s.backend = BackendType::CPU;
+    std::string err;
+    auto fg = createAndInitialize(s, a.width, a.height, &err);
+    ImageRGBA8 out, gt;
+    fg->setFrames(a, b);
+    fg->interpolate(0.5f, &out);
+    scene.render(0.5, gt, &pool);
+    ImageRGBA8 blend;
+    blendImages(a, b, 0.5f, blend);
+    const bool better = psnr(out, gt) > psnr(blend, gt);
+    std::printf("BMP round trip: %s | ara kare PSNR %.2f dB (karışım %.2f dB): %s\n", roundtrip ? "OK" : "HATA",
+                psnr(out, gt), psnr(blend, gt), better ? "OK" : "HATA");
+    return roundtrip && better ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    tools::initConsole();
+    tools::Args args(argc, argv);
+    const auto& pos = args.positional();
+    if (pos.empty()) return usage();
+    if (pos[0] == "interp") return cmdInterp(args);
+    if (pos[0] == "make") return cmdMake(args);
+    if (pos[0] == "diff") return cmdDiff(args);
+    if (pos[0] == "selftest") return cmdSelftest();
+    return usage();
+}

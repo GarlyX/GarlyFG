@@ -1,0 +1,63 @@
+#pragma once
+// Procedural, analytic-in-time test scenes. Because any time can be rendered,
+// the ground truth for every generated frame is known exactly.
+// Time unit = one real frame: real frames are at integer times.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "garlyfg/image.hpp"
+
+namespace gfg {
+
+class ThreadPool;
+
+enum class SceneType {
+    Objects,   // textured objects moving over a panning background (occlusions)
+    Pan,       // global camera pan
+    Rotate,    // rotating disk + moving bar
+    Fast,      // large motion (40+ px/frame at 720p)
+    SceneCut,  // every real frame is a different scene (tests cut detection)
+    Count
+};
+
+const char* toString(SceneType s);
+bool parseScene(const std::string& s, SceneType& out);
+
+class SyntheticScene {
+public:
+    SyntheticScene(SceneType type, int width, int height, uint32_t seed = 1);
+
+    void render(double time, ImageRGBA8& out, ThreadPool* pool = nullptr) const;
+
+    SceneType type() const { return type_; }
+    int width() const { return width_; }
+    int height() const { return height_; }
+
+private:
+    struct Object {
+        int shape;          // 0 circle, 1 rect
+        float x0, y0;       // position at time 0
+        float vx, vy;       // px per frame
+        float rx, ry;       // radius / half extents
+        float angle0, omega;  // rotation (rad, rad/frame)
+        uint32_t texSeed;
+        float r, g, b;
+    };
+    struct Layer {
+        uint32_t bgSeed;
+        float panX, panY;  // px per frame
+        float hue;
+        std::vector<Object> objects;
+    };
+
+    void buildLayer(Layer& L, uint32_t seed) const;
+
+    SceneType type_;
+    int width_, height_;
+    float scale_;  // resolution scale relative to 1280 px width
+    Layer layers_[2];
+};
+
+}  // namespace gfg

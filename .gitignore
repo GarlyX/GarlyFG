@@ -1,0 +1,23 @@
+# Build outputs
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+compile_commands.json
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# AI working notes (memory bank, progress log, handoff) stay local only
+ai/
+.claude/
+
+# Test / dump artifacts
+*.bmp
+*.csv
+fg_imgtool_selftest.bmp

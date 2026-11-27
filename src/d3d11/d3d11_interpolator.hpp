@@ -1,0 +1,91 @@
+#pragma once
+// D3D11 compute backend. Requires feature level 11_0 (cs_5_0) which every
+// NVIDIA (Fermi+), AMD (HD 5000+) and Intel (HD 4000+) GPU supports.
+
+#include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <initializer_list>
+#include <vector>
+
+#include "garlyfg/interpolator.hpp"
+
+namespace gfg {
+
+class D3D11Interpolator final : public IFrameInterpolator {
+public:
+    D3D11Interpolator();
+    ~D3D11Interpolator() override;
+
+    BackendType type() const override { return BackendType::D3D11; }
+    std::string name() const override { return "D3D11 Compute"; }
+    std::string deviceName() const override { return adapterName_; }
+
+    bool initialize(int width, int height, const FGSettings& s, std::string* error) override;
+    void reset() override;
+    bool pushFrame(const ImageRGBA8& frame) override;
+    bool interpolate(float t, ImageRGBA8* out) override;
+    bool readFlow(FlowDebug& out) override;
+    const InterpStats& stats() const override { return stats_; }
+
+    // For future zero-copy integration (capture -> generate -> present on the same device).
+    ID3D11Device* device() const { return device_.Get(); }
+    ID3D11Texture2D* outputTexture() const { return out_.tex.Get(); }
+
+private:
+    template <class T>
+    using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+    struct Tex {
+        ComPtr<ID3D11Texture2D> tex;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11UnorderedAccessView> uav;
+        int w = 0, h = 0;
+    };
+    struct alignas(16) Constants {
+        int32_t sizes[4];
+        int32_t grid[4];
+        int32_t motion[4];
+        float motionF[4];
+        float interp[4];
+        float scene[4];
+    };
+
+    bool createDevice(std::string* error);
+    bool compileShaders(std::string* error);
+    bool createResources(std::string* error);
+    bool createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, Tex& out, std::string* error);
+    void setConstants(const Constants& c);
+    void dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
+                  std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY);
+    void buildPyramid(int slot);
+    void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut);
+    void waitIdle();
+    void resolveStats();
+
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11DeviceContext> ctx_;
+    std::string adapterName_;
+
+    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_;
+    ComPtr<ID3D11Buffer> cb_;
+    ComPtr<ID3D11SamplerState> linear_;
+
+    Tex color_[2];
+    std::vector<Tex> luma_[2];
+    std::vector<Tex> flowLevels_;
+    Tex medF_, medB_, out_;
+    Tex search_;  // pass-1 search result, sized for the finest grid
+    ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
+    ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;
+    ComPtr<ID3D11UnorderedAccessView> statsUav_;
+    ComPtr<ID3D11Query> event_;
+    bool statsPending_ = false;
+
+    int newest_ = 1;
+    int count_ = 0;
+    InterpStats stats_{};
+};
+
+}  // namespace gfg
