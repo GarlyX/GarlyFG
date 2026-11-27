@@ -39,6 +39,9 @@ std::string fmt(const char* f, double v) {
     return b;
 }
 
+// Warning texts embed live numbers; compare only the leading words so a warning is reported once.
+std::string warningKind(const std::string& w) { return w.substr(0, 16); }
+
 std::string formatBytes(uint64_t b) {
     if (b >= (1ull << 30)) return fmt("%.1f GB", static_cast<double>(b) / (1ull << 30));
     return fmt("%.0f MB", static_cast<double>(b) / (1ull << 20));
@@ -165,7 +168,8 @@ int runCapture(const CliOptions& o) {
                     " | gecikme %5.1f ms | present %.2f ms | bekleme %.2f ms | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
                     s.presentMs, s.acquireMs, s.status.c_str());
-        if (!s.warning.empty() && s.warning != lastWarning) std::printf("  UYARI: %s\n", s.warning.c_str());
+        if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning))
+            std::printf("  UYARI: %s\n", s.warning.c_str());
         lastWarning = s.warning;
         std::fflush(stdout);
         if (s.captureFps > 0) {
@@ -379,7 +383,7 @@ public:
                 lastLiveError_ = ls.error;
                 log("HATA: " + ls.error);
             }
-            if (ls.warning != lastLiveWarning_) {
+            if (warningKind(ls.warning) != warningKind(lastLiveWarning_)) {
                 lastLiveWarning_ = ls.warning;
                 if (!ls.warning.empty()) log("UYARI: " + ls.warning);
             }

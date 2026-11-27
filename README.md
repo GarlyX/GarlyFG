@@ -77,7 +77,7 @@ build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu
 - Windows 10 1903+ gerekir (Windows 11'de sarı yakalama çerçevesi kapatılır).
 - **NVIDIA kullanıcıları:** Denetim Masası → *3B ayarlarını yönet* → **Arka Plan Uygulaması Maks. Kare Hızı**
   açıksa, oyun ön plandayken overlay o değere (ör. 30 FPS) kısılır. Kapatın (genel veya `garlyfg.exe` için).
-  GarlyFG bu durumu algılayıp arayüzde uyarı gösterir.
+  GarlyFG bu durumu algılayıp arayüzde uyarı gösterir. Etkisi aşağıdaki ölçümlerde.
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
 Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
@@ -110,6 +110,32 @@ Performans (`fg_bench`, dengeli, GPU senkronize ölçüm, yükleme hariç):
 | 1920x1080  | 1.8 ms  | 1.5 ms              | 6.4 ms                   |
 | 2560x1440  | 2.0 ms  | 2.7 ms              | 10.2 ms                  |
 | 3840x2160  | 3.6 ms  | 6.0 ms              | 21.8 ms                  |
+
+### Oyun modu ölçümleri (RTX 3080 Ti, 200 Hz ekran)
+
+`fg_testwindow` (1280x720 sahte oyun, `objects` sahnesi) + `garlyfg --capture "GarlyFG Test"`, dengeli kalite,
+her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
+
+| Çarpan | Oyun FPS | Hedef | Ölçülen çıkış | Hareket | Ara kare | Present | Gecikme | Atlanan kare |
+|--------|----------|-------|---------------|---------|----------|---------|---------|--------------|
+| 2x | 30 | 60 | **60.1 FPS** | 1.8 ms | 0.8 ms | 0.17 ms | 20 ms | 0 / 252 |
+| 3x | 30 | 90 | **90.0 FPS** | 1.8 ms | 0.9 ms | 0.13 ms | 28 ms | 0 / 252 |
+| 4x | 30 | 120 | **120.1 FPS** | 1.2 ms | 2.9 ms | 0.09 ms | 29 ms | 0 / 251 |
+| 2x | 60 | 120 | **119.4 FPS** | 1.7 ms | 0.8 ms | 0.24 ms | 14 ms | 2 / 496 |
+| 3x | 60 | 180 | **179.4 FPS** | 1.8 ms | 0.9 ms | 0.09 ms | 16 ms | 1 / 497 |
+| 4x | 45 | 180 | **179.1 FPS** | 1.3 ms | 1.0 ms | 0.22 ms | 24 ms | 1 / 375 |
+| 2x | 30 ±%15 titreşim | ~60 | **59.8 FPS** | 1.8 ms | 0.8 ms | 0.19 ms | 25 ms | 10 / 250 |
+| 4x | 30 ±%15 titreşim | ~120 | **117.4 FPS** | 1.0 ms | 1.0 ms | 0.13 ms | 40 ms | 15 / 246 |
+
+- Gecikme = gerçek karenin oyunda çizilmesinden ekrana çıkmasına kadar geçen süre (interpolasyon gereği
+  ara kareler bir sonraki gerçek kareyi bekler; pacer kuyruğu dahil).
+- **4x / 60 FPS** (hedef 240) ekranın 200 Hz yenilemesini aştığı için GarlyFG uyarı verir; DWM fazla kareleri atar.
+- **NVIDIA arka plan sınırının etkisi** (aynı test, 2x / 30 FPS):
+
+  | "Arka Plan Uygulaması Maks. Kare Hızı" | Present | Çıkış | Atlanan kare |
+  |---|---|---|---|
+  | Açık (30) | 31–33 ms | 30 FPS (hedef 60) | ~her ikinci kare |
+  | Kapalı | 0.17 ms | 60 FPS | 0 |
 
 ## Algoritma
 
