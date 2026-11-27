@@ -10,17 +10,21 @@ FramePacer::FramePacer(int multiplier, double latencyBias) : latencyBias_(latenc
 void FramePacer::reset(int multiplier) {
     multiplier_ = std::max(1, multiplier);
     hasPrev_ = false;
+    samples_ = 0;
     lastArrival_ = 0.0;
     interval_ = 1.0 / 60.0;
     nextSlot_ = 0.0;
     lastLatency_ = 0.0;
 }
 
-void FramePacer::onRealFrame(double arrival, double processing, std::vector<double>& presentTimes) {
+void FramePacer::onRealFrame(double arrival, double processing, std::vector<double>& presentTimes,
+                             int framesSincePrev) {
     presentTimes.clear();
     if (hasPrev_) {
-        const double dt = arrival - lastArrival_;
-        if (dt > 0.0) {
+        const double dt = (arrival - lastArrival_) / std::max(1, framesSincePrev);
+        if (dt > 0.0 && samples_++ == 0) {
+            interval_ = dt;  // first measurement: adopt directly instead of easing from the default
+        } else if (dt > 0.0) {
             // EMA of the real frame interval; spikes (> 3x) are clamped so one hitch
             // does not stretch the cadence of the following frames.
             const double clamped = std::min(dt, interval_ * 3.0);

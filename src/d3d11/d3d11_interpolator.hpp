@@ -29,9 +29,16 @@ public:
     bool readFlow(FlowDebug& out) override;
     const InterpStats& stats() const override { return stats_; }
 
-    // For future zero-copy integration (capture -> generate -> present on the same device).
+    // Zero-copy integration (capture -> generate -> present on the same device).
+    // Call setColorFormat(DXGI_FORMAT_B8G8R8A8_UNORM) before initialize() for capture input.
+    void setColorFormat(DXGI_FORMAT f) { colorFormat_ = f; }
+    bool pushTexture(ID3D11Texture2D* src);  // GPU frame in colorFormat, at least width x height
     ID3D11Device* device() const { return device_.Get(); }
+    ID3D11DeviceContext* context() const { return ctx_.Get(); }
     ID3D11Texture2D* outputTexture() const { return out_.tex.Get(); }
+    ID3D11ShaderResourceView* outputSRV() const { return out_.srv.Get(); }      // last interpolate()
+    ID3D11ShaderResourceView* newestFrameSRV() const { return color_[newest_].srv.Get(); }
+    bool hasPair() const { return count_ >= 2; }
 
 private:
     template <class T>
@@ -62,6 +69,7 @@ private:
     void buildPyramid(int slot);
     void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut);
     void waitIdle();
+    bool afterUpload();
     void resolveStats();
 
     ComPtr<ID3D11Device> device_;
@@ -83,6 +91,7 @@ private:
     ComPtr<ID3D11Query> event_;
     bool statsPending_ = false;
 
+    DXGI_FORMAT colorFormat_ = DXGI_FORMAT_R8G8B8A8_UNORM;
     int newest_ = 1;
     int count_ = 0;
     InterpStats stats_{};

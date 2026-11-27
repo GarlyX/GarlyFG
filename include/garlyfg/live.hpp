@@ -1,0 +1,81 @@
+#pragma once
+// Live mode (Windows, D3D11 backend): capture a game window with Windows.Graphics.Capture,
+// generate frames on the GPU and present them in a click-through overlay on top of the game.
+//
+//   capture (WGC, BGRA texture) -> D3D11Interpolator::pushTexture -> interpolate x (m-1)
+//        -> FramePacer schedule -> DirectComposition overlay Present
+//
+// The whole pipeline runs on one background thread with a single D3D11 device (zero copy
+// except the capture -> internal texture copy).
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "garlyfg/settings.hpp"
+
+namespace gfg {
+
+struct CaptureWindowInfo {
+    uintptr_t hwnd = 0;
+    std::string title;
+    std::string process;  // executable file name
+    int width = 0, height = 0;
+};
+
+// Visible top-level windows that can be captured (excludes this process, tool/cloaked/minimized windows).
+std::vector<CaptureWindowInfo> listCaptureWindows();
+// First window whose title contains `needle` (case-insensitive ASCII). hwnd == 0 if none.
+CaptureWindowInfo findCaptureWindow(const std::string& needle);
+bool liveModeSupported(std::string* reason);
+
+struct LiveConfig {
+    FGSettings settings;        // multiplier, quality, adapter, scene-cut options (backend is forced to D3D11)
+    uintptr_t hwnd = 0;         // target window
+    double latencyBias = 0.03;  // FramePacer latency bias
+    bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
+};
+
+struct LiveStats {
+    bool running = false;
+    std::string status;         // human readable state (Turkish)
+    std::string error;
+    std::string warning;        // actionable hint when output falls short (e.g. driver frame cap)
+    std::string device;
+    std::string target;
+    int width = 0, height = 0;  // captured content size
+    double captureFps = 0;      // real frames per second delivered by the game
+    double outputFps = 0;       // presents per second
+    double refreshHz = 0;       // display refresh rate (DWM)
+    double motionMs = 0;        // GPU motion estimation per real frame
+    double interpMs = 0;        // GPU interpolation per generated frame
+    double latencyMs = 0;       // arrival of a real frame -> its presentation
+    double presentMs = 0;       // average time spent inside Present()
+    double acquireMs = 0;       // average wait for a captured frame
+    bool overlayVisible = false;
+    bool sceneChange = false;
+    uint64_t realFrames = 0;
+    uint64_t generatedFrames = 0;
+    uint64_t droppedCaptures = 0;  // capture frames skipped because a newer one was available
+    uint64_t sceneCuts = 0;
+};
+
+class LiveSession {
+public:
+    LiveSession();
+    ~LiveSession();
+    LiveSession(const LiveSession&) = delete;
+    LiveSession& operator=(const LiveSession&) = delete;
+
+    bool start(const LiveConfig& cfg, std::string* error);
+    void stop();
+    bool running() const;
+    LiveStats stats() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gfg

@@ -17,7 +17,9 @@ public:
     // A real frame arrived at `arrival` (seconds) and its generated frames are ready
     // `processing` seconds later. Fills `presentTimes` with `multiplier` timestamps:
     // [gen 1 .. gen N-1, real].
-    void onRealFrame(double arrival, double processing, std::vector<double>& presentTimes);
+    // framesSincePrev: source frames since the previous call (1 + frames the consumer skipped).
+    // Without it a consumer that falls behind measures a doubled interval and stays behind.
+    void onRealFrame(double arrival, double processing, std::vector<double>& presentTimes, int framesSincePrev = 1);
 
     double estimatedInterval() const { return interval_; }
     double queueLatency() const { return lastLatency_; }  // present(real) - arrival
@@ -26,6 +28,7 @@ private:
     int multiplier_ = 2;
     double latencyBias_ = 0.03;
     bool hasPrev_ = false;
+    int samples_ = 0;
     double lastArrival_ = 0.0;
     double interval_ = 1.0 / 60.0;
     double nextSlot_ = 0.0;

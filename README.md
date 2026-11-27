@@ -58,7 +58,34 @@ build\bin\garlyfg.exe --help
 ```
 
 Arayüz tuşları: `↑↓` seç · `←→` değiştir · `Enter` demoyu başlat/durdur · `B` benchmark · `K` kalite testi ·
-`S` ağır çekim · `P` duraklat · `Q` çıkış. Pencere en az 90x28 karakter olmalı; Windows Terminal önerilir.
+`S` ağır çekim · `P` duraklat · `O` oyun modu · `Q` çıkış. Pencere en az 90x28 karakter olmalı; Windows Terminal önerilir.
+
+## Oyun modu (gerçek oyunlarda Frame Gen)
+
+GarlyFG, seçilen oyun penceresini **Windows.Graphics.Capture** ile yakalar, ara kareleri GPU'da üretir ve
+oyunun tam üstündeki **tıklama geçirgen** bir overlay penceresinde (DirectComposition) FramePacer
+zamanlamasıyla sunar. Yakalama, üretim ve sunum aynı D3D11 cihazında çalışır; CPU'ya kopya yoktur.
+
+```powershell
+build\bin\garlyfg.exe                                   # arayüzde O → pencere seç → Enter
+build\bin\garlyfg.exe --list-windows                    # yakalanabilir pencereler
+build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu (Ctrl+C ile dur)
+```
+
+- Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı (özel/exclusive tam ekran yakalanamaz).
+- Overlay yalnızca oyun penceresi ön plandayken görünür; Alt+Tab ile çıkınca gizlenir.
+- Windows 10 1903+ gerekir (Windows 11'de sarı yakalama çerçevesi kapatılır).
+- **NVIDIA kullanıcıları:** Denetim Masası → *3B ayarlarını yönet* → **Arka Plan Uygulaması Maks. Kare Hızı**
+  açıksa, oyun ön plandayken overlay o değere (ör. 30 FPS) kısılır. Kapatın (genel veya `garlyfg.exe` için).
+  GarlyFG bu durumu algılayıp arayüzde uyarı gösterir.
+- Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
+
+Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
+
+```powershell
+build\bin\fg_testwindow.exe --fps 30 --scene objects
+build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
+```
 
 ## Araçlar (`tools/`)
 
@@ -69,6 +96,7 @@ Arayüz tuşları: `↑↓` seç · `←→` değiştir · `Enter` demoyu başla
 | `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme) |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
 | `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
+| `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için |
 
 ## Ölçümler (RTX 3080 Ti, 0.1.0)
 
@@ -118,9 +146,10 @@ Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame
 
 ## Yol haritası
 
-- Oyun penceresi yakalama (Windows.Graphics.Capture / DXGI Desktop Duplication) + üstte sunum penceresi
-- Sıfır kopya GPU yolu (yakalama → üretim → sunum aynı cihazda), FramePacer ile gerçek sunum
-- Vulkan compute backend (Linux / Steam Deck), HUD maskesi, shader önbelleği, groupshared optimizasyonları
+- ✅ Oyun penceresi yakalama + overlay sunum + FramePacer (oyun modu)
+- NVIDIA arka plan kare hızı sınırını kullanıcı onayıyla otomatik düzenleme (NVAPI profil)
+- Ara kare kernel optimizasyonu (groupshared luma), shader önbelleği, HUD maskesi
+- Vulkan compute backend (Linux / Steam Deck)
 
 ## Lisans
 

@@ -50,7 +50,8 @@ D3D11Interpolator::~D3D11Interpolator() {
 
 bool D3D11Interpolator::createDevice(std::string* error) {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    UINT flags = 0;
+    // BGRA support is required to share the device with Windows.Graphics.Capture / DirectComposition.
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     if (const char* dbg = std::getenv("GARLYFG_D3D_DEBUG"); dbg && dbg[0] == '1') flags |= D3D11_CREATE_DEVICE_DEBUG;
 
     HRESULT hr = E_FAIL;
@@ -171,7 +172,7 @@ bool D3D11Interpolator::createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, T
 bool D3D11Interpolator::createResources(std::string* error) {
     const MotionParams& P = params_;
     for (int s = 0; s < 2; ++s) {
-        if (!createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, false, color_[s], error)) return false;
+        if (!createTexture(width_, height_, colorFormat_, false, color_[s], error)) return false;
         luma_[s].assign(P.levels, Tex{});
         int w = width_, h = height_;
         for (int l = 0; l < P.levels; ++l) {
@@ -180,6 +181,7 @@ bool D3D11Interpolator::createResources(std::string* error) {
             h = std::max(1, h / 2);
         }
     }
+    flowStaging_.Reset();
     flowLevels_.assign(P.levels, Tex{});
     for (int l = P.finestLevel; l < P.levels; ++l) {
         const int gw = divUp(luma_[0][l].w, P.blockSize), gh = divUp(luma_[0][l].h, P.blockSize);
@@ -385,12 +387,33 @@ void D3D11Interpolator::resolveStats() {
 
 bool D3D11Interpolator::pushFrame(const ImageRGBA8& frame) {
     if (frame.width != width_ || frame.height != height_ || !device_) return false;
+    if (colorFormat_ != DXGI_FORMAT_R8G8B8A8_UNORM) return false;  // CPU frames are RGBA
     Timer timer;
     newest_ ^= 1;
     ctx_->UpdateSubresource(color_[newest_].tex.Get(), 0, nullptr, frame.pixels.data(),
                             static_cast<UINT>(width_ * 4), 0);
     if (settings_.gpuTiming) waitIdle();
     stats_.uploadMs = timer.ms();
+    return afterUpload();
+}
+
+bool D3D11Interpolator::pushTexture(ID3D11Texture2D* src) {
+    if (!src || !device_) return false;
+    D3D11_TEXTURE2D_DESC d{};
+    src->GetDesc(&d);
+    if (static_cast<int>(d.Width) < width_ || static_cast<int>(d.Height) < height_ || d.Format != colorFormat_)
+        return false;
+    Timer timer;
+    newest_ ^= 1;
+    // Capture textures can be larger than the content (window shrank): copy the top-left region.
+    const D3D11_BOX box{0, 0, 0, static_cast<UINT>(width_), static_cast<UINT>(height_), 1};
+    ctx_->CopySubresourceRegion(color_[newest_].tex.Get(), 0, 0, 0, 0, src, 0, &box);
+    stats_.uploadMs = timer.ms();
+    return afterUpload();
+}
+
+bool D3D11Interpolator::afterUpload() {
+    Timer timer;
     count_ = std::min(count_ + 1, 2);
     if (count_ < 2) {
         buildPyramid(newest_);

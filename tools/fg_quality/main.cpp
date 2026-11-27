@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     }
     std::printf("\n");
     table.print();
-    std::printf("\nKazanc = GarlyFG PSNR - max(karışım, kopya). Kesme = algılanan sahne kesmesi / çift.\n");
+    std::printf("\nKazanç = GarlyFG PSNR - max(karışım, kopya). Kesme = algılanan sahne kesmesi / çift.\n");
     if (failures) std::printf("SONUÇ: %d test başarısız.\n", failures);
     else std::printf("SONUÇ: tüm testler geçti.\n");
     return (ci && failures) ? 1 : 0;

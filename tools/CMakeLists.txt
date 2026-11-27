@@ -12,6 +12,10 @@ garlyfg_tool(fg_quality)
 garlyfg_tool(fg_pacing)
 garlyfg_tool(fg_gpuinfo)
 garlyfg_tool(fg_imgtool)
+if(WIN32)
+    # Animated synthetic test "game" window for live mode (capture + overlay) testing.
+    garlyfg_tool(fg_testwindow)
+endif()
 
 # ---------------------------------------------------------------------------
 # ctest: run with `ctest --test-dir build --output-on-failure`

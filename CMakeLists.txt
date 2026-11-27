@@ -63,9 +63,14 @@ target_link_libraries(garlyfg_core PUBLIC Threads::Threads)
 if(GARLYFG_ENABLE_D3D11)
     target_sources(garlyfg_core PRIVATE
         src/d3d11/d3d11_interpolator.cpp
-        src/d3d11/d3d11_shaders.cpp)
-    target_compile_definitions(garlyfg_core PUBLIC GARLYFG_HAS_D3D11=1)
-    target_link_libraries(garlyfg_core PUBLIC d3d11 dxgi d3dcompiler winmm)
+        src/d3d11/d3d11_shaders.cpp
+        # Live mode: window capture (Windows.Graphics.Capture) + overlay presentation
+        src/live/wgc_capture.cpp
+        src/live/overlay_presenter.cpp
+        src/live/window_list.cpp
+        src/live/live_session.cpp)
+    target_compile_definitions(garlyfg_core PUBLIC GARLYFG_HAS_D3D11=1 GARLYFG_HAS_LIVE=1)
+    target_link_libraries(garlyfg_core PUBLIC d3d11 dxgi d3dcompiler winmm dcomp dwmapi windowsapp)
 endif()
 
 # ---------------------------------------------------------------------------

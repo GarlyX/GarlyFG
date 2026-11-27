@@ -1,0 +1,127 @@
+// fg_testwindow - a stand-in "game": a window that plays a synthetic scene at a fixed
+// (optionally jittery) frame rate. Use it to test live mode without a real game:
+//
+//   fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]
+//                 [--jitter 0.0] [--seconds 0]
+//   garlyfg --capture "GarlyFG Test" -m 2
+
+#include <windows.h>
+#include <timeapi.h>
+
+#include <random>
+#include <thread>
+
+#include "tool_common.hpp"
+
+using namespace gfg;
+
+namespace {
+
+bool g_quit = false;
+
+LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CLOSE: g_quit = true; DestroyWindow(h); return 0;
+        case WM_DESTROY: PostQuitMessage(0); return 0;
+        case WM_KEYDOWN: if (wp == VK_ESCAPE) { g_quit = true; DestroyWindow(h); } return 0;
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
+void waitUntil(double t) {
+    for (;;) {
+        const double d = t - nowSeconds();
+        if (d <= 0) return;
+        if (d > 0.002) Sleep(static_cast<DWORD>((d - 0.0015) * 1000));
+        else std::this_thread::yield();
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    tools::initConsole();
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    tools::Args args(argc, argv);
+    if (args.has("help") || args.has("h")) {
+        std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]\n"
+                    "              [--jitter 0.0] [--seconds 0]\n");
+        return 0;
+    }
+    const double fps = args.getDouble("fps", 30.0);
+    const double jitter = args.getDouble("jitter", 0.0);
+    const double seconds = args.getDouble("seconds", 0.0);
+    SceneType scene = SceneType::Objects;
+    if (args.has("scene")) parseScene(args.get("scene"), scene);
+    const auto res = tools::parseResList(args.get("res"), {{1280, 720}}).front();
+
+    timeBeginPeriod(1);
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"GarlyFGTestWindow";
+    RegisterClassExW(&wc);
+    RECT r{0, 0, res.w, res.h};
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"GarlyFG Test Penceresi", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+
+    ThreadPool pool;
+    SyntheticScene sc(scene, res.w, res.h, 11);
+    ImageRGBA8 img;
+    std::vector<uint8_t> bgra(static_cast<size_t>(res.w) * res.h * 4);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = res.w;
+    bmi.bmiHeader.biHeight = -res.h;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    std::printf("fg_testwindow: %dx%d, %s, %.1f FPS (jitter %.0f%%) - Esc ile kapat\n", res.w, res.h, toString(scene),
+                fps, jitter * 100);
+    std::mt19937 rng(5);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    const double start = nowSeconds();
+    double next = start;
+    long long frame = 0;
+    MSG msg;
+    while (!g_quit) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) g_quit = true;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (g_quit) break;
+        if (seconds > 0 && nowSeconds() - start > seconds) break;
+
+        sc.render(static_cast<double>(frame), img, &pool);
+        for (size_t i = 0; i < bgra.size(); i += 4) {
+            bgra[i] = img.pixels[i + 2];
+            bgra[i + 1] = img.pixels[i + 1];
+            bgra[i + 2] = img.pixels[i];
+            bgra[i + 3] = 255;
+        }
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        HDC dc = GetDC(hwnd);
+        StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, res.w, res.h, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+        ReleaseDC(hwnd, dc);
+        ++frame;
+
+        double dt = 1.0 / fps;
+        if (jitter > 0) dt *= std::max(0.3, 1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
+        next += dt;
+        if (nowSeconds() - next > 0.25) next = nowSeconds();  // fell behind: resync
+        waitUntil(next);
+    }
+    const double elapsed = nowSeconds() - start;
+    std::printf("fg_testwindow: %lld kare, %.1f sn, ort. %.1f FPS\n", frame, elapsed, frame / std::max(elapsed, 1e-3));
+    timeEndPeriod(1);
+    return 0;
+}

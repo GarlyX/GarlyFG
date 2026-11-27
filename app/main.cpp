@@ -17,6 +17,9 @@
 
 #include "demo_runner.hpp"
 #include "garlyfg/garlyfg.hpp"
+#if defined(GARLYFG_HAS_LIVE)
+#include "garlyfg/live.hpp"
+#endif
 #include "tui/canvas.hpp"
 #include "tui/terminal.hpp"
 
@@ -50,6 +53,11 @@ struct CliOptions {
     SceneType scene = SceneType::Objects;
     double fps = 30.0;
     int width = 1280, height = 720;
+    // live mode
+    std::string capture;     // window title / process substring
+    bool listWindows = false;
+    bool alwaysShow = false;
+    double seconds = 0.0;    // 0 = until Ctrl+C / window closed
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
@@ -71,6 +79,14 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
         else if (a == "--adapter") {
             const std::string v = next();
             o.settings.adapterIndex = (v == "warp") ? kAdapterWarp : std::atoi(v.c_str());
+        } else if (a == "--capture") {
+            o.capture = next();
+        } else if (a == "--list-windows") {
+            o.listWindows = true;
+        } else if (a == "--always-show") {
+            o.alwaysShow = true;
+        } else if (a == "--seconds") {
+            o.seconds = std::atof(next().c_str());
         } else if (a == "--res") {
             const std::string v = next();
             if (std::sscanf(v.c_str(), "%dx%d", &o.width, &o.height) != 2) err = "--res GENxYÜK bekliyor";
@@ -90,17 +106,89 @@ void printHelp() {
         "  (seçenek yok)            interaktif terminal arayüzü\n"
         "  --headless               arayüzsüz çalıştır, istatistikleri yazdır\n"
         "  --ui-test                arayüzü ekransız ~2 sn çalıştırıp metin olarak dök\n"
-        "  --frames N               headless modda gerçek kare sayısı (varsayilan 120)\n"
+        "  --frames N               headless modda gerçek kare sayısı (varsayılan 120)\n"
         "  -b, --backend B          auto | cpu | d3d11\n"
         "  --adapter N|warp         GPU adaptör indeksi (fg_gpuinfo ile listele)\n"
         "  -m, --multiplier N       2 | 3 | 4\n"
         "  -q, --quality Q          performance | balanced | quality\n"
         "  --scene S                objects | pan | rotate | fast | scenecut\n"
-        "  --fps F                  temel (gerçek) FPS, varsayilan 30\n"
-        "  --res GENxYÜK            demo çözünürlüğü, varsayilan 1280x720\n\n"
-        "Arayuz tuşları: Yukarı/Aşağı seç, Sol/Sağ değiştir, Enter başlat/durdur,\n"
-        "                B benchmark, K kalite testi, S ağır çekim, P duraklat, Q çıkış\n";
+        "  --fps F                  temel (gerçek) FPS, varsayılan 30\n"
+        "  --res GENxYÜK            demo çözünürlüğü, varsayılan 1280x720\n\n"
+        "Oyun modu (gerçek pencere yakalama + overlay, D3D11):\n"
+        "  --list-windows           yakalanabilir pencereleri listele\n"
+        "  --capture METİN          başlığı/işlem adı METİN içeren pencereye Frame Gen uygula\n"
+        "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar)\n"
+        "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
+        "Arayüz tuşları: Yukarı/Aşağı seç, Sol/Sağ değiştir, Enter başlat/durdur,\n"
+        "                B benchmark, K kalite testi, S ağır çekim, P duraklat,\n"
+        "                O oyun modu (pencere seç), Q çıkış\n";
 }
+
+#if defined(GARLYFG_HAS_LIVE)
+int runListWindows() {
+    const auto list = listCaptureWindows();
+    std::printf("%zu yakalanabilir pencere:\n", list.size());
+    for (const auto& w : list)
+        std::printf("  %-48.48s  %-22.22s  %dx%d\n", w.title.c_str(), w.process.c_str(), w.width, w.height);
+    return 0;
+}
+
+std::atomic<bool> g_ctrlC{false};
+
+int runCapture(const CliOptions& o) {
+    const CaptureWindowInfo win = findCaptureWindow(o.capture);
+    if (!win.hwnd) {
+        std::fprintf(stderr, "HATA: '%s' içeren pencere bulunamadı (--list-windows ile listele)\n", o.capture.c_str());
+        return 1;
+    }
+    LiveConfig cfg;
+    cfg.settings = o.settings;
+    cfg.hwnd = win.hwnd;
+    cfg.alwaysShow = o.alwaysShow;
+    LiveSession live;
+    std::string err;
+    if (!live.start(cfg, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("Oyun modu: '%s' (%s, %dx%d) | %dx | Ctrl+C ile dur\n", win.title.c_str(), win.process.c_str(),
+                win.width, win.height, o.settings.multiplier);
+    SetConsoleCtrlHandler([](DWORD) -> BOOL { g_ctrlC = true; return TRUE; }, TRUE);
+    const double start = nowSeconds();
+    double sumCapture = 0, sumOutput = 0;
+    int samples = 0;
+    std::string lastWarning;
+    while (live.running() && !g_ctrlC && (o.seconds <= 0 || nowSeconds() - start < o.seconds)) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const LiveStats s = live.stats();
+        std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
+                    " | gecikme %5.1f ms | present %.2f ms | bekleme %.2f ms | %s\n",
+                    nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
+                    s.presentMs, s.acquireMs, s.status.c_str());
+        if (!s.warning.empty() && s.warning != lastWarning) std::printf("  UYARI: %s\n", s.warning.c_str());
+        lastWarning = s.warning;
+        std::fflush(stdout);
+        if (s.captureFps > 0) {
+            sumCapture += s.captureFps;
+            sumOutput += s.outputFps;
+            ++samples;
+        }
+    }
+    const LiveStats s = live.stats();
+    live.stop();
+    if (!s.error.empty()) {
+        std::fprintf(stderr, "HATA: %s\n", s.error.c_str());
+        return 1;
+    }
+    std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | "
+                "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s\n",
+                static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
+                samples ? sumCapture / samples : 0.0, samples ? sumOutput / samples : 0.0,
+                static_cast<unsigned long long>(s.droppedCaptures), static_cast<unsigned long long>(s.sceneCuts),
+                s.device.c_str());
+    return 0;
+}
+#endif
 
 int runHeadless(const CliOptions& o) {
     FrameGenerator gen;
@@ -165,12 +253,86 @@ public:
     }
     ~App() {
         demo_.stop();
+#if defined(GARLYFG_HAS_LIVE)
+        live_.stop();
+#endif
         if (task_.joinable()) task_.join();
     }
 
     bool quit() const { return quit_; }
 
+#if defined(GARLYFG_HAS_LIVE)
+    // --- game mode (live capture + overlay) ------------------------------------
+    void openPicker() {
+        windows_ = listCaptureWindows();
+        pickSel_ = 0;
+        picker_ = true;
+        log(std::to_string(windows_.size()) + " pencere bulundu. ↑↓ seç, Enter başlat, R yenile, Esc kapat.");
+    }
+
+    bool liveRunning() const { return live_.running(); }
+
+    void startLive(uintptr_t hwnd, const std::string& title) {
+        demo_.stop();
+        LiveConfig cfg;
+        cfg.settings = currentSettings();
+        cfg.hwnd = hwnd;
+        std::string err;
+        lastLiveError_.clear();
+        lastLiveWarning_.clear();
+        if (!live_.start(cfg, &err)) {
+            log("HATA: oyun modu başlatılamadı: " + err);
+            return;
+        }
+        liveHwnd_ = hwnd;
+        liveTitle_ = title;
+        log("Oyun modu: '" + title + "' · " + std::to_string(cfg.settings.multiplier) +
+            "x. Oyun penceresine geçin; overlay oyun öndeyken görünür.");
+    }
+
+    void stopLive() {
+        live_.stop();
+        liveHwnd_ = 0;
+        log("Oyun modu durduruldu.");
+    }
+
+    bool handlePickerKey(const KeyEvent& ev) {
+        if (!picker_) return false;
+        const int n = static_cast<int>(windows_.size());
+        switch (ev.key) {
+            case Key::Up: if (n) pickSel_ = (pickSel_ + n - 1) % n; break;
+            case Key::Down:
+            case Key::Tab: if (n) pickSel_ = (pickSel_ + 1) % n; break;
+            case Key::Escape: picker_ = false; break;
+            case Key::Enter:
+                if (n) {
+                    picker_ = false;
+                    startLive(windows_[pickSel_].hwnd, windows_[pickSel_].title);
+                }
+                break;
+            case Key::Char:
+                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'r') openPicker();
+                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'q' ||
+                    std::tolower(static_cast<unsigned char>(ev.ch)) == 'o')
+                    picker_ = false;
+                break;
+            default: break;
+        }
+        return true;
+    }
+#else
+    bool liveRunning() const { return false; }
+#endif
+
     void handleKey(const KeyEvent& ev) {
+#if defined(GARLYFG_HAS_LIVE)
+        if (handlePickerKey(ev)) return;
+        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'o') {
+            if (live_.running()) stopLive();
+            else openPicker();
+            return;
+        }
+#endif
         switch (ev.key) {
             case Key::Up: selected_ = (selected_ + kOptCount - 1) % kOptCount; break;
             case Key::Down:
@@ -210,6 +372,28 @@ public:
     }
 
     void tick(double now) {
+#if defined(GARLYFG_HAS_LIVE)
+        {
+            const LiveStats ls = live_.stats();
+            if (!ls.error.empty() && ls.error != lastLiveError_) {
+                lastLiveError_ = ls.error;
+                log("HATA: " + ls.error);
+            }
+            if (ls.warning != lastLiveWarning_) {
+                lastLiveWarning_ = ls.warning;
+                if (!ls.warning.empty()) log("UYARI: " + ls.warning);
+            }
+            if (liveHwnd_ && !live_.running()) {
+                liveHwnd_ = 0;
+                log("Oyun modu sona erdi: " + ls.status);
+            }
+            if (live_.running() && ls.realFrames != lastLiveReal_) {
+                lastLiveReal_ = ls.realFrames;
+                liveHistory_.push_back(static_cast<float>(ls.motionMs + ls.interpMs * (multiplier() - 1)));
+                if (liveHistory_.size() > 200) liveHistory_.pop_front();
+            }
+        }
+#endif
         const DemoStats st = demo_.stats();
         if (!st.error.empty() && st.error != lastError_) {
             lastError_ = st.error;
@@ -259,8 +443,19 @@ public:
         const int rx = leftW, rw = W - leftW;
         const int statsH = 13;
         const int prevH = std::max(6, mainH - statsH);
-        drawPreview(c, rx, 1, rw, prevH);
-        drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
+#if defined(GARLYFG_HAS_LIVE)
+        if (picker_) {
+            drawPicker(c, rx, 1, rw, prevH);
+            drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
+        } else if (live_.running()) {
+            drawLive(c, rx, 1, rw, prevH);
+            drawLiveStats(c, rx, 1 + prevH, rw, mainH - prevH);
+        } else
+#endif
+        {
+            drawPreview(c, rx, 1, rw, prevH);
+            drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
+        }
         drawLog(c, 0, 1 + mainH, W, logH);
         drawHelp(c, H - 1, W);
     }
@@ -340,9 +535,18 @@ private:
         const int n = static_cast<int>(o.values.size());
         o.index = (o.index + dir + n) % n;
         if (opt != kSlowmo && demo_.running()) startDemo();  // apply immediately
+#if defined(GARLYFG_HAS_LIVE)
+        if (opt != kSlowmo && live_.running()) startLive(liveHwnd_, liveTitle_);
+#endif
     }
 
     void toggleDemo() {
+#if defined(GARLYFG_HAS_LIVE)
+        if (live_.running()) {
+            stopLive();
+            return;
+        }
+#endif
         if (demo_.running()) {
             demo_.stop();
             log("Demo durduruldu.");
@@ -364,6 +568,9 @@ private:
         if (taskBusy()) return;
         const bool wasRunning = demo_.running();
         if (wasRunning) demo_.stop();
+#if defined(GARLYFG_HAS_LIVE)
+        if (live_.running()) stopLive();
+#endif
         FGSettings s = currentSettings();
         taskBusy_ = true;
         log("Benchmark başlıyor (1920x1080, 2x/3x/4x)...");
@@ -420,8 +627,9 @@ private:
         int x = c.text(1, 0, "◆ GarlyFG", Color{255, 255, 255}, true) + 2;
         c.text(x, 0, "v" GARLYFG_VERSION_STRING "  ·  Evrensel Frame Generation  ·  Multi Frame Gen 2x-4x",
                Color{210, 245, 240});
-        const bool run = demo_.running();
-        const std::string status = taskBusy_ ? "◌ TEST ÇALIŞIYOR " : (run ? (paused_ ? "❚❚ DURAKLATILDI " : "● ÇALIŞIYOR ") : "○ BEKLEMEDE ");
+        const bool run = demo_.running() || liveRunning();
+        std::string status = taskBusy_ ? "◌ TEST ÇALIŞIYOR " : (run ? (paused_ ? "❚❚ DURAKLATILDI " : "● ÇALIŞIYOR ") : "○ BEKLEMEDE ");
+        if (liveRunning()) status = "● OYUN MODU ";
         c.text(W - textWidth(status) - 1, 0, status, run ? Color{180, 255, 190} : Color{230, 230, 230}, true);
     }
 
@@ -571,8 +779,123 @@ private:
         key("K", "kalite");
         key("S", "ağır çekim");
         key("P", "duraklat");
+#if defined(GARLYFG_HAS_LIVE)
+        key("O", liveRunning() ? "oyun modunu durdur" : "oyun modu");
+#endif
         key("Q", "çıkış");
     }
+
+#if defined(GARLYFG_HAS_LIVE)
+    void drawPicker(Canvas& c, int x, int y, int w, int h) {
+        c.box(x, y, w, h, theme::kBorderHi, theme::kPanel, "Oyun Modu · Pencere Seç");
+        c.text(x + 2, y + 1, "Frame Gen uygulanacak oyun penceresini seçin (pencereli / kenarlıksız tam ekran).",
+               theme::kDim, false, w - 4);
+        const int listTop = y + 3, rows = h - 5;
+        if (windows_.empty()) {
+            c.text(x + 2, listTop, "Yakalanabilir pencere bulunamadı. R ile yenileyin.", theme::kBad);
+            return;
+        }
+        const int first = std::clamp(pickSel_ - rows / 2, 0, std::max(0, static_cast<int>(windows_.size()) - rows));
+        for (int i = 0; i < rows && first + i < static_cast<int>(windows_.size()); ++i) {
+            const auto& win = windows_[first + i];
+            const int yy = listTop + i;
+            const bool sel = first + i == pickSel_;
+            if (sel) c.fill(x + 1, yy, w - 2, 1, theme::kSelBg);
+            c.text(x + 2, yy, sel ? "▸" : " ", theme::kAccent, true);
+            const std::string size = std::to_string(win.width) + "x" + std::to_string(win.height);
+            const int titleW = std::max(10, w - 40);
+            c.text(x + 4, yy, win.title, sel ? theme::kAccent : theme::kText, sel, titleW);
+            c.text(x + 5 + titleW, yy, win.process, theme::kDim, false, 22);
+            c.text(x + w - 2 - textWidth(size), yy, size, theme::kDim);
+        }
+        c.text(x + 2, y + h - 2, "↑↓ seç · Enter başlat · R yenile · Esc kapat", theme::kAccent2);
+    }
+
+    void drawLive(Canvas& c, int x, int y, int w, int h) {
+        const LiveStats s = live_.stats();
+        c.box(x, y, w, h, theme::kBorderHi, theme::kPanel, "Oyun Modu");
+        int yy = y + 2;
+        auto line = [&](const std::string& t, Color col, bool bold = false) {
+            if (yy < y + h - 1) c.text(x + 3, yy, t, col, bold, w - 6);
+            ++yy;
+        };
+        line("Hedef pencere : " + (s.target.empty() ? liveTitle_ : s.target), theme::kText, true);
+        line("Durum         : " + s.status, s.overlayVisible ? theme::kGood : theme::kAccent2, true);
+        line("Yakalama      : " + std::to_string(s.width) + "x" + std::to_string(s.height) + " · " + s.device, theme::kText);
+        ++yy;
+        const double target = s.captureFps * multiplier();
+        line(fmt("Gerçek  %6.1f FPS", s.captureFps) + "   →   " + fmt("Çıkış  %6.1f FPS", s.outputFps) +
+                 fmt("   (hedef %.0f", target) + fmt(", ekran %.0f Hz)", s.refreshHz),
+             theme::kAccent, true);
+        if (yy < y + h - 1 && target > 0) {
+            const int gw = std::max(10, w - 26);
+            const float frac = static_cast<float>(s.outputFps / target);
+            c.text(x + 3, yy, "Hedefe ulaşma", theme::kDim);
+            c.gauge(x + 18, yy, gw, frac, frac > 0.9f ? theme::kGood : theme::kBad, theme::kBorder);
+            ++yy;
+        }
+        ++yy;
+        if (!s.warning.empty()) line("⚠ " + s.warning, theme::kBad, true);
+        line("Overlay yalnızca oyun penceresi öndeyken görünür ve tıklamaları oyuna geçirir.", theme::kDim);
+        line("Oyun pencereli veya kenarlıksız tam ekran olmalı (özel tam ekran yakalanamaz).", theme::kDim);
+        line("O veya Enter: oyun modunu durdur · ayar değişiklikleri anında uygulanır.", theme::kDim);
+    }
+
+    void drawLiveStats(Canvas& c, int x, int y, int w, int h) {
+        c.box(x, y, w, h, theme::kBorder, theme::kPanel, "Canlı Performans · Oyun Modu");
+        const LiveStats s = live_.stats();
+        const int lx = x + 2, vx = x + 17;
+        int yy = y + 1;
+        auto row = [&](const char* label, const std::string& value, Color col = theme::kText) {
+            if (yy >= y + h - 1) return;
+            c.text(lx, yy, label, theme::kDim);
+            c.text(vx, yy, value, col, false, w - 19);
+            ++yy;
+        };
+        const int m = multiplier();
+        row("Cihaz", s.device.empty() ? "-" : s.device, theme::kAccent);
+        row("Hareket", fmt("%.2f ms (GPU)", s.motionMs));
+        row("Ara kare", fmt("%.2f ms (GPU) / kare", s.interpMs));
+        row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * (m - 1)));
+        row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
+        row("Gecikme", fmt("%.1f ms (gerçek kare → ekran)", s.latencyMs));
+        row("Kareler", std::to_string(s.realFrames) + " gerçek · " + std::to_string(s.generatedFrames) + " üretilmiş · " +
+                           std::to_string(s.droppedCaptures) + " atlanan");
+        row("Sahne", "kesme " + std::to_string(s.sceneCuts) + (s.sceneChange ? " · şu an kesme" : ""));
+        if (yy < y + h - 1 && s.captureFps > 0) {
+            const double budget = 1000.0 / s.captureFps;
+            c.text(lx, yy, "Bütçe", theme::kDim);
+            const float frac = static_cast<float>((s.motionMs + s.interpMs * (m - 1)) / budget);
+            const int gw = std::max(8, w - 32);
+            c.gauge(vx, yy, gw, frac, frac < 0.8f ? theme::kGood : (frac < 1.0f ? theme::kAccent2 : theme::kBad), theme::kBorder);
+            c.text(vx + gw + 1, yy, fmt("%.0f%%", frac * 100.0) + " / " + fmt("%.1f", budget) + " ms", theme::kDim);
+            ++yy;
+        }
+        if (yy < y + h - 1) {
+            c.text(lx, yy, "Süre geçmişi", theme::kDim);
+            std::vector<float> hist(liveHistory_.begin(), liveHistory_.end());
+            c.sparkline(vx, yy, w - 19, hist, s.captureFps > 0 ? static_cast<float>(1000.0 / s.captureFps) : 33.3f,
+                        theme::kAccent);
+        }
+    }
+
+    LiveSession live_;
+    bool picker_ = false;
+    std::vector<CaptureWindowInfo> windows_;
+    int pickSel_ = 0;
+    uintptr_t liveHwnd_ = 0;
+    std::string liveTitle_;
+    std::string lastLiveError_, lastLiveWarning_;
+    uint64_t lastLiveReal_ = 0;
+    std::deque<float> liveHistory_;
+
+public:
+    // --ui-test helpers
+    void testOpenPicker() { openPicker(); }
+    void testClosePicker() { picker_ = false; }
+
+private:
+#endif
 
     std::vector<AdapterInfo> adapters_;
     std::vector<Option> options_;
@@ -618,6 +941,25 @@ int runUiTest(const CliOptions& cli) {
     const DemoStats st = app.demo().stats();
     app.demo().stop();
     std::cout << "ui-test: " << st.realFrames << " gerçek kare işlendi, backend " << st.backendName << "\n";
+#if defined(GARLYFG_HAS_LIVE)
+    app.testOpenPicker();
+    app.draw(canvas);
+    std::cout << "\n--- oyun modu pencere seçici ---\n" << canvas.plainText();
+    app.testClosePicker();
+    // If fg_testwindow is open, also exercise the live (game mode) screens.
+    const CaptureWindowInfo tw = findCaptureWindow("GarlyFG Test");
+    if (tw.hwnd) {
+        app.startLive(tw.hwnd, tw.title);
+        const double t0 = nowSeconds();
+        while (nowSeconds() - t0 < 3.0) {
+            app.tick(nowSeconds());
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        app.draw(canvas);
+        std::cout << "\n--- oyun modu ---\n" << canvas.plainText();
+        app.stopLive();
+    }
+#endif
     return st.realFrames > 1 && st.error.empty() ? 0 : 1;
 }
 
@@ -670,6 +1012,8 @@ int runInteractive(const CliOptions& cli) {
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
+    // Physical pixel coordinates for window capture / overlay placement.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #endif
     CliOptions cli;
     std::string err;
@@ -682,6 +1026,10 @@ int main(int argc, char** argv) {
         printHelp();
         return 0;
     }
+#if defined(GARLYFG_HAS_LIVE)
+    if (cli.listWindows) return runListWindows();
+    if (!cli.capture.empty()) return runCapture(cli);
+#endif
     if (cli.headless) return runHeadless(cli);
     if (cli.uiTest) return runUiTest(cli);
     return runInteractive(cli);
