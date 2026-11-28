@@ -204,6 +204,19 @@ GFG_TEST("pacer: extrapolate slots") {
     for (size_t i = 0; i < s.size(); ++i) GFG_CHECK_NEAR(s[i].t, 1.0 + i / 4.0, 1e-6);
 }
 
+GFG_TEST("pacer: target mode latency is never negative") {
+    // 60 FPS source, 75 FPS target (window moved to a 75 Hz monitor): the last slot is often not t = 1 and
+    // can be scheduled before the arrival; the reported latency must still be the content's age, >= 0.
+    FramePacer p(2);
+    p.setTarget(75.0, 8.0);
+    std::vector<PresentSlot> s;
+    for (int i = 0; i < 120; ++i) {
+        p.onRealFrame(1.0 + i / 60.0, 0.001, s);
+        GFG_CHECK(p.queueLatency() >= 0.0);
+        GFG_CHECK(p.queueLatency() < 2.0 / 60.0);
+    }
+}
+
 GFG_TEST("pacer: extrapolate lowers real latency") {
     FramePacer interpolation(2), extrapolation(2);
     extrapolation.setExtrapolate(true);

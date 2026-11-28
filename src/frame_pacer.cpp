@@ -137,7 +137,10 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
             for (const PresentSlot& sl : slots)
                 if (sl.t <= 1.0005f) { real = &sl; break; }
         }
-        lastLatency_ = real->time - arrival;
+        // Interpolated content at t belongs to arrival - (1 - t) * interval: in target-FPS mode the last slot is
+        // often not t = 1 and may be scheduled before this arrival, so "time - arrival" alone could go negative.
+        const double contentAge = extrapolate_ ? 0.0 : (1.0 - std::min(1.0f, real->t)) * span;
+        lastLatency_ = real->time - arrival + contentAge;
     }
     hasPrev_ = true;
 }
