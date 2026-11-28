@@ -97,6 +97,12 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
+bool OverlayPresenter::setExcludeFromCapture(bool exclude) {
+    if (!hwnd_) return false;
+    constexpr DWORD kExcludeFromCapture = 0x00000011;  // WDA_EXCLUDEFROMCAPTURE (older SDK headers lack it)
+    return SetWindowDisplayAffinity(hwnd_, exclude ? kExcludeFromCapture : WDA_NONE) != FALSE;
+}
+
 RECT visibleWindowBounds(HWND window) {
     RECT r{};
     if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(window, &r);

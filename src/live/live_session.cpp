@@ -14,6 +14,7 @@
 #include "garlyfg/frame_pacer.hpp"
 #include "garlyfg/timer.hpp"
 #include "live/overlay_presenter.hpp"
+#include "live/dxgi_capture.hpp"
 #include "live/vblank_tracker.hpp"
 #include "live/wgc_capture.hpp"
 
@@ -57,6 +58,50 @@ std::string windowTitle(HWND w) {
     if (n > 1) WideCharToMultiByte(CP_UTF8, 0, buf, -1, s.data(), n, nullptr, nullptr);
     return s;
 }
+
+// Windows "Hardware-accelerated GPU scheduling" for the adapter: -1 unknown, 0 off, 1 on.
+// Asked from the kernel graphics driver (D3DKMT, WDDM 2.7 caps), loaded at run time from gdi32.
+int queryHags(ID3D11Device* device) {
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetDesc(&desc)))
+        return -1;
+    struct OpenFromLuid { LUID luid; UINT hAdapter; };
+    struct QueryInfo { UINT hAdapter; int type; void* data; UINT size; };
+    struct Close { UINT hAdapter; };
+    using OpenFn = LONG(APIENTRY*)(OpenFromLuid*);
+    using QueryFn = LONG(APIENTRY*)(const QueryInfo*);
+    using CloseFn = LONG(APIENTRY*)(const Close*);
+    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    if (!gdi) gdi = LoadLibraryW(L"gdi32.dll");
+    if (!gdi) return -1;
+    auto open = reinterpret_cast<OpenFn>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+    auto query = reinterpret_cast<QueryFn>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
+    auto close = reinterpret_cast<CloseFn>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+    if (!open || !query || !close) return -1;
+    OpenFromLuid o{desc.AdapterLuid, 0};
+    if (open(&o) < 0) return -1;
+    UINT caps = 0;
+    const QueryInfo q{o.hAdapter, 70 /* KMTQAITYPE_WDDM_2_7_CAPS */, &caps, sizeof(caps)};
+    const LONG st = query(&q);
+    const Close c{o.hAdapter};
+    close(&c);
+    if (st < 0) return -1;
+    return (caps & 2u) ? 1 : 0;  // bit 1: HwSchEnabled
+}
+
+// One of the two capture backends (Phase 12).
+struct CaptureAny {
+    live::WgcCapture wgc;
+    live::DxgiCapture dxgi;
+    bool useDxgi = false;
+    bool acquire(live::WgcCapture::Frame& f, int timeoutMs) { return useDxgi ? dxgi.acquire(f, timeoutMs) : wgc.acquire(f, timeoutMs); }
+    void release() { if (!useDxgi) wgc.release(); }
+    bool closed() const { return useDxgi ? dxgi.closed() : wgc.closed(); }
+    void stop() { wgc.stop(); dxgi.stop(); }
+};
 
 // Explains the most common reasons why the output rate falls short of the expected rate.
 std::string diagnose(const LiveStats& s, double expectedOut) {
@@ -204,14 +249,34 @@ void LiveSession::Impl::run() {
         stats.gpuPriority = gpuPriority;
     }
 
-    live::WgcCapture capture;
-    if (!capture.start(fg.device(), target, &err)) {
-        fail(err);
-        return;
+    CaptureAny capture;
+    {
+        std::string werr, derr;
+        bool ok = false;
+        if (cfg.captureApi == 2) {
+            ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr);
+            if (!ok) ok = capture.wgc.start(fg.device(), target, &werr);  // fallback
+        } else {
+            ok = capture.wgc.start(fg.device(), target, &werr);
+            if (!ok && cfg.captureApi == 0) ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr);
+        }
+        if (!ok) {
+            fail(!werr.empty() ? werr : derr);
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mutex);
+        stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
+        stats.hags = queryHags(fg.device());
+        if (cfg.captureApi == 2 && !capture.useDxgi) stats.warning = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
     }
     live::OverlayPresenter overlay;
     if (!overlay.create(fg.device(), &err)) {
         fail(err);
+        return;
+    }
+    // Duplication sees the whole monitor: without this GarlyFG would capture (and interpolate) its own output.
+    if (capture.useDxgi && !overlay.setExcludeFromCapture(true)) {
+        fail("overlay yakalamadan hariç tutulamadı (Windows 10 2004+ gerekir); DXGI kipi kullanılamaz");
         return;
     }
     setStatus("ilk kare bekleniyor");

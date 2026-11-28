@@ -63,6 +63,7 @@ struct CliOptions {
     bool noCounter = false;
     bool syncGpu = false;
     int vblankLock = -1;
+    int captureApi = 0;      // live: 0 auto, 1 WGC, 2 DXGI duplication
     double targetFps = 0.0;  // live: 0 = fixed multiplier, < 0 = display refresh, > 0 = rate
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
@@ -125,6 +126,12 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             o.vblankLock = v == "on" ? 1 : (v == "off" ? 0 : -1);
         } else if (a == "--sync-gpu") {
             o.syncGpu = true;
+        } else if (a == "--capture-api") {
+            const std::string v = next();
+            if (v == "auto") o.captureApi = 0;
+            else if (v == "wgc") o.captureApi = 1;
+            else if (v == "dxgi") o.captureApi = 2;
+            else err = "--capture-api auto|wgc|dxgi bekliyor";
         } else if (a == "--fallback") {
             const std::string v = next();
             if (v == "off") o.settings.fallbackStrength = 0.0f;
@@ -192,6 +199,7 @@ void printHelp() {
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
+        "  --capture-api A          auto (varsayılan, WGC) | wgc | dxgi  yakalama arka ucu (dxgi: overlay kayıt yazılımlarında da görünmez)\n"
         "  --fallback F             off (varsayılan) | normal | high  hareketin güvenilmez olduğu yerde en yakın gerçek kareye yaklaş\n"
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
@@ -227,6 +235,7 @@ int runCapture(const CliOptions& o) {
     cfg.asyncGpu = !o.syncGpu;
     cfg.vblankLock = o.vblankLock;
     cfg.targetFps = o.targetFps;
+    cfg.captureApi = o.captureApi;
     cfg.showCounter = !o.noCounter;
     LiveSession live;
     std::string err;
@@ -268,11 +277,13 @@ int runCapture(const CliOptions& o) {
         return 1;
     }
     std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | "
-                "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d | vblank %s (%d çakışma)\n",
+                "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d | vblank %s (%d çakışma) | "
+                "yakalama %s | HAGS %s\n",
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 samples ? sumCapture / samples : 0.0, samples ? sumOutput / samples : 0.0,
                 static_cast<unsigned long long>(s.droppedCaptures), static_cast<unsigned long long>(s.sceneCuts),
-                s.device.c_str(), s.gpuPriority, s.vblankLocked ? "kilitli" : "serbest", s.displayDrops);
+                s.device.c_str(), s.gpuPriority, s.vblankLocked ? "kilitli" : "serbest", s.displayDrops,
+                s.captureApi.c_str(), s.hags < 0 ? "?" : (s.hags ? "açık" : "kapalı"));
     return 0;
 }
 #endif
@@ -1192,6 +1203,8 @@ private:
         row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * std::max(0.0, ratio - 1.0)));
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
         row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
+        row("Yakalama", (s.captureApi.empty() ? std::string("-") : s.captureApi) +
+                            (s.hags < 0 ? "" : (s.hags ? " · HAGS açık" : " · HAGS kapalı")));
         row("Vblank kilidi", s.vblankLocked ? "açık (" + std::to_string(s.displayDrops) + " çakışan kare atlandı)" : "kapalı");
         row("GPU önceliği", s.gpuPriority > 0 ? "+" + std::to_string(s.gpuPriority) + " (yükseltildi)" : "varsayılan",
             s.gpuPriority > 0 ? theme::kGood : theme::kDim);

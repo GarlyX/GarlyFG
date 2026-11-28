@@ -32,6 +32,10 @@ public:
     // Small on-screen counter in the top-left corner, e.g. "2x 68>117 FPS".
     // Supported characters: 0-9 x > F P S and space.
     void setHud(const std::string& text, bool enabled);
+    // Hide the overlay from screen capture (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+). Needed when GarlyFG
+    // itself captures the monitor (DXGI duplication); note that recorders (OBS display capture) then don't
+    // see the generated frames either.
+    bool setExcludeFromCapture(bool exclude);
 
     bool visible() const { return visible_; }
     HWND hwnd() const { return hwnd_; }

@@ -66,6 +66,7 @@ if(GARLYFG_ENABLE_D3D11)
         src/d3d11/d3d11_shaders.cpp
         # Live mode: window capture (Windows.Graphics.Capture) + overlay presentation
         src/live/wgc_capture.cpp
+        src/live/dxgi_capture.cpp
         src/live/overlay_presenter.cpp
         src/live/window_list.cpp
         src/live/live_session.cpp

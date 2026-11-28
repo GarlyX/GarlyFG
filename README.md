@@ -129,6 +129,15 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   (Present içinde bloklanmaz). `--vblank on` (deneysel) kareleri monitörün tazeleme anlarına hizalar ve aynı
   tazelemeye düşecek ara kareleri atlar. Ölçüm (3x / 60 FPS, 200 Hz): kilit açık 145.6 FPS, kapalı 162–172 FPS —
   bekleme döngüyü geciktirip yakalama karesi kaybettirdiği için varsayılan kapalıdır.
+- **Yakalama arka ucu** (`--capture-api auto|wgc|dxgi`): varsayılan Windows.Graphics.Capture. `dxgi` (deneysel)
+  oyunun monitörünü DXGI Desktop Duplication ile çoğaltıp pencere bölgesini GPU'da kırpar; overlay
+  `WDA_EXCLUDEFROMCAPTURE` ile yakalamadan hariç tutulur (aksi halde GarlyFG kendi çıktısını yakalardı) — bu yüzden
+  OBS gibi kayıt yazılımları da üretilen kareleri görmez. Overlay hariç tutulsa da her sunumda pencere bölgesini
+  "kirli" işaretlediği için yeni oyun karesi, pencere içindeki 8x8 örnek pikselin önceki kareyle karşılaştırılmasıyla
+  tanınır (yalnızca örneklerin dışında değişen çok küçük hareketler kaçabilir). Ölçüm (fg_testwindow, 200 Hz):
+  3x/60 → 179.4 FPS, gecikme 11.2 ms (WGC 179.5 FPS, 12.3 ms); 2x/30 → 60.1 FPS (WGC 60.0). Monitör başka bir GPU'ya
+  bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
+  sürücüden okuyup gösterir.
 - **HUD / altyazı koruması** (varsayılan açık, arayüzde gelişmiş ayar "HUD koruma", `--hud-protect off`):
   iki gerçek karede değişmeyen ve çevresi hareket ederken "hareketsiz" açıklaması yerel hareketten açıkça daha iyi
   olan pikseller yerinde tutulur; hareket eden örnekler bu piksellerden alınmaz (HUD'un dünyayla sürüklenmesi /

@@ -49,6 +49,9 @@ struct LiveConfig {
     // > 0 = that output rate. The multiplier then becomes fractional (e.g. 47 -> 200 FPS = 4.26x).
     double targetFps = 0.0;
     double maxRatio = 8.0;      // adaptive mode: at most this many output frames per real frame
+    // Capture backend (Phase 12): 0 = automatic (Windows.Graphics.Capture, DXGI if WGC fails), 1 = WGC,
+    // 2 = DXGI Desktop Duplication (overlay is excluded from capture; WGC fallback if unavailable).
+    int captureApi = 0;
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
@@ -75,6 +78,8 @@ struct LiveStats {
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget
+    std::string captureApi;     // "WGC" / "DXGI" (what is actually used)
+    int hags = -1;              // hardware-accelerated GPU scheduling: -1 unknown, 0 off, 1 on
     bool vblankLocked = false;  // pacing aims at the monitor's refreshes
     int displayDrops = 0;       // generated frames skipped because they would share a refresh
     bool overlayVisible = false;
