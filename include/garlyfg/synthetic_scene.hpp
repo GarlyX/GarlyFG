@@ -32,6 +32,12 @@ public:
     void render(double time, ImageRGBA8& out, ThreadPool* pool = nullptr) const;
 
     SceneType type() const { return type_; }
+    // Static overlays drawn on top of every scene (HUD box top-left, subtitle-like text bottom centre
+    // without a background, so the world moves around the glyphs). {x0, y0, x1, y1}, x1/y1 exclusive.
+    struct Rect {
+        int x0, y0, x1, y1;
+    };
+    std::vector<Rect> hudRects() const;
     int width() const { return width_; }
     int height() const { return height_; }
 

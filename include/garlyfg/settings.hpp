@@ -52,6 +52,21 @@ struct FGSettings {
     // Occlusion softness (full resolution pixels) for forward/backward consistency weights.
     float occlusionTau = 2.0f;
 
+    // Phase 7: static overlay (HUD / subtitle) protection. A pixel that is unchanged between the two real
+    // frames while the scene around it moves, and that "no motion" explains clearly better than the local
+    // motion vector, is kept in place; moving samples are not taken from such pixels.
+    bool hudProtection = true;
+    float hudStaticTau = 0.01f;  // max |luma difference| of an unchanged pixel
+    int hudMinNeighbours = 6;    // unchanged pixels required in the 3x3 neighbourhood
+    float hudRatio = 0.5f;       // zero-motion error < ratio * local-motion error
+    // User defined static regions (normalized 0..1, x1/y1 exclusive), e.g. a minimap; always kept in place.
+    struct HudRect {
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    };
+    static constexpr int kMaxHudRects = 4;
+    HudRect hudRects[kMaxHudRects];
+    int hudRectCount = 0;
+
     // D3D11: wait for the GPU after each stage and measure it (accurate stats, adds sync points).
     // Disable for maximum throughput when frames are presented directly on the GPU.
     bool gpuTiming = true;

@@ -60,6 +60,8 @@ private:
         float interp[4];
         float scene[4];
         float motion2[4];  // x: rescue threshold, y: rescue radius
+        float hud[4];      // x: static tau (0 = off), y: min neighbours, z: ratio, w: rect count
+        float hudRects[16];
     };
 
     bool createDevice(std::string* error);
@@ -67,6 +69,7 @@ private:
     bool createResources(std::string* error);
     bool createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, Tex& out, std::string* error);
     void setConstants(const Constants& c);
+    void fillHud(Constants& c) const;
     void dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
                   std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY);
     void buildPyramid(int slot);
@@ -79,7 +82,7 @@ private:
     ComPtr<ID3D11DeviceContext> ctx_;
     std::string adapterName_;
 
-    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_;
+    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_, csStatic_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11SamplerState> linear_;
 
@@ -89,6 +92,7 @@ private:
     Tex medF_, medB_, out_;
     Tex search_;  // pass-1 search result, sized for the finest grid
     Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
+    Tex static_;  // Phase 7: static overlay mask (R8_UNORM, full resolution)
     Tex medF16_, medB16_;  // R16G16_FLOAT copies of the median flow, read by the interpolation pass
     bool hasTemporal_ = false;
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;

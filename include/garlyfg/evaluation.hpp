@@ -19,6 +19,7 @@ struct QualityResult {
     double psnrDup = 0, ssimDup = 0;      // frame duplication baseline (nearest real frame)
     double edgeFG = 0, edgeBlend = 0;     // gradient weighted PSNR (halo / edge errors)
     double flickerFG = 0, flickerBlend = 0;  // temporal flicker of the error (lower is better)
+    double hudFG = 0, hudBlend = 0;          // PSNR inside the static overlays (HUD box + subtitle text)
     int sceneCutsDetected = 0;
     int pairs = 0;
 };

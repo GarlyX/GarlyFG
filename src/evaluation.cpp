@@ -11,6 +11,30 @@
 
 namespace gfg {
 
+namespace {
+// PSNR over the union of rectangles (static overlays).
+double regionPsnr(const ImageRGBA8& a, const ImageRGBA8& b, const std::vector<SyntheticScene::Rect>& rects) {
+    double se = 0.0;
+    long long n = 0;
+    for (const auto& r : rects) {
+        for (int y = std::max(0, r.y0); y < std::min(a.height, r.y1); ++y) {
+            const uint8_t* pa = a.row(y);
+            const uint8_t* pb = b.row(y);
+            for (int x = std::max(0, r.x0); x < std::min(a.width, r.x1); ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const double d = static_cast<double>(pa[x * 4 + c]) - pb[x * 4 + c];
+                    se += d * d;
+                }
+                n += 3;
+            }
+        }
+    }
+    if (n == 0) return 0.0;
+    const double mse = se / static_cast<double>(n);
+    return mse <= 1e-10 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+}
+}  // namespace
+
 QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int multiplier, int pairs,
                               ThreadPool* pool, uint32_t seed, bool verbose) {
     QualityResult r;
@@ -18,6 +42,7 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
     r.multiplier = multiplier;
     r.pairs = pairs;
     SyntheticScene scene(sceneType, fg.width(), fg.height(), seed);
+    const std::vector<SyntheticScene::Rect> huds = scene.hudRects();
     ImageRGBA8 A, B, gt, out, blend;
     ImageRGBA8 prevOut, prevGt, prevBlend;  // previous generated frame (flicker metric)
     int flickerSamples = 0;
@@ -51,6 +76,8 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
             r.ssimDup += ssim(dup, gt);
             r.edgeFG += edgePsnr(out, gt);
             r.edgeBlend += edgePsnr(blend, gt);
+            r.hudFG += regionPsnr(out, gt, huds);
+            r.hudBlend += regionPsnr(blend, gt, huds);
             if (!prevOut.empty()) {
                 r.flickerFG += errorFlicker(prevOut, prevGt, out, gt);
                 r.flickerBlend += errorFlicker(prevBlend, prevGt, blend, gt);
@@ -67,6 +94,7 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
         const double n = r.samples;
         r.psnrFG /= n; r.ssimFG /= n; r.psnrBlend /= n; r.ssimBlend /= n; r.psnrDup /= n; r.ssimDup /= n;
         r.edgeFG /= n; r.edgeBlend /= n;
+        r.hudFG /= n; r.hudBlend /= n;
     }
     if (flickerSamples > 0) {
         r.flickerFG /= flickerSamples;

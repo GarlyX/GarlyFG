@@ -129,6 +129,12 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   (Present içinde bloklanmaz). `--vblank on` (deneysel) kareleri monitörün tazeleme anlarına hizalar ve aynı
   tazelemeye düşecek ara kareleri atlar. Ölçüm (3x / 60 FPS, 200 Hz): kilit açık 145.6 FPS, kapalı 162–172 FPS —
   bekleme döngüyü geciktirip yakalama karesi kaybettirdiği için varsayılan kapalıdır.
+- **HUD / altyazı koruması** (varsayılan açık, arayüzde gelişmiş ayar "HUD koruma", `--hud-protect off`):
+  iki gerçek karede değişmeyen ve çevresi hareket ederken "hareketsiz" açıklaması yerel hareketten açıkça daha iyi
+  olan pikseller yerinde tutulur; hareket eden örnekler bu piksellerden alınmaz (HUD'un dünyayla sürüklenmesi /
+  bulaşması önlenir). Mini harita gibi opak bölgeler için `--hud x,y,g,y` (pencerenin yüzdesi, en fazla 4) o bölgeyi
+  her zaman sabit tutar. Ölçüm (fast sahnesi, sabit HUD + altyazı benzeri metin): HUD PSNR 21.4 → 25.0 dB,
+  sahne geneli +0.5 dB; kaydırmada −0.16 dB. Maliyet: 1080p'de ölçülemez, 4K'da ~0.45 ms.
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
 Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
@@ -163,6 +169,10 @@ hızlı hareket +10 dB, dönme +7.5 dB, nesneler +5 dB; sahne kesmeleri 5/5 alg�
 | pan | 40.91 dB | 42.97 dB | **43.08 dB** | 36.78 → 38.67 dB | 1.27 → 0.88 |
 | rotate | 29.84 dB | 35.06 dB | **35.10 dB** | 26.00 → 29.27 dB | 2.36 → 1.22 |
 | fast | 30.28 dB | 30.29 dB | **31.78 dB** | 25.49 → 26.48 dB | 1.87 → 1.34 |
+
+Faz 7'den itibaren sahnelere alt ortada arkasında dünya görünen altyazı benzeri metin eklendi (HUD ölçümü);
+bu yüzden kaydırma / hızlı sahne PSNR'ları önceki tabloyla birebir karşılaştırılamaz (pan 42.03, fast 31.21 →
+HUD koruması ile 41.87 / 31.71 dB). `fg_quality` artık "HUD" sütununda sabit katmanlardaki PSNR'ı da gösterir.
 
 Kalite ön ayarında dönme 26.65 → 33.65 dB (tam çözünürlüklü akış periyodik dokuda en çok yanılıyordu).
 Maliyet: oyun açıkken dönüşümlü A/B (`fg_ab`, 1080p/4K 4x) — fark ölçüm gürültüsünün içinde.
@@ -228,6 +238,9 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
 4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de
    p + (1−t)·v) en iyi eşleşen seçilir; renkler örtüşme farkındalıklı ağırlıklarla karıştırılır:
    `wA = (1−t)/(1+(cA/τ)²)`, `wB = t/(1+(cB/τ)²)` (cA, cB: o taraftaki akışın v ile uyumsuzluğu).
+   **Sabit katman maskesi** (her gerçek kare çifti için tam çözünürlükte bir geçiş): piksel iki karede değişmemiş
+   (|ΔL| < 0.01, 3x3'te en az 6 piksel), yerel akış > 1 px ve sıfır vektörün 3x3 hatası akış vektörününkinin
+   yarısından küçükse sabittir → v = 0; hareketli bir örnek sabit bir kaynak pikselden gelmez.
    Kaynak konumu karenin dışına düşen taraf (kaydırmada içeri giren / çıkan içerik) bilinmez sayılır ve ağırlığı
    sıfırlanır. Renkler Catmull-Rom ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
    adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.

@@ -160,6 +160,15 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
     }
 }
 
+std::vector<SyntheticScene::Rect> SyntheticScene::hudRects() const {
+    const float s = scale_;
+    const int hudX0 = static_cast<int>(16 * s), hudY0 = static_cast<int>(16 * s);
+    const int subW = static_cast<int>(360 * s), subH = static_cast<int>(24 * s);
+    const int subX0 = (width_ - subW) / 2, subY0 = height_ - static_cast<int>(64 * s);
+    return {{hudX0, hudY0, hudX0 + static_cast<int>(220 * s), hudY0 + static_cast<int>(40 * s)},
+            {subX0, subY0, subX0 + subW, subY0 + subH}};
+}
+
 void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) const {
     if (out.width != width_ || out.height != height_) out.resize(width_, height_);
 
@@ -192,6 +201,10 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
     const int hudX0 = static_cast<int>(16 * s), hudY0 = static_cast<int>(16 * s);
     const int hudX1 = hudX0 + static_cast<int>(220 * s), hudY1 = hudY0 + static_cast<int>(40 * s);
     const float cellW = 8.0f * s, cellH = 12.0f * s;
+    // Subtitle-like text (Phase 7): white glyph strokes with a dark 1 px edge, no background box.
+    const std::vector<Rect> huds = hudRects();
+    const Rect sub = huds[1];
+    const float subCellW = 12.0f * s, subCellH = static_cast<float>(sub.y1 - sub.y0);
 
     auto rows = [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -252,6 +265,24 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                     r = glyph ? 0.95f : 0.05f;
                     g = glyph ? 0.95f : 0.07f;
                     b = glyph ? 0.85f : 0.10f;
+                }
+                if (x >= sub.x0 && x < sub.x1 && y >= sub.y0 && y < sub.y1) {
+                    const int cx = static_cast<int>((x - sub.x0) / subCellW);
+                    const float lxc = std::fmod(static_cast<float>(x - sub.x0), subCellW);
+                    const float lyc = static_cast<float>(y - sub.y0);
+                    const uint32_t h = hash3(cx, 7, 1234u);
+                    const bool space = (h & 7u) == 0u;
+                    // Two strokes per glyph: a vertical bar and a horizontal bar at a glyph dependent height.
+                    const float barY = (4.0f + static_cast<float>((h >> 3) & 7u)) * s;
+                    const bool vert = lxc > 3.0f * s && lxc < 6.0f * s && lyc > 3.0f * s && lyc < subCellH - 3.0f * s;
+                    const bool horz = lxc > 1.0f * s && lxc < 10.0f * s && lyc > barY && lyc < barY + 3.0f * s;
+                    const bool vertE = lxc > 2.0f * s && lxc < 7.0f * s && lyc > 2.0f * s && lyc < subCellH - 2.0f * s;
+                    const bool horzE = lxc > 0.0f && lxc < 11.0f * s && lyc > barY - 1.0f * s && lyc < barY + 4.0f * s;
+                    if (!space && (vert || horz)) {
+                        r = 1.0f; g = 1.0f; b = 0.95f;
+                    } else if (!space && (vertE || horzE)) {
+                        r *= 0.15f; g *= 0.15f; b *= 0.15f;
+                    }
                 }
                 d[0] = toByte(r);
                 d[1] = toByte(g);

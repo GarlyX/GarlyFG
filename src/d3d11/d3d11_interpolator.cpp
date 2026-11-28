@@ -176,6 +176,7 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         {"median", d3d11shaders::kMedian, "main", &csMedian_},
         {"consistency", d3d11shaders::kConsistency, "main", &csConsistency_},
         {"interp", d3d11shaders::kInterp, "main", &csInterp_},
+        {"static", d3d11shaders::kInterp, "StaticMain", &csStatic_},
     };
     constexpr size_t kCount = sizeof(items) / sizeof(items[0]);
     const std::string cacheDir = shaderCacheDir();
@@ -294,6 +295,7 @@ bool D3D11Interpolator::createResources(std::string* error) {
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, search_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medF16_, error)) return false;
+    if (!createTexture(width_, height_, DXGI_FORMAT_R8_UNORM, true, static_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medB16_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevB_, error)) return false;
@@ -387,6 +389,21 @@ void D3D11Interpolator::reset() {
     newest_ = 1;
     stats_ = InterpStats{};
     statsPending_ = false;
+}
+
+void D3D11Interpolator::fillHud(Constants& c) const {
+    const FGSettings& S = settings_;
+    c.hud[0] = S.hudProtection ? S.hudStaticTau : 0.0f;
+    c.hud[1] = static_cast<float>(S.hudMinNeighbours);
+    c.hud[2] = S.hudRatio;
+    const int n = std::clamp(S.hudRectCount, 0, FGSettings::kMaxHudRects);
+    c.hud[3] = static_cast<float>(n);
+    for (int i = 0; i < n; ++i) {
+        c.hudRects[i * 4 + 0] = S.hudRects[i].x0;
+        c.hudRects[i * 4 + 1] = S.hudRects[i].y0;
+        c.hudRects[i * 4 + 2] = S.hudRects[i].x1;
+        c.hudRects[i * 4 + 3] = S.hudRects[i].y1;
+    }
 }
 
 void D3D11Interpolator::setConstants(const Constants& c) {
@@ -581,6 +598,17 @@ bool D3D11Interpolator::afterUpload() {
              divUp(medF_.h, 8));
     ctx_->CopyResource(statsStaging_.Get(), statsBuf_.Get());
     statsPending_ = true;
+
+    // Static overlay mask (Phase 7) for the interpolation pass.
+    Constants sc{};
+    sc.sizes[0] = width_; sc.sizes[1] = height_; sc.sizes[2] = width_; sc.sizes[3] = height_;
+    sc.grid[0] = medF16_.w; sc.grid[1] = medF16_.h;
+    sc.interp[1] = params_.flowScale();
+    sc.interp[2] = params_.cellSize();
+    fillHud(sc);
+    setConstants(sc);
+    dispatch(csStatic_.Get(), {nullptr, nullptr, luma_[prev][0].srv.Get(), luma_[newest_][0].srv.Get(), medF16_.srv.Get()},
+             {nullptr, nullptr, static_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
     lap(stats_.stageConsistencyMs);
     if (settings_.gpuTiming) {
         waitIdle();
@@ -613,10 +641,11 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     c.scene[2] = settings_.sceneFractionThreshold;
     c.scene[3] = settings_.sceneHardCostThreshold;
     c.motionF[2] = settings_.sceneHardFractionThreshold;
+    fillHud(c);
     setConstants(c);
     dispatch(csInterp_.Get(),
              {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get()},
+              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get()},
              {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
     if (settings_.gpuTiming) {
         waitIdle();

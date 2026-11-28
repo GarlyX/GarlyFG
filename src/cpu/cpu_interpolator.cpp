@@ -256,9 +256,51 @@ bool CpuInterpolator::pushFrame(const ImageRGBA8& frame) {
             v.y = toHalfPrecision(v.y);
         }
     }
+    staticMask();
     stats_.motionMs = timer.ms();
     stats_.gpuTimes = false;
     return true;
+}
+
+// Static overlay mask (Phase 7), see FGSettings::hudProtection. Mirrors the GPU StaticMain kernel.
+void CpuInterpolator::staticMask() {
+    static_.resize(width_, height_);
+    const ImageF32& LA = pyramids_[newest_ ^ 1].levels[0];
+    const ImageF32& LB = pyramids_[newest_].levels[0];
+    const FGSettings& S = settings_;
+    const float cell = params_.cellSize(), scale = params_.flowScale();
+    const float invW = 1.0f / static_cast<float>(width_), invH = 1.0f / static_cast<float>(height_);
+    pool_->parallelFor(height_, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            float* o = static_.row(y);
+            for (int x = 0; x < width_; ++x) {
+                float st = 0.0f;
+                const float u = (x + 0.5f) * invW, v = (y + 0.5f) * invH;
+                for (int i = 0; i < S.hudRectCount && i < FGSettings::kMaxHudRects; ++i) {
+                    const FGSettings::HudRect& r = S.hudRects[i];
+                    if (u >= r.x0 && u < r.x1 && v >= r.y0 && v < r.y1) st = 1.0f;
+                }
+                if (st == 0.0f && S.hudProtection) {
+                    const bool self = std::fabs(LA.clamped(x, y) - LB.clamped(x, y)) < S.hudStaticTau;
+                    const V2 f = sampleFlow(fwdH_, {static_cast<float>(x), static_cast<float>(y)}, cell, scale);
+                    if (self && len(f) > 1.0f) {
+                        int cnt = 0;
+                        float s0 = 0.0f, sf = 0.0f;
+                        for (int j = -1; j <= 1; ++j)
+                            for (int i = -1; i <= 1; ++i) {
+                                const float a = LA.clamped(x + i, y + j);
+                                const float d0 = std::fabs(a - LB.clamped(x + i, y + j));
+                                cnt += d0 < S.hudStaticTau ? 1 : 0;
+                                s0 += d0;
+                                sf += std::fabs(a - LB.bilinear(x + i + f.x, y + j + f.y));
+                            }
+                        st = (cnt >= S.hudMinNeighbours && s0 < S.hudRatio * sf) ? 1.0f : 0.0f;
+                    }
+                }
+                o[x] = st;
+            }
+        }
+    });
 }
 
 void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::vector<FlowField>& levels,
@@ -535,7 +577,9 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                         e += std::fabs(LA.bilinear(pa.x + o.x, pa.y + o.y) - LB.bilinear(pb.x + o.x, pb.y + o.y));
                     if (e < bestErr) { bestErr = e; best = c; }
                 }
-                const V2 v = cands[best];
+                // Static overlay pixel: keep it in place (both frames agree there).
+                const bool isStatic = static_.row(y)[x] > 0.5f;
+                const V2 v = isStatic ? V2{0, 0} : cands[best];
                 const V2 pa = p - v * t;
                 const V2 pb = p + v * t1;
 
@@ -552,6 +596,19 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     const bool outB = pb.x < -0.5f || pb.y < -0.5f || pb.x > W || pb.y > H;
                     if (outA && !outB) { wA = 0.0f; wB = std::max(wB, 1e-3f); }
                     if (outB && !outA) { wB = 0.0f; wA = std::max(wA, 1e-3f); }
+                }
+                if (isStatic) {
+                    wA = t1;
+                    wB = t;
+                } else if (len(v) > 0.5f) {
+                    // A moving sample must not come from a static overlay pixel of its frame (HUD smear).
+                    const int ax = std::clamp(static_cast<int>(pa.x + 0.5f), 0, width_ - 1);
+                    const int ay = std::clamp(static_cast<int>(pa.y + 0.5f), 0, height_ - 1);
+                    const int bx = std::clamp(static_cast<int>(pb.x + 0.5f), 0, width_ - 1);
+                    const int by = std::clamp(static_cast<int>(pb.y + 0.5f), 0, height_ - 1);
+                    const bool sA = static_.row(ay)[ax] > 0.5f, sB = static_.row(by)[bx] > 0.5f;
+                    if (sA && !sB) { wA = 0.0f; wB = std::max(wB, 1e-3f); }
+                    if (sB && !sA) { wB = 0.0f; wA = std::max(wA, 1e-3f); }
                 }
                 if (wA + wB < 1e-3f) { wA = t1; wB = t; }
                 const float inv = 1.0f / (wA + wB);

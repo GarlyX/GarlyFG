@@ -56,6 +56,7 @@ private:
                       const FlowField* temporal);
     void medianFilter(const FlowField& in, FlowField& out);
     void consistency();
+    void staticMask();
 
     std::unique_ptr<ThreadPool> pool_;
     ImageRGBA8 frames_[2];
@@ -67,6 +68,7 @@ private:
     FlowField fwd_, bwd_;  // median filtered, finest level
     FlowField tmp_;        // search result before propagation
     FlowField prevFwd_, prevBwd_;  // previous pair's flow (temporal predictor)
+    ImageF32 static_;              // Phase 7: 1 = static overlay pixel (kept in place)
     FlowField fwdH_, bwdH_;        // float16-rounded copies used by interpolate() (GPU parity)
     bool hasTemporal_ = false;
     ImageRGBA8 scratch_;

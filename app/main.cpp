@@ -125,6 +125,20 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             o.vblankLock = v == "on" ? 1 : (v == "off" ? 0 : -1);
         } else if (a == "--sync-gpu") {
             o.syncGpu = true;
+        } else if (a == "--hud-protect") {
+            const std::string v = next();
+            if (v == "on") o.settings.hudProtection = true;
+            else if (v == "off") o.settings.hudProtection = false;
+            else err = "--hud-protect on|off bekliyor";
+        } else if (a == "--hud") {
+            // Static region in percent of the window: x,y,w,h (e.g. a minimap: 80,75,18,22).
+            float x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(next().c_str(), "%f,%f,%f,%f", &x, &y, &w, &h) != 4 || w <= 0 || h <= 0)
+                err = "--hud x,y,g,y (yüzde) bekliyor";
+            else if (o.settings.hudRectCount >= FGSettings::kMaxHudRects)
+                err = "en fazla 4 --hud bölgesi";
+            else
+                o.settings.hudRects[o.settings.hudRectCount++] = {x / 100.0f, y / 100.0f, (x + w) / 100.0f, (y + h) / 100.0f};
 #if defined(GARLYFG_HAS_LIVE)
         } else if (a == "--latency") {
             const std::string v = next();
@@ -172,6 +186,8 @@ void printHelp() {
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
+        "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
+        "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
         "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir.\n"
         "Arayüz tuşları: Enter OYUN MODU (pencere seç → Enter), O oyun modunu durdur, A gelişmiş ayarlar, D demo,\n"
@@ -302,13 +318,13 @@ int runHeadless(const CliOptions& o) {
 // The first kBasicOptCount options are what a player needs; the rest (demo / developer) appear with A.
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,  // basic
-    kBackend, kScene, kFps, kRes, kSlowmo,                                     // advanced
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud,                               // advanced
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
 // Stable keys for the settings file (one per Opt, same order).
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud"};
 
 #if defined(_WIN32)
 // Global hotkeys (work while the game has focus): Ctrl+Alt+G toggles Frame Gen on the foreground
@@ -739,6 +755,7 @@ private:
             if (w == cli.width && h == cli.height) options_[kRes].index = static_cast<int>(i);
         }
         options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
+        options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
         options_[kSlowmo] = {"Ağır çekim", {"Yok", "2x yavaş", "4x yavaş", "8x yavaş"}, 0};
         baseSettings_ = cli.settings;
     }
@@ -758,6 +775,7 @@ private:
         const int a = options_[kAdapter].index;
         s.adapterIndex = (a == 0 || a > static_cast<int>(adapters_.size())) ? kAdapterAuto : adapters_[a - 1].index;
         s.sceneChangeDetection = options_[kSceneDetect].index == 0;
+        s.hudProtection = options_[kHud].index == 0;
         s.flowLevel = options_[kFlow].index - 1;  // 0 = automatic (-1)
         return s;
     }

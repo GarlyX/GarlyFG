@@ -132,11 +132,20 @@ int main(int argc, char** argv) {
     FGSettings base;
     QualityPreset q;
     if (parseQuality(args.get("quality", "balanced"), q)) base.quality = q;
+    if (args.has("hud-protect")) base.hudProtection = args.get("hud-protect") != "off";
+    if (args.has("hud")) {
+        // One user static region in percent: x,y,w,h
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(args.get("hud").c_str(), "%f,%f,%f,%f", &x, &y, &w, &h) == 4) {
+            base.hudRects[0] = {x / 100.0f, y / 100.0f, (x + w) / 100.0f, (y + h) / 100.0f};
+            base.hudRectCount = 1;
+        }
+    }
     base.adapterIndex = tools::parseAdapter(args);
 
     std::printf("GarlyFG kalite testi | %dx%d | %d kare çifti | kalite %s\n\n", res.w, res.h, pairs, toString(base.quality));
-    tools::Table table({"Backend", "Sahne", "Çarpan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "Karışım PSNR",
-                        "Kenar", "Titreme", "Kopya PSNR", "Kazanç", "Kesme", "Durum"});
+    tools::Table table({"Backend", "Sahne", "Çarpan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "HUD",
+                        "Karışım PSNR", "Kenar", "Titreme", "HUD", "Kopya PSNR", "Kazanç", "Kesme", "Durum"});
     ThreadPool pool;
     int failures = 0;
     for (BackendType b : backends) {
@@ -166,7 +175,8 @@ int main(int argc, char** argv) {
                 failures += pass ? 0 : 1;
                 table.add({fg->name(), toString(sc), std::to_string(m) + "x", tools::f2(r.psnrFG) + " dB",
                            tools::f2(r.ssimFG, "%.4f"), tools::f2(r.edgeFG) + " dB", tools::f2(r.flickerFG),
-                           tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB", tools::f2(r.flickerBlend),
+                           tools::f2(r.hudFG) + " dB", tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB",
+                           tools::f2(r.flickerBlend), tools::f2(r.hudBlend) + " dB",
                            tools::f2(r.psnrDup) + " dB", tools::f2(gain, "%+.2f dB"),
                            std::to_string(r.sceneCutsDetected) + "/" + std::to_string(r.pairs), pass ? "OK" : "BAŞARISIZ"});
             }
@@ -197,7 +207,7 @@ int main(int argc, char** argv) {
     }
     std::printf("\n");
     table.print();
-    std::printf("\nKazanç = GarlyFG PSNR - max(karışım, kopya). Kesme = algılanan sahne kesmesi / çift.\n");
+    std::printf("\nKazanç = GarlyFG PSNR - max(karışım, kopya). Kesme = algılanan sahne kesmesi / çift.\nHUD = sabit katmanlar (sol üst kutu + alt orta altyazı benzeri metin) içindeki PSNR.\n");
     if (failures) std::printf("SONUÇ: %d test başarısız.\n", failures);
     else std::printf("SONUÇ: tüm testler geçti.\n");
     return (ci && failures) ? 1 : 0;

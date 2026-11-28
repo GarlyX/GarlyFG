@@ -15,6 +15,8 @@ cbuffer Params : register(b0)
     float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
     float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
     float4 gMotion2;  // x: rescue SAD threshold, y: rescue radius (0 = off)
+    float4 gHud;      // x: static tau (0 = protection off), y: min unchanged neighbours, z: ratio, w: rect count
+    float4 gHudRect[4];  // user static regions, normalized x0 y0 x1 y1
 };
 )HLSL";
 
@@ -395,8 +397,10 @@ Texture2D<float>  gLumB : register(t3);
 Texture2D<float2> gFwd  : register(t4);  // R16G16_FLOAT flow (1/4 of the RGBA32F bandwidth)
 Texture2D<float2> gBwd  : register(t5);
 SamplerState      gLinear : register(s0);
+Texture2D<float>  gStatic : register(t6);  // static overlay mask (StaticMain)
 RWTexture2D<unorm float4> gOut   : register(u0);
 RWByteAddressBuffer       gStats : register(u1);
+RWTexture2D<unorm float>  gStaticOut : register(u2);
 
 // The 4 grid vectors around p (full-res pixels) and the bilinear weights.
 void FlowCorners(Texture2D<float2> f, float2 p, out float2 c[4], out float2 fr)
@@ -527,6 +531,9 @@ void main(uint3 id : SV_DispatchThreadID)
         if (e < bestErr) { bestErr = e; v = cands[i]; }
     }
 
+    // Static overlay pixel (Phase 7): keep it in place.
+    bool isStatic = gStatic.Load(int3(id.xy, 0)) > 0.5;
+    if (isStatic) v = float2(0.0, 0.0);
     float2 pa = p - v * t;
     float2 pb = p + v * t1;
     float cA = length(FlowAt(gFwd, pa) - v);
@@ -542,12 +549,64 @@ void main(uint3 id : SV_DispatchThreadID)
         if (outA && !outB) { wA = 0.0; wB = max(wB, 1e-3); }
         if (outB && !outA) { wB = 0.0; wA = max(wA, 1e-3); }
     }
+    if (isStatic)
+    {
+        wA = t1;
+        wB = t;
+    }
+    else if (length(v) > 0.5)
+    {
+        // A moving sample must not come from a static overlay pixel of its frame (HUD smear).
+        int2 hiI = gSizes.zw - 1;
+        bool sA = gStatic.Load(int3(clamp(int2(pa + 0.5), int2(0, 0), hiI), 0)) > 0.5;
+        bool sB = gStatic.Load(int3(clamp(int2(pb + 0.5), int2(0, 0), hiI), 0)) > 0.5;
+        if (sA && !sB) { wA = 0.0; wB = max(wB, 1e-3); }
+        if (sB && !sA) { wB = 0.0; wA = max(wA, 1e-3); }
+    }
     if (wA + wB < 1e-3) { wA = t1; wB = t; }
     // Performance preset: bilinear; otherwise bicubic (keeps thin lines sharp).
     float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColCubic(gColA, pa);
     float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColCubic(gColB, pb);
     float4 col = (ca * wA + cb * wB) / (wA + wB);
     gOut[id.xy] = col;
+}
+
+// Static overlay mask (Phase 7), mirrors CpuInterpolator::staticMask.
+[numthreads(16, 16, 1)]
+void StaticMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
+    int2   q = int2(id.xy);
+    float2 p = float2(q);
+    float  st = 0.0;
+    float2 uv = (p + 0.5) / float2(gSizes.zw);
+    [unroll] for (int k = 0; k < 4; ++k)
+        if (k < (int)gHud.w && all(uv >= gHudRect[k].xy) && all(uv < gHudRect[k].zw)) st = 1.0;
+    if (st == 0.0 && gHud.x > 0.0)
+    {
+        int2 hiI = gSizes.zw - 1;
+        bool self = abs(gLumA.Load(int3(q, 0)) - gLumB.Load(int3(q, 0))) < gHud.x;
+        float2 f = FlowAt(gFwd, p);
+        if (self && length(f) > 1.0)
+        {
+            int   cnt = 0;
+            float s0 = 0.0, sf = 0.0;
+            [unroll] for (int j = -1; j <= 1; ++j)
+            {
+                [unroll] for (int i = -1; i <= 1; ++i)
+                {
+                    int2  r = clamp(q + int2(i, j), int2(0, 0), hiI);
+                    float a = gLumA.Load(int3(r, 0));
+                    float d0 = abs(a - gLumB.Load(int3(r, 0)));
+                    cnt += d0 < gHud.x ? 1 : 0;
+                    s0 += d0;
+                    sf += abs(a - LumAt(gLumB, p + float2(i, j) + f));
+                }
+            }
+            st = (cnt >= (int)gHud.y && s0 < gHud.z * sf) ? 1.0 : 0.0;
+        }
+    }
+    gStaticOut[id.xy] = st;
 }
 )HLSL";
 
