@@ -225,6 +225,11 @@ void App::drawWizard(Canvas& c, int x, int y, int w, int h) {
             line("   'Ekrana uyarla' çarpanında sınır şart değil ama sabit bir FPS daha akıcıdır.", theme::kDim);
         }
         line("4) Oyunu pencereli veya kenarlıksız tam ekran çalıştırın (özel tam ekran yakalanamaz).", theme::kText);
+        if (hints_.tearing)
+            line(std::string("   VRR (G-SYNC / FreeSync) destekleniyor · Windows pencereli VRR ayarı: ") +
+                     (hints_.windowedVrr < 0 ? "bilinmiyor" : (hints_.windowedVrr ? "açık" : "kapalı")) +
+                     " · 'Ekrana uyarla' en yüksek tazelemeyi hedefler.",
+                 theme::kDim);
         line("5) Oyun modunda T: bu oyun için otomatik başlatma (oyun öne gelince GarlyFG başlar).", theme::kText);
         line("   Her oyunun ayarları ayrı profil olarak saklanır (%APPDATA%\\GarlyFG\\profiller).", theme::kDim);
     }

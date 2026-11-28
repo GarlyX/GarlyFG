@@ -109,7 +109,9 @@ std::string writeReport(const std::string& outDir) {
 #if defined(GARLYFG_HAS_LIVE)
     const SystemHints h = querySystemHints();
     o << "\n== Sistem\nekran GPU'su: " << h.displayGpu << "\nekran: " << h.refreshHz << " Hz" << (h.hdr ? " · HDR açık" : "")
-      << "\nHAGS: " << (h.hags < 0 ? "bilinmiyor" : (h.hags ? "açık" : "kapalı")) << "\n";
+      << "\nHAGS: " << (h.hags < 0 ? "bilinmiyor" : (h.hags ? "açık" : "kapalı"))
+      << "\nVRR (yırtılmalı sunum desteği): " << (h.tearing ? "var" : "yok")
+      << "\nWindows pencereli VRR ayarı: " << (h.windowedVrr < 0 ? "bilinmiyor" : (h.windowedVrr ? "açık" : "kapalı")) << "\n";
 #endif
     const char* appdata = std::getenv("APPDATA");
     const std::string cfgDir = std::string(appdata ? appdata : ".") + "/GarlyFG";

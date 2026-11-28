@@ -40,8 +40,14 @@ struct SystemHints {
     int hags = -1;            // -1 unknown, 0 off, 1 on
     double refreshHz = 0;     // primary monitor
     bool hdr = false;         // Windows HDR on the primary monitor
+    // Variable refresh rate (G-SYNC / FreeSync): the driver supports tearing (VRR capable) presentation, and the
+    // Windows "Variable refresh rate" graphics setting for windowed games (-1 unknown, 0 off, 1 on).
+    bool tearing = false;
+    int windowedVrr = -1;
 };
 SystemHints querySystemHints();
+// Value of VRROptimizeEnable in the DirectXUserGlobalSettings registry string ("A=1;B=0;"): -1 if absent.
+int parseVrrOptimize(const std::string& globalSettings);
 
 // Trade-off between input-to-photon latency and cadence smoothness.
 enum class LatencyMode {

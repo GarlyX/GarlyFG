@@ -431,6 +431,17 @@ GFG_TEST("cli: missing value") {
     parseFails({"--frames"});
 }
 
+#if defined(GARLYFG_HAS_LIVE)
+GFG_TEST("system: VRR setting parser") {
+    GFG_CHECK(parseVrrOptimize("") == -1);
+    GFG_CHECK(parseVrrOptimize("SwapEffectUpgradeEnable=1;") == -1);
+    GFG_CHECK(parseVrrOptimize("VRROptimizeEnable=1;") == 1);
+    GFG_CHECK(parseVrrOptimize("SwapEffectUpgradeEnable=1;VRROptimizeEnable=0;") == 0);
+    GFG_CHECK(parseVrrOptimize("XVRROptimizeEnable=1;") == -1);  // only whole keys
+    GFG_CHECK(parseVrrOptimize("VRROptimizeEnable=") == -1);
+}
+#endif
+
 GFG_TEST("cli: latency ultra") {
 #if defined(GARLYFG_HAS_LIVE)
     GFG_CHECK(parseOk({"--latency", "ultra"}).latency == LatencyMode::Ultra);

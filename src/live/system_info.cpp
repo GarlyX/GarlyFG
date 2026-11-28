@@ -104,8 +104,48 @@ bool displayAdapter(HMONITOR mon, std::string& name, LUID& luid) {
     return false;
 }
 
+int parseVrrOptimize(const std::string& globalSettings) {
+    const std::string key = "VRROptimizeEnable=";
+    size_t pos = 0;
+    while ((pos = globalSettings.find(key, pos)) != std::string::npos) {
+        if (pos == 0 || globalSettings[pos - 1] == ';') {
+            const size_t v = pos + key.size();
+            if (v < globalSettings.size() && (globalSettings[v] == '0' || globalSettings[v] == '1'))
+                return globalSettings[v] - '0';
+            return -1;
+        }
+        pos += key.size();
+    }
+    return -1;
+}
+
+namespace {
+
+bool tearingSupported() {
+    Microsoft::WRL::ComPtr<IDXGIFactory5> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    BOOL allow = FALSE;
+    return SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))) && allow;
+}
+
+// Windows 10 1903+: Settings -> Display -> Graphics -> "Variable refresh rate" (read only).
+int windowedVrrSetting() {
+    wchar_t buf[1024] = {};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences", L"DirectXUserGlobalSettings",
+                     RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+        return -1;
+    std::string s;
+    for (const wchar_t* p = buf; *p; ++p) s.push_back(*p < 128 ? static_cast<char>(*p) : '?');
+    return parseVrrOptimize(s);
+}
+
+}  // namespace
+
 SystemHints querySystemHints() {
     SystemHints h;
+    h.tearing = tearingSupported();
+    h.windowedVrr = windowedVrrSetting();
     const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     LUID luid{};
     if (displayAdapter(primary, h.displayGpu, luid)) h.hags = queryHags(luid);
