@@ -27,6 +27,8 @@ struct InterpStats {
     bool sceneChange = false;    // last frame pair was classified as a scene cut
     float meanCost = 0.0f;       // mean block matching error (luma, 0..1)
     float inconsistentFraction = 0.0f;
+    // Per-stage times of the last pushFrame (only with FGSettings::profileStages).
+    double stagePyramidMs = 0, stageFlowFwdMs = 0, stageFlowBwdMs = 0, stageConsistencyMs = 0;
 };
 
 // Debug view of the forward flow field (prev -> next) in full-resolution pixels.

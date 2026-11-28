@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
                 s.backend = b;
                 s.quality = q;
                 s.adapterIndex = adapter;
+                s.profileStages = args.has("stages");
                 std::string err;
                 auto fg = createAndInitialize(s, r.w, r.h, &err);
                 if (!fg) {
@@ -60,6 +61,17 @@ int main(int argc, char** argv) {
                 const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
                 for (int m : mults) {
                     const BenchResult br = benchmark(*fg, m, iters, &pool);
+                    if (args.has("stages")) {
+                        const InterpStats& st = fg->stats();
+                        std::printf("  aşamalar %dx%d %s: piramit %.3f | ileri akış %.3f | geri akış %.3f | "
+                                    "tutarlılık %.3f | ara kare %.3f ms\n",
+                                    r.w, r.h, toString(q), st.stagePyramidMs, st.stageFlowFwdMs, st.stageFlowBwdMs,
+                                    st.stageConsistencyMs, br.interpMs);
+                        std::printf("result stage=1 pyramid_ms=%.4f flowf_ms=%.4f flowb_ms=%.4f cons_ms=%.4f "
+                                    "interp_ms=%.4f\n",
+                                    st.stagePyramidMs, st.stageFlowFwdMs, st.stageFlowBwdMs, st.stageConsistencyMs,
+                                    br.interpMs);
+                    }
                     if (args.has("machine"))  // one line per result, parsed by fg_ab
                         std::printf("result backend=%s width=%d height=%d mult=%d motion_ms=%.4f interp_ms=%.4f "
                                     "work_ms=%.4f wall_ms=%.4f\n",

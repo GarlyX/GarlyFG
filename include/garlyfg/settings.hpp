@@ -52,6 +52,9 @@ struct FGSettings {
     // D3D11: wait for the GPU after each stage and measure it (accurate stats, adds sync points).
     // Disable for maximum throughput when frames are presented directly on the GPU.
     bool gpuTiming = true;
+
+    // Profiling: synchronize after every stage and fill InterpStats::stage* (fg_bench --stages).
+    bool profileStages = false;
 };
 
 // Resolved motion-estimation parameters for a given resolution.

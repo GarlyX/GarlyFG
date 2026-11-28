@@ -133,11 +133,14 @@ hızlı hareket +9 dB, nesneler +4 dB, dönme +2 dB; sahne kesmeleri 4/4 algıla
 
 Performans (`fg_bench`, dengeli, GPU senkronize ölçüm, yükleme hariç):
 
-| Çözünürlük | Hareket | Ara kare (her biri) | 4x iş yükü / gerçek kare |
-|------------|---------|---------------------|--------------------------|
-| 1920x1080  | 1.8 ms  | 1.5 ms              | 6.4 ms                   |
-| 2560x1440  | 2.0 ms  | 2.7 ms              | 10.2 ms                  |
-| 3840x2160  | 3.6 ms  | 6.0 ms              | 21.8 ms                  |
+| Çözünürlük | Hareket | Ara kare (her biri) | 4x iş yükü / gerçek kare | (v0.1: 4x) |
+|------------|---------|---------------------|--------------------------|------------|
+| 1920x1080  | 1.19 ms | 0.53 ms             | **2.78 ms**              | 6.4 ms     |
+| 2560x1440  | 1.54 ms | 0.73 ms             | **3.74 ms**              | 10.2 ms    |
+| 3840x2160  | 2.85 ms | 1.77 ms             | **8.15 ms**              | 21.8 ms    |
+
+Hızlanmanın kaynakları: aday budama, R16F luma piramidi, A bloğunun yazmaçlarda tutulması + sınır içi hızlı yol,
+donanım bilinear örnekleyicili luma (Faz 2). Aşama profili: `fg_bench --stages`.
 
 ### Oyun modu ölçümleri (RTX 3080 Ti, 200 Hz ekran)
 

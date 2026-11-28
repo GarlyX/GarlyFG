@@ -278,7 +278,8 @@ bool D3D11Interpolator::createResources(std::string* error) {
         luma_[s].assign(P.levels, Tex{});
         int w = width_, h = height_;
         for (int l = 0; l < P.levels; ++l) {
-            if (!createTexture(w, h, DXGI_FORMAT_R32_FLOAT, true, luma_[s][l], error)) return false;
+            // R16F halves the bandwidth of every SAD / candidate test; the CPU reference rounds identically.
+            if (!createTexture(w, h, DXGI_FORMAT_R16_FLOAT, true, luma_[s][l], error)) return false;
             w = std::max(1, w / 2);
             h = std::max(1, h / 2);
         }
@@ -532,7 +533,17 @@ bool D3D11Interpolator::afterUpload() {
         return false;
     }
     timer.reset();
+    const bool prof = settings_.profileStages;
+    Timer stage;
+    auto lap = [&](double& slot) {
+        if (!prof) return;
+        waitIdle();
+        slot = stage.ms();
+        stage.reset();
+    };
+    if (prof) waitIdle(), stage.reset();
     buildPyramid(newest_);
+    lap(stats_.stagePyramidMs);
     const int prev = newest_ ^ 1;
     // Temporal predictor (same rule as the CPU backend): previous pair's flow, skipped after a cut.
     const bool temporal = hasTemporal_ && !stats_.sceneChange;
@@ -541,7 +552,9 @@ bool D3D11Interpolator::afterUpload() {
         ctx_->CopyResource(prevB_.tex.Get(), medB_.tex.Get());
     }
     estimateFlow(prev, newest_, medF_, temporal ? prevF_.srv.Get() : nullptr);
+    lap(stats_.stageFlowFwdMs);
     estimateFlow(newest_, prev, medB_, temporal ? prevB_.srv.Get() : nullptr);
+    lap(stats_.stageFlowBwdMs);
     hasTemporal_ = true;
 
     const UINT zeros[4] = {0, 0, 0, 0};
@@ -555,6 +568,7 @@ bool D3D11Interpolator::afterUpload() {
              divUp(medF_.h, 8));
     ctx_->CopyResource(statsStaging_.Get(), statsBuf_.Get());
     statsPending_ = true;
+    lap(stats_.stageConsistencyMs);
     if (settings_.gpuTiming) {
         waitIdle();
         stats_.motionMs = timer.ms();

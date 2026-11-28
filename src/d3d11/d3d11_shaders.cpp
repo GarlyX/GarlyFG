@@ -58,19 +58,35 @@ RWTexture2D<float4> gOut    : register(u0);
 float LA(int2 p) { return gA.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
 float LB(int2 p) { return gB.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
 
+// Block size is fixed at 8 (MotionParams::blockSize). The thread's own A block is loaded once into
+// registers (gBlockA) and reused for every candidate; candidates fully inside the image skip clamping.
+#define BS 8
+static float gBlockA[BS * BS];
+
+void LoadBlockA(int2 o)
+{
+    [unroll] for (int y = 0; y < BS; ++y)
+        [unroll] for (int x = 0; x < BS; ++x)
+            gBlockA[y * BS + x] = LA(o + int2(x, y));
+}
+
 float SAD(int2 o, int2 v)
 {
-    int bs = gMotion.x;
+    int2 q = o + v;
     float s = 0.0;
-    [loop] for (int y = 0; y < bs; ++y)
+    if (all(q >= int2(0, 0)) && all(q + (BS - 1) < gSizes.xy))
     {
-        [loop] for (int x = 0; x < bs; ++x)
-        {
-            int2 p = o + int2(x, y);
-            s += abs(LA(p) - LB(p + v));
-        }
+        [unroll] for (int y = 0; y < BS; ++y)
+            [unroll] for (int x = 0; x < BS; ++x)
+                s += abs(gBlockA[y * BS + x] - gB.Load(int3(q + int2(x, y), 0)));
     }
-    return s / (float)(bs * bs);
+    else
+    {
+        [unroll] for (int y = 0; y < BS; ++y)
+            [unroll] for (int x = 0; x < BS; ++x)
+                s += abs(gBlockA[y * BS + x] - LB(q + int2(x, y)));
+    }
+    return s * (1.0 / (BS * BS));
 }
 
 float Cost(int2 o, int2 v, float2 pred)
@@ -91,6 +107,7 @@ void SearchMain(uint3 id : SV_DispatchThreadID)
     if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
     int  bs = gMotion.x;
     int2 o = int2(id.xy) * bs;
+    LoadBlockA(o);
     float2 pred = float2(0.0, 0.0);
     int2  best = int2(0, 0);
     float bestCost = 1e30;
@@ -156,6 +173,7 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
     if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
     int  bs = gMotion.x;
     int2 o = int2(id.xy) * bs;
+    LoadBlockA(o);
     float2 pred = ParentPred(id.xy);
     float4 own = gSearch.Load(int3(id.xy, 0));
     int2  best = int2(own.xy);
@@ -288,18 +306,11 @@ float2 FlowAt(Texture2D<float4> f, float2 p)
     return Bilerp(c, fr);
 }
 
+// Hardware bilinear (clamp sampler): same clamp-to-edge semantics as the CPU reference, one
+// instruction instead of 4 loads; weights are quantized by the sampler (tiny CPU/GPU difference).
 float LumAt(Texture2D<float> L, float2 p)
 {
-    int2 mi = gSizes.zw - 1;
-    p = clamp(p, float2(0.0, 0.0), float2(mi));
-    int2   i0 = int2(p);
-    float2 fr = p - float2(i0);
-    int2   i1 = min(i0 + 1, mi);
-    float a = L.Load(int3(i0, 0));
-    float b = L.Load(int3(i1.x, i0.y, 0));
-    float c = L.Load(int3(i0.x, i1.y, 0));
-    float d = L.Load(int3(i1, 0));
-    return lerp(lerp(a, b, fr.x), lerp(c, d, fr.x), fr.y);
+    return L.SampleLevel(gLinear, (p + 0.5) / float2(gSizes.zw), 0);
 }
 
 float4 ColAt(Texture2D<float4> C, float2 p)
