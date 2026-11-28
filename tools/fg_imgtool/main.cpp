@@ -4,10 +4,14 @@
 //   fg_imgtool make <scene> <WxH> <outdir> [--multiplier 4]   write a synthetic pair + ground truth frames
 //   fg_imgtool diff X.bmp Y.bmp                                 PSNR / SSIM / mean abs diff
 //   fg_imgtool corpus <scene> <WxH> <dir> [--frames N] [--stride 2]  synthetic corpus (fg_quality --corpus)
+//   fg_imgtool nndata <dir> [--res WxH] [--seeds 12] [--pairs 3] [--scenes all] [--times 0.5,0.33]  neural training data
 //   fg_imgtool selftest                                         BMP round trip + interpolation sanity check
 
-#include <filesystem>
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -24,6 +28,7 @@ int usage() {
                 "fg_imgtool make <sahne> <GENxYÜK> <klasör> [--multiplier 4]\n"
                 "fg_imgtool diff X.bmp Y.bmp\n"
                 "fg_imgtool corpus <sahne> <GENxYÜK> <klasör> [--frames 33] [--stride 2]   (sentetik korpus)\n"
+                "fg_imgtool nndata <klasör> [--res GENxYÜK] [--seeds 12] [--pairs 3] [--scenes all] [--times 0.5,0.33]\n"
                 "fg_imgtool selftest\n");
     return 2;
 }
@@ -160,7 +165,15 @@ int cmdNnData(const tools::Args& args) {
     std::filesystem::create_directories(pos[1], ec);
     ThreadPool pool;
     int n = 0;
-    const SceneType scenes[] = {SceneType::Objects, SceneType::Pan, SceneType::Rotate, SceneType::Fast};
+    // --scenes all: every scene with motion (not SceneCut); default: the original four.
+    std::vector<SceneType> scenes = {SceneType::Objects, SceneType::Pan, SceneType::Rotate, SceneType::Fast};
+    if (args.get("scenes") == "all") {
+        scenes.clear();
+        for (int i = 0; i < static_cast<int>(SceneType::Count); ++i)
+            if (static_cast<SceneType>(i) != SceneType::SceneCut) scenes.push_back(static_cast<SceneType>(i));
+    }
+    std::vector<float> times;
+    for (const auto& v : tools::split(args.get("times", "0.5"))) times.push_back(std::clamp(static_cast<float>(std::atof(v.c_str())), 0.05f, 0.95f));
     for (SceneType sc : scenes) {
         for (int seed = 100; seed < 100 + seeds; ++seed) {
             SyntheticScene scene(sc, w, h, static_cast<uint32_t>(seed));
@@ -168,14 +181,16 @@ int cmdNnData(const tools::Args& args) {
                 ImageRGBA8 a, b, gt, out;
                 scene.render(i * 2.0, a, &pool);
                 scene.render(i * 2.0 + 1.0, b, &pool);
-                scene.render(i * 2.0 + 0.5, gt, &pool);
                 fg->setFrames(a, b);
-                fg->interpolate(0.5f, &out);
-                const std::string base = pos[1] + "/sample_" + std::to_string(n++);
-                saveBMP(base + "_a.bmp", a);
-                saveBMP(base + "_b.bmp", b);
-                saveBMP(base + "_out.bmp", out);
-                saveBMP(base + "_gt.bmp", gt);
+                for (float t : times) {
+                    scene.render(i * 2.0 + t, gt, &pool);
+                    fg->interpolate(t, &out);
+                    const std::string base = pos[1] + "/sample_" + std::to_string(n++);
+                    saveBMP(base + "_a.bmp", a);
+                    saveBMP(base + "_b.bmp", b);
+                    saveBMP(base + "_out.bmp", out);
+                    saveBMP(base + "_gt.bmp", gt);
+                }
             }
         }
     }
