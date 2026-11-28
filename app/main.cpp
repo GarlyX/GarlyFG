@@ -292,12 +292,13 @@ int runCapture(const CliOptions& o) {
     }
     std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | "
                 "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d | vblank %s (%d çakışma) | "
-                "yakalama %s%s | HAGS %s\n",
+                "yakalama %s%s | HAGS %s%s\n",
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 samples ? sumCapture / samples : 0.0, samples ? sumOutput / samples : 0.0,
                 static_cast<unsigned long long>(s.droppedCaptures), static_cast<unsigned long long>(s.sceneCuts),
                 s.device.c_str(), s.gpuPriority, s.vblankLocked ? "kilitli" : "serbest", s.displayDrops,
-                s.captureApi.c_str(), s.hdr ? " HDR" : "", s.hags < 0 ? "?" : (s.hags ? "açık" : "kapalı"));
+                s.captureApi.c_str(), s.hdr ? " HDR" : "", s.hags < 0 ? "?" : (s.hags ? "açık" : "kapalı"),
+                s.crossAdapter ? (" | çift GPU (ekran: " + s.displayGpu + ")").c_str() : "");
     return 0;
 }
 #endif
@@ -762,7 +763,8 @@ private:
         if (cli.settings.backend == BackendType::CPU) options_[kBackend].index = 1;
         if (cli.settings.backend == BackendType::D3D11 && options_[kBackend].values.size() > 2) options_[kBackend].index = 2;
 
-        options_[kAdapter] = {"Ekran kartı", {"Otomatik"}, 0};
+        // Frame generation GPU (Phase 15): may differ from the GPU driving the monitor (dual GPU).
+        options_[kAdapter] = {"FG GPU'su", {"Otomatik"}, 0};
         for (size_t i = 0; i < adapters_.size(); ++i) {
             options_[kAdapter].values.push_back(adapters_[i].name);
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
@@ -1216,6 +1218,7 @@ private:
         };
         const double ratio = s.ratio > 0 ? s.ratio : multiplier();
         row("Cihaz", s.device.empty() ? "-" : s.device, theme::kAccent);
+        if (s.crossAdapter) row("Ekran GPU'su", s.displayGpu + " (çift GPU: kopya Windows'ta)", theme::kAccent2);
         row("Kare oranı", fmt("%.2fx", ratio) + (s.targetFps > 0 ? fmt(" (hedef %.0f FPS, kesirli)", s.targetFps) : " (sabit)"));
         row("Hareket", fmt("%.2f ms (GPU)", s.motionMs));
         row("Ara kare", fmt("%.2f ms (GPU) / kare", s.interpMs));

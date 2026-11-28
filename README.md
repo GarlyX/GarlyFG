@@ -141,6 +141,13 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   arayüz ve komut satırı bunu uyarır, kayıt için WGC kullanın. Yakalama arka ucu arayüzde gelişmiş ayar "Yakalama". Monitör başka bir GPU'ya
   bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
   sürücüden okuyup gösterir.
+- **Çift GPU** (arayüzde gelişmiş ayar "FG GPU'su", `--adapter N|warp`): ara kareler monitörü sürmeyen ikinci
+  bir GPU'da üretilebilir (ör. oyun RTX'te, GarlyFG ikinci kartta veya iGPU'da). WGC kare havuzu doğrudan FG
+  GPU'sunda oluşturulur, GPU'lar arası kopyayı Windows yapar; overlay'i DWM bileştirir. DXGI çoğaltma monitörün
+  GPU'sunda olmak zorunda olduğundan bu durumda otomatik olarak WGC'ye düşer. Panel "Ekran GPU'su" satırında ve özet
+  "çift GPU (ekran: …)" ile durumu gösterir; HAGS ekranı süren GPU'dan okunur. İşlevsel test (ikinci cihaz olarak
+  WARP yazılım işleyicisi, 640x360, Performans): 30 → 60 FPS, ara kare WARP'ta ~24 ms. Gerçek ikinci GPU ile
+  performans testi henüz yapılmadı.
 - **Ultra düşük gecikme / ekstrapolasyon** (arayüzde Gecikme = "Ultra (tahmin)", `--latency ultra`): gerçek kare
   gelir gelmez gösterilir, üretilen kareler son iki karenin hareketinden **ileriye tahmin** edilir (t = 1 + k/m).
   Bir sonraki gerçek kare beklenmediği için yaklaşık bir ara kare aralığı kazanılır; bedeli, tahminin yön

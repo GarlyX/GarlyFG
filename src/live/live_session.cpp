@@ -61,14 +61,8 @@ std::string windowTitle(HWND w) {
 }
 
 // Windows "Hardware-accelerated GPU scheduling" for the adapter: -1 unknown, 0 off, 1 on.
-// Asked from the kernel graphics driver (D3DKMT, WDDM 2.7 caps), loaded at run time from gdi32.
-int queryHags(ID3D11Device* device) {
-    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    DXGI_ADAPTER_DESC desc{};
-    if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetDesc(&desc)))
-        return -1;
+// Asked from the kernel graphics driver (D3DKMT, WDDM 2.7 caps) for the adapter LUID, loaded at run time from gdi32.
+int queryHags(LUID luid) {
     struct OpenFromLuid { LUID luid; UINT hAdapter; };
     struct QueryInfo { UINT hAdapter; int type; void* data; UINT size; };
     struct Close { UINT hAdapter; };
@@ -82,7 +76,7 @@ int queryHags(ID3D11Device* device) {
     auto query = reinterpret_cast<QueryFn>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
     auto close = reinterpret_cast<CloseFn>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
     if (!open || !query || !close) return -1;
-    OpenFromLuid o{desc.AdapterLuid, 0};
+    OpenFromLuid o{luid, 0};
     if (open(&o) < 0) return -1;
     UINT caps = 0;
     const QueryInfo q{o.hAdapter, 70 /* KMTQAITYPE_WDDM_2_7_CAPS */, &caps, sizeof(caps)};
@@ -105,6 +99,29 @@ bool monitorIsHdr(HMONITOR mon) {
             DXGI_OUTPUT_DESC1 d{};
             if (SUCCEEDED(out.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon)
                 return d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+    }
+    return false;
+}
+
+// Name and LUID of the adapter that drives the monitor (dual GPU, Phase 15).
+bool displayAdapter(HMONITOR mon, std::string& name, LUID& luid) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> out;
+        for (UINT o = 0; adapter->EnumOutputs(o, &out) != DXGI_ERROR_NOT_FOUND; ++o) {
+            DXGI_OUTPUT_DESC od{};
+            if (SUCCEEDED(out->GetDesc(&od)) && od.Monitor == mon) {
+                DXGI_ADAPTER_DESC1 ad{};
+                adapter->GetDesc1(&ad);
+                char buf[256];
+                const int n = WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, buf, sizeof(buf), nullptr, nullptr);
+                name.assign(buf, n > 0 ? static_cast<size_t>(n - 1) : 0);
+                luid = ad.AdapterLuid;
+                return true;
+            }
         }
     }
     return false;
@@ -267,6 +284,22 @@ void LiveSession::Impl::run() {
     {
         std::lock_guard<std::mutex> lk(mutex);
         stats.device = fg.deviceName();
+        {
+            std::string dname;
+            LUID dl{};
+            Microsoft::WRL::ComPtr<IDXGIDevice> dd;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
+            DXGI_ADAPTER_DESC fdesc{};
+            if (displayAdapter(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), dname, dl) &&
+                SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
+                SUCCEEDED(fa->GetDesc(&fdesc))) {
+                stats.displayGpu = dname;
+                stats.crossAdapter = fdesc.AdapterLuid.LowPart != dl.LowPart || fdesc.AdapterLuid.HighPart != dl.HighPart;
+                stats.hags = queryHags(dl);  // HAGS matters on the GPU that drives the monitor
+            } else if (fa) {
+                stats.hags = queryHags(fdesc.AdapterLuid);
+            }
+        }
         stats.gpuPriority = gpuPriority;
     }
 
@@ -287,7 +320,6 @@ void LiveSession::Impl::run() {
         }
         std::lock_guard<std::mutex> lk(mutex);
         stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
-        stats.hags = queryHags(fg.device());
         stats.hdr = hdr;
         if (cfg.captureApi == 2 && !capture.useDxgi) stats.warning = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
     }
