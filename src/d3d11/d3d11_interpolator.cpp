@@ -631,7 +631,7 @@ bool D3D11Interpolator::afterUpload() {
 
 bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     if (count_ < 2) return false;
-    t = std::clamp(t, 0.0f, 1.0f);
+    t = std::clamp(t, 0.0f, 2.0f);  // (1, 2]: extrapolation (Phase 14)
     const int prev = newest_ ^ 1;
 
     Timer timer;

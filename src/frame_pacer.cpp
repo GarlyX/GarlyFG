@@ -37,7 +37,8 @@ void FramePacer::emitFixed(double start, std::vector<PresentSlot>& slots) const 
     for (int k = 0; k < multiplier_; ++k) {
         PresentSlot s;
         s.time = start + k * step;
-        s.t = static_cast<float>(k + 1) / static_cast<float>(multiplier_);
+        s.t = extrapolate_ ? 1.0f + static_cast<float>(k) / static_cast<float>(multiplier_)
+                           : static_cast<float>(k + 1) / static_cast<float>(multiplier_);
         slots.push_back(s);
     }
 }
@@ -55,7 +56,8 @@ void FramePacer::emitTarget(double start, double /*ready*/, std::vector<PresentS
     while (u <= span + 1e-9) {
         PresentSlot s;
         s.time = start + u - step;
-        s.t = static_cast<float>(std::clamp(u / span, 1.0 / 64.0, 1.0));
+        s.t = extrapolate_ ? static_cast<float>(std::clamp(1.0 + (u - step) / span, 1.0, 2.0))
+                           : static_cast<float>(std::clamp(u / span, 1.0 / 64.0, 1.0));
         slots.push_back(s);
         u += step;
     }
@@ -126,7 +128,17 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
         }
         slots.swap(snapped);
     }
-    lastLatency_ = slots.empty() ? 0.0 : slots.back().time - arrival;
+    // Latency of the real frame: the last slot when interpolating, the slot showing t = 1 when extrapolating.
+    lastLatency_ = 0.0;
+    if (!slots.empty()) {
+        const PresentSlot* real = &slots.back();
+        if (extrapolate_) {
+            real = &slots.front();
+            for (const PresentSlot& sl : slots)
+                if (sl.t <= 1.0005f) { real = &sl; break; }
+        }
+        lastLatency_ = real->time - arrival;
+    }
     hasPrev_ = true;
 }
 

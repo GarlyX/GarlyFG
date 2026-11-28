@@ -590,6 +590,11 @@ void main(uint3 id : SV_DispatchThreadID)
         if (sA && !sB) { wA = 0.0; wB = max(wB, 1e-3); }
         if (sB && !sA) { wB = 0.0; wA = max(wA, 1e-3); }
     }
+    if (t > 1.0)
+    {
+        // Extrapolation (Phase 14): the newest frame is the source, A only where B's sample is outside.
+        if (wB > 0.0 || wA <= 0.0) { wA = 0.0; wB = 1.0; } else { wA = 1.0; wB = 0.0; }
+    }
     if (wA + wB < 1e-3) { wA = t1; wB = t; }
     // Performance preset: bilinear; otherwise Lanczos-3 (keeps thin lines sharp).
     float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColLanczos(gColA, pa);

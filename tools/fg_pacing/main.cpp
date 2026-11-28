@@ -20,6 +20,8 @@ using namespace gfg;
 
 namespace {
 
+bool g_extrapolate = false;  // --extrapolate: Phase 14 pacing (real frame first, predicted frames after)
+
 struct Sim {
     std::vector<double> immediate, fixed, paced, vsync;  // vsync = paced + refresh snapping (Phase 11)
     double pacedLatencyMs = 0, vsyncLatencyMs = 0;
@@ -38,6 +40,7 @@ Sim simulate(double fps, int m, double jitter, double spikes, double procMs, dou
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     const double nominal = 1.0 / fps;
     FramePacer pacer(m, bias);
+    pacer.setExtrapolate(g_extrapolate);
     FramePacer vpacer(m, bias);
     if (refreshHz > 0) vpacer.setDisplay(1.0 / refreshHz, 0.0, true);
     std::vector<double> times;
@@ -226,6 +229,7 @@ int main(int argc, char** argv) {
                     "  --target Hz: (--refresh ile) hedef FPS modu ile sabit çarpanın içerik titremesi karşılaştırması\n");
         return 0;
     }
+    g_extrapolate = args.has("extrapolate");
     if (args.has("target")) {
         const double refresh = args.getDouble("refresh", 200.0);
         return runTargetMode(args, refresh, args.getDouble("present-jitter", 0.8));

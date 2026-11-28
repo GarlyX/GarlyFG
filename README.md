@@ -141,6 +141,15 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   arayüz ve komut satırı bunu uyarır, kayıt için WGC kullanın. Yakalama arka ucu arayüzde gelişmiş ayar "Yakalama". Monitör başka bir GPU'ya
   bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
   sürücüden okuyup gösterir.
+- **Ultra düşük gecikme / ekstrapolasyon** (arayüzde Gecikme = "Ultra (tahmin)", `--latency ultra`): gerçek kare
+  gelir gelmez gösterilir, üretilen kareler son iki karenin hareketinden **ileriye tahmin** edilir (t = 1 + k/m).
+  Bir sonraki gerçek kare beklenmediği için yaklaşık bir ara kare aralığı kazanılır; bedeli, tahminin yön
+  değişimlerinde ve açığa çıkan bölgelerde enterpolasyondan zayıf olmasıdır (delikler en yeni karenin arka planından
+  doldurulur). Kalite (`fg_quality --extrapolate`, D3D11, 2x, son kareyi tekrarlamaya karşı): objects 36.86 dB (28.17),
+  pan 39.57 (23.02), rotate 36.05 (25.88), fast 29.61 (19.11). Gerçek karenin ekrana çıkışı (uygulama içi, 200 Hz):
+  60 FPS'te 6.6–6.9 → 0.5–2.1 ms, 30 FPS'te 13.3–14.3 → 6.7–8.2 ms; simülasyon (`fg_pacing --extrapolate`): 30 FPS
+  41.7 → 24.2 ms, 60 FPS 23.0 → 14.3 ms, kare düzeni aynı. Not: `fg_latency`'nin tam beyaz flaşı sahne kesmesi
+  sayıldığı için enterpolasyonda da en yakın gerçek kare hemen gösterilir; bu yüzden flaş testi iki modu ayırt etmez.
 - **HDR** (`--hdr auto|on|off`, varsayılan: monitörde Windows HDR açıksa): yakalama (WGC / DXGI
   `DuplicateOutput1`), iç kare dokuları, ara kare ve overlay swap chain scRGB'de (FP16, doğrusal, 1.0 = 80 nit)
   çalışır; parlak noktalar SDR'ye sıkıştırılmaz. Hareket araması için luma PQ (ST 2084) eğrisiyle algısal alana

@@ -36,7 +36,7 @@ double regionPsnr(const ImageRGBA8& a, const ImageRGBA8& b, const std::vector<Sy
 }  // namespace
 
 QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int multiplier, int pairs,
-                              ThreadPool* pool, uint32_t seed, bool verbose) {
+                              ThreadPool* pool, uint32_t seed, bool verbose, bool extrapolate) {
     QualityResult r;
     r.scene = sceneType;
     r.multiplier = multiplier;
@@ -54,10 +54,10 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
         fg.pushFrame(B);
         bool printed = false;
         for (int k = 1; k < multiplier; ++k) {
-            const float t = static_cast<float>(k) / static_cast<float>(multiplier);
+            const float t = static_cast<float>(k) / static_cast<float>(multiplier) + (extrapolate ? 1.0f : 0.0f);
             scene.render(i + static_cast<double>(t), gt, pool);
             fg.interpolate(t, &out);
-            blendImages(A, B, t, blend);
+            blendImages(A, B, std::min(t, 1.0f), blend);  // extrapolation: "blend" = newest frame
             const ImageRGBA8& dup = t < 0.5f ? A : B;
             if (!printed) {
                 // GPU backends resolve scene statistics during the first interpolate().

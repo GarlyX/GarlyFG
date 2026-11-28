@@ -39,6 +39,10 @@ public:
     // 0 returns to the fixed multiplier.
     void setTarget(double targetFps, double maxRatio = 8.0);
     double targetFps() const { return targetFps_; }
+    // Extrapolation (Phase 14): the real frame is presented first (t = 1), the generated frames after it are
+    // predictions (t = 1 + k/m). Saves about one real-frame interval of latency compared to interpolation.
+    void setExtrapolate(bool e) { extrapolate_ = e; }
+    bool extrapolate() const { return extrapolate_; }
     bool adaptive() const { return targetFps_ > 0.0; }
     // Output frames per real frame currently produced (multiplier, or interval * target).
     double effectiveRatio() const;
@@ -76,6 +80,7 @@ private:
     int droppedByDisplay_ = 0;
     // target mode
     double targetFps_ = 0.0, maxRatio_ = 8.0;
+    bool extrapolate_ = false;
     // Interval between the frames the consumer actually processed (no division by skipped frames, zero
     // deltas included: WGC timestamps are quantized and two captures can share one). Target mode covers
     // exactly this span per real frame, so the output rate equals the target however many frames are skipped.

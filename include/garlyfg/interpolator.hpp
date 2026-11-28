@@ -56,6 +56,7 @@ public:
 
     // Generate the frame at time t in (0,1) between the last two pushed frames.
     // out == nullptr keeps the result on the device (benchmarks / GPU presentation).
+    // t in (0, 1): between the two newest frames; t in (1, 2]: extrapolated after the newest frame (Phase 14).
     virtual bool interpolate(float t, ImageRGBA8* out) = 0;
 
     virtual bool readFlow(FlowDebug& out) = 0;

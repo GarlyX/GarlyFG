@@ -165,7 +165,8 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             if (v == "low" || v == "dusuk") o.latency = LatencyMode::Low;
             else if (v == "balanced" || v == "dengeli") o.latency = LatencyMode::Balanced;
             else if (v == "smooth" || v == "puruzsuz") o.latency = LatencyMode::Smooth;
-            else err = "--latency low|balanced|smooth bekliyor";
+            else if (v == "ultra") o.latency = LatencyMode::Ultra;
+            else err = "--latency low|balanced|smooth|ultra bekliyor";
 #endif
         } else if (a == "--seconds") {
             o.seconds = std::atof(next().c_str());
@@ -201,7 +202,7 @@ void printHelp() {
         "  --capture METİN          başlığı/işlem adı METİN içeren pencereye Frame Gen uygula\n"
         "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar)\n"
         "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
-        "  --latency M              low (varsayılan) | balanced | smooth  (gecikme / pürüzsüzlük dengesi)\n"
+        "  --latency M              low (varsayılan) | balanced | smooth | ultra (tahmin: gerçek kare hemen, ara kareler ileri tahmin)\n"
         "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
@@ -766,7 +767,7 @@ private:
             options_[kAdapter].values.push_back(adapters_[i].name);
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
         }
-        options_[kLatency] = {"Gecikme", {"Düşük", "Dengeli", "Pürüzsüz"}, 0};
+        options_[kLatency] = {"Gecikme", {"Düşük", "Dengeli", "Pürüzsüz", "Ultra (tahmin)"}, 0};
         options_[kFlow] = {"Akış ölçeği", {"Otomatik", "%100", "%50", "%25", "%12.5"},
                            cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
         options_[kCounter] = {"FPS sayacı", {"Açık", "Kapalı"}, cli.noCounter ? 1 : 0};

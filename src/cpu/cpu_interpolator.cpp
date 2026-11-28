@@ -542,7 +542,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
     Timer timer;
     ImageRGBA8& dst = out ? *out : scratch_;
     if (dst.width != width_ || dst.height != height_) dst.resize(width_, height_);
-    t = std::clamp(t, 0.0f, 1.0f);
+    // t in (1, 2]: extrapolation (Phase 14) - a frame after the newest one, predicted from the motion A -> B.
+    t = std::clamp(t, 0.0f, 2.0f);
 
     const ImageRGBA8& A = frames_[newest_ ^ 1];
     const ImageRGBA8& B = frames_[newest_];
@@ -639,6 +640,11 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     const bool sA = static_.row(ay)[ax] > 0.5f, sB = static_.row(by)[bx] > 0.5f;
                     if (sA && !sB) { wA = 0.0f; wB = std::max(wB, 1e-3f); }
                     if (sB && !sA) { wB = 0.0f; wA = std::max(wA, 1e-3f); }
+                }
+                if (t > 1.0f) {
+                    // Extrapolation: the newest frame is the source (A lies further back); A only where B's
+                    // sample is outside the frame.
+                    if (wB > 0.0f || wA <= 0.0f) { wA = 0.0f; wB = 1.0f; } else { wA = 1.0f; wB = 0.0f; }
                 }
                 if (wA + wB < 1e-3f) { wA = t1; wB = t; }
                 const float inv = 1.0f / (wA + wB);

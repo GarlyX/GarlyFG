@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
         std::printf("[%s] %s\n", fg->name().c_str(), fg->deviceName().c_str());
         for (SceneType sc : scenes) {
             for (int m : mults) {
-                const QualityResult r = evaluateQuality(*fg, sc, m, pairs, &pool, 7, args.has("verbose"));
+                const QualityResult r = evaluateQuality(*fg, sc, m, pairs, &pool, 7, args.has("verbose"), args.has("extrapolate"));
                 const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
                 bool pass;
                 if (sc == SceneType::SceneCut) {
@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
                     // real frame (no ghosted cross-fade of two unrelated images).
                     pass = r.sceneCutsDetected == r.pairs && r.psnrFG >= r.psnrDup - 0.05 && r.psnrFG > r.psnrBlend;
                 } else {
+                    // Extrapolation: must beat holding the newest frame (blend == dup there).
                     pass = r.sceneCutsDetected == 0 && r.psnrFG >= r.psnrBlend + 1.0 && r.psnrFG >= r.psnrDup + 1.0 &&
                            r.ssimFG >= r.ssimBlend;
                 }

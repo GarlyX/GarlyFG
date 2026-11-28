@@ -26,8 +26,10 @@ struct QualityResult {
 
 // Renders `pairs` consecutive real-frame pairs of the scene, generates the
 // multiplier-1 in-between frames and compares them against the analytic ground truth.
+// extrapolate (Phase 14): generate frames after the newest one (t = 1 + k/multiplier) and compare with the
+// future ground truth; "Kopya" is then holding the newest frame.
 QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType scene, int multiplier, int pairs,
-                              ThreadPool* pool, uint32_t seed = 7, bool verbose = false);
+                              ThreadPool* pool, uint32_t seed = 7, bool verbose = false, bool extrapolate = false);
 
 // --- recorded corpus ------------------------------------------------------------------------
 // A corpus is a directory with frame_00000.bmp ... and times.txt (one timestamp in seconds per

@@ -154,6 +154,7 @@ const char* toString(LatencyMode m) {
         case LatencyMode::Low: return "düşük";
         case LatencyMode::Balanced: return "dengeli";
         case LatencyMode::Smooth: return "pürüzsüz";
+        case LatencyMode::Ultra: return "ultra";
     }
     return "?";
 }
@@ -163,6 +164,7 @@ double latencyBias(LatencyMode m) {
         case LatencyMode::Low: return 0.5;
         case LatencyMode::Balanced: return 0.12;
         case LatencyMode::Smooth: return 0.02;
+        case LatencyMode::Ultra: return 0.5;
     }
     return 0.12;
 }
@@ -304,6 +306,7 @@ void LiveSession::Impl::run() {
     overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", cfg.showCounter);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
+    pacer.setExtrapolate(cfg.latency == LatencyMode::Ultra);
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     auto targetRate = [&](double refreshHz) {
         if (cfg.targetFps > 0) return cfg.targetFps;
@@ -424,7 +427,8 @@ void LiveSession::Impl::run() {
         int interpCount = 0;
         for (const PresentSlot& slot : slots) {
             if (stop) break;
-            if (slot.t < 0.999f) {
+            const bool generated = std::fabs(slot.t - 1.0f) > 0.001f;  // t = 1: the real frame
+            if (generated) {
                 fg.interpolate(slot.t, nullptr);
                 interpSum += fg.stats().interpMs;
                 ++interpCount;
@@ -433,7 +437,7 @@ void LiveSession::Impl::run() {
                 overlay.draw(fg.newestFrameSRV());
             }
             waitUntil(slot.time, stop);
-            presentFrame(overlay.visible(), slot.t < 0.999f ? -1.0 : arrival);
+            presentFrame(overlay.visible(), generated ? -1.0 : arrival);
         }
 
         const double t = nowSeconds();

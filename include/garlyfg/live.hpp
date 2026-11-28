@@ -35,6 +35,7 @@ enum class LatencyMode {
     Low,       // frames leave as soon as possible, cadence follows game jitter more
     Balanced,
     Smooth,    // evenly spaced output, may queue up to one game frame
+    Ultra,     // extrapolation (Phase 14): the real frame is shown at once, generated frames predict ahead
 };
 const char* toString(LatencyMode m);
 double latencyBias(LatencyMode m);  // FramePacer latency bias for the mode
