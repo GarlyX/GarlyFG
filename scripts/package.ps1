@@ -29,7 +29,14 @@ foreach ($doc in "README.md", "CHANGELOG.md", "LICENSE") {
     $p = Join-Path $root $doc
     if (Test-Path $p) { Copy-Item $p $stage }
 }
+# User guide and the detailed documentation (docs\kilavuz.md is the entry point).
+$docs = Join-Path $root "docs"
+if (Test-Path $docs) { Copy-Item $docs (Join-Path $stage "docs") -Recurse }
 $zip = "$stage.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
 Write-Host "Paket: $zip"
+# Contents of the archive (verification).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try { $archive.Entries | ForEach-Object { Write-Host ("  {0,10:N0}  {1}" -f $_.Length, $_.FullName) } } finally { $archive.Dispose() }

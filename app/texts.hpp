@@ -12,7 +12,7 @@ inline const char* optionHelp(int opt) {
         case kMultiplier: return "Gerçek kare başına kare sayısı; 'Ekrana uyarla' kesirli.";
         case kQuality: return "Hareket tahmini: Performans ucuz, Kalite tam çözünürlük.";
         case kFlow: return "Akış çözünürlüğü; Otomatik GPU bütçesine göre seçer.";
-        case kLatency: return "Düşük: hemen · Akıcı: eşit aralık · Ultra: ileri tahmin.";
+        case kLatency: return "Düşük: hemen · Pürüzsüz: eşit aralık · Ultra: tahmin.";
         case kCounter: return "Overlay'deki FPS sayacı ve kare süresi grafiği.";
         case kSceneDetect: return "Kesmede iki sahne karışmaz; gerçek kare gösterilir.";
         case kAdapter: return "Frame Gen'in çalıştığı GPU; Otomatik en güçlü kart.";
