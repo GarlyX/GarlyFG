@@ -2,7 +2,8 @@
 //
 //   fg_record --window "başlık" --frames 120 --out KLASÖR
 //
-// Record the game at twice (stride 2) or four times (stride 4) the frame rate you want to evaluate:
+// Record the game at twice (stride 2) or four times (stride 4) the frame rate you want to evaluate
+// (`--stride 2,3,4` measures several multipliers from one recording, `--corpus-dir` batches recordings):
 // e.g. a 120 FPS recording evaluated with --stride 2 measures 60 -> 120 FPS frame generation, the
 // recorded in-between frames being the ground truth. Only record content you are allowed to use.
 
@@ -54,6 +55,8 @@ int main(int argc, char** argv) {
     const double mean = corpus.times.size() > 1 ? sum / (corpus.times.size() - 1) : 0.0;
     std::printf("%zu kare yazıldı: %s | ort. %.2f ms (%.1f FPS), min %.2f ms, maks %.2f ms\n", corpus.frames.size(),
                 dir.c_str(), mean * 1000, mean > 0 ? 1.0 / mean : 0.0, minDt * 1000, maxDt * 1000);
-    std::printf("Değerlendirme: fg_quality --corpus %s --stride 2\n", dir.c_str());
+    std::printf("Değerlendirme: fg_quality --corpus %s --stride 2,3,4\n"
+                "Birden çok kayıt: hepsini aynı üst klasöre koyun, fg_quality --corpus-dir ÜST_KLASÖR --stride 2,3,4\n",
+                dir.c_str());
     return 0;
 }

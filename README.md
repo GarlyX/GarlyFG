@@ -226,8 +226,8 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 | Araç         | Ne yapar |
 |--------------|----------|
 | `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı, `--machine` (fg_ab için), `--scene` (ör. `scenecut` = hareket aramasının en kötü durumu) |
-| `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM, **kenar PSNR** (gradyan ağırlıklı, hale ölçer) ve **titreme** (ardışık ara karelerde hata değişimi); naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme, `--corpus` kayıttan değerlendirme |
-| `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
+| `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM, **kenar PSNR** (gradyan ağırlıklı, hale ölçer) ve **titreme** (ardışık ara karelerde hata değişimi); naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme, `--corpus` / `--corpus-dir` kayıttan (toplu) değerlendirme, `--stride 2,3,4` çok adımlı |
+| `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x–4x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2,3,4` ile aradaki gerçek karelere karşı ölçün; birden çok kayıt için `--corpus-dir ÜST_KLASÖR` |
 | `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
 | `fg_soak`    | Dayanıklılık: rastgele sahne / çözünürlük / ön ayar / çarpan / ekstrapolasyon ile sürekli yeniden başlatma; hata ve bellek artışı denetimi |
 | `fg_ab`      | İki komutu dönüşümlü çalıştırıp `result anahtar=değer` çıktılarının medyan/min/maks karşılaştırması (arka planda oyun açıkken bile adil A/B) |

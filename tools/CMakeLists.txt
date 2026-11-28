@@ -50,13 +50,17 @@ add_test(NAME bench_smoke_cpu
          COMMAND fg_bench --backend cpu --res 640x360 --multiplier 2,4 --iters 2)
 add_test(NAME imgtool_roundtrip
          COMMAND fg_imgtool selftest)
-# Corpus pipeline (fg_record format): synthetic corpus -> fg_quality --corpus
+# Corpus pipeline (fg_record format): synthetic corpora -> fg_quality --corpus / --corpus-dir (multi-stride)
 add_test(NAME corpus_make
-         COMMAND fg_imgtool corpus objects 320x180 ${CMAKE_BINARY_DIR}/test_corpus --frames 21 --stride 2)
-set_tests_properties(corpus_make PROPERTIES FIXTURES_SETUP corpus)
+         COMMAND fg_imgtool corpus objects 320x180 ${CMAKE_BINARY_DIR}/test_corpora/objects --frames 25 --stride 4)
+add_test(NAME corpus_make_pan
+         COMMAND fg_imgtool corpus pan 320x180 ${CMAKE_BINARY_DIR}/test_corpora/pan --frames 25 --stride 4)
+set_tests_properties(corpus_make corpus_make_pan PROPERTIES FIXTURES_SETUP corpus)
 add_test(NAME corpus_eval
-         COMMAND fg_quality --corpus ${CMAKE_BINARY_DIR}/test_corpus --stride 2 --backend cpu)
-set_tests_properties(corpus_eval PROPERTIES FIXTURES_REQUIRED corpus)
+         COMMAND fg_quality --corpus ${CMAKE_BINARY_DIR}/test_corpora/objects --stride 2 --backend cpu)
+add_test(NAME corpus_dir_eval
+         COMMAND fg_quality --corpus-dir ${CMAKE_BINARY_DIR}/test_corpora --stride 2,4 --backend cpu)
+set_tests_properties(corpus_eval corpus_dir_eval PROPERTIES FIXTURES_REQUIRED corpus)
 if(GARLYFG_ENABLE_D3D11)
     # WARP = Microsoft software rasterizer: runs on any Windows machine, even without a GPU.
     add_test(NAME quality_d3d11_warp

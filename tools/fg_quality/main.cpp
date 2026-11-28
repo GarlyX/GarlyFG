@@ -3,9 +3,13 @@
 //   fg_quality [--backend all|cpu|d3d11] [--adapter N|warp] [--scene all|objects,pan,rotate,fast,scenecut]
 //              [--multiplier 2,3,4] [--res WxH] [--pairs N] [--quality balanced] [--ci] [--dump DIR]
 //   fg_quality --compare [--adapter N|warp] [--res WxH]      CPU vs D3D11 output consistency
+//   fg_quality --corpus DIR | --corpus-dir DIR [--stride 2,3,4]   recorded corpora (fg_record)
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <map>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -213,43 +217,87 @@ int runCompareStages(const tools::Args& args) {
 #endif
 }
 
-// Evaluates a recorded corpus (fg_record) against its own in-between frames.
+// Evaluates recorded corpora (fg_record) against their own in-between frames. --corpus DIR evaluates one
+// recording, --corpus-dir DIR every recording below DIR (sub folders with times.txt); --stride 2,3,4 measures
+// several multipliers at once (stride s = every s-th frame is "real", the s-1 frames in between are ground truth).
+std::vector<std::string> corpusDirs(const tools::Args& args) {
+    std::vector<std::string> dirs;
+    if (args.has("corpus")) dirs.push_back(args.get("corpus"));
+    if (args.has("corpus-dir")) {
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(args.get("corpus-dir"), ec))
+            if (e.is_directory() && std::filesystem::exists(e.path() / "times.txt")) dirs.push_back(e.path().string());
+        std::sort(dirs.begin(), dirs.end());
+    }
+    return dirs;
+}
+
 int runCorpus(const tools::Args& args) {
-    const std::string dir = args.get("corpus");
-    const int stride = std::max(2, args.getInt("stride", 2));
-    Corpus corpus;
-    std::string err;
-    if (!loadCorpus(dir, corpus, &err, args.getInt("max-frames", 0))) {
-        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+    const std::vector<std::string> dirs = corpusDirs(args);
+    if (dirs.empty()) {
+        std::fprintf(stderr, "HATA: değerlendirilecek korpus yok (--corpus KLASÖR veya times.txt içeren alt klasörlü --corpus-dir).\n");
         return 1;
     }
-    const int w = corpus.frames.front().width, h = corpus.frames.front().height;
-    std::printf("Korpus: %s | %zu kare | %dx%d | adım %d (= %dx Frame Gen değerlendirmesi)\n\n", dir.c_str(),
-                corpus.frames.size(), w, h, stride, stride);
-    tools::Table table({"Backend", "Örnek", "Atlanan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "Karışım PSNR",
-                        "Kenar", "Titreme", "Kopya PSNR", "Kazanç"});
+    std::vector<int> strides;
+    for (int st : tools::parseIntList(args.get("stride"), {2}))
+        if (std::find(strides.begin(), strides.end(), std::max(2, st)) == strides.end()) strides.push_back(std::max(2, st));
+    const auto backends = tools::parseBackends(args.get("backend", "all"));
+    tools::Table table({"Korpus", "Boyut", "Adım", "Backend", "Örnek", "Atlanan", "GarlyFG PSNR", "SSIM", "Kenar",
+                        "Titreme", "Karışım PSNR", "Kenar", "Titreme", "Kopya PSNR", "Kazanç"});
+    struct Sum { double gain = 0, psnr = 0; int n = 0; };
+    std::map<int, Sum> perStride;  // mean over all corpora and backends, per stride
     int failures = 0;
-    for (BackendType b : tools::parseBackends(args.get("backend", "all"))) {
-        FGSettings s;
-        s.backend = b;
-        QualityPreset q;
-        if (parseQuality(args.get("quality", "balanced"), q)) s.quality = q;
-        s.adapterIndex = tools::parseAdapter(args);
-        auto fg = createAndInitialize(s, w, h, &err);
-        if (!fg) {
-            std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
+    for (const std::string& dir : dirs) {
+        Corpus corpus;
+        std::string err;
+        if (!loadCorpus(dir, corpus, &err, args.getInt("max-frames", 0))) {
+            std::fprintf(stderr, "HATA: %s: %s\n", dir.c_str(), err.c_str());
             ++failures;
             continue;
         }
-        const CorpusResult r = evaluateCorpus(*fg, corpus, stride);
-        table.add({fg->name(), std::to_string(r.samples), std::to_string(r.skipped), tools::f2(r.psnrFG) + " dB",
-                   tools::f2(r.ssimFG, "%.4f"), tools::f2(r.edgeFG) + " dB", tools::f2(r.flickerFG),
-                   tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB", tools::f2(r.flickerBlend),
-                   tools::f2(r.psnrDup) + " dB", tools::f2(r.psnrFG - std::max(r.psnrBlend, r.psnrDup), "%+.2f dB")});
-        if (r.samples == 0) ++failures;
+        const int w = corpus.frames.front().width, h = corpus.frames.front().height;
+        const std::string name = std::filesystem::path(dir).filename().string();
+        std::printf("Korpus: %s | %zu kare | %dx%d\n", dir.c_str(), corpus.frames.size(), w, h);
+        for (BackendType b : backends) {
+            FGSettings s;
+            s.backend = b;
+            QualityPreset q;
+            if (parseQuality(args.get("quality", "balanced"), q)) s.quality = q;
+            s.adapterIndex = tools::parseAdapter(args);
+            auto fg = createAndInitialize(s, w, h, &err);
+            if (!fg) {
+                std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
+                ++failures;
+                continue;
+            }
+            for (int stride : strides) {
+                const CorpusResult r = evaluateCorpus(*fg, corpus, stride);
+                const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
+                table.add({name, std::to_string(w) + "x" + std::to_string(h), std::to_string(stride) + "x", fg->name(),
+                           std::to_string(r.samples), std::to_string(r.skipped), tools::f2(r.psnrFG) + " dB",
+                           tools::f2(r.ssimFG, "%.4f"), tools::f2(r.edgeFG) + " dB", tools::f2(r.flickerFG),
+                           tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB", tools::f2(r.flickerBlend),
+                           tools::f2(r.psnrDup) + " dB", tools::f2(gain, "%+.2f dB")});
+                if (r.samples == 0) {
+                    ++failures;
+                    continue;
+                }
+                Sum& sum = perStride[stride];
+                sum.gain += gain;
+                sum.psnr += r.psnrFG;
+                ++sum.n;
+            }
+        }
     }
+    std::printf("\n");
     table.print();
-    std::printf("\nKenar = gradyan ağırlıklı PSNR (hale/kenar hatası). Titreme = ardışık ara karelerdeki hata değişimi (düşük iyi).\n");
+    if (dirs.size() > 1 || backends.size() > 1)
+        for (const auto& [stride, sum] : perStride)
+            std::printf("Ortalama %dx (%d ölçüm): GarlyFG %.2f dB, en iyi basit yönteme göre %+.2f dB\n", stride, sum.n,
+                        sum.psnr / sum.n, sum.gain / sum.n);
+    std::printf("\nAdım s = kaydın her s. karesi gerçek kare, aradakiler doğruluk (s x Frame Gen). Kenar = gradyan ağırlıklı\n"
+                "PSNR (hale/kenar hatası). Titreme = ardışık ara karelerdeki hata değişimi (düşük iyi). Atlanan = kayıt\n"
+                "zamanlaması düzensiz olan gruplar.\n");
     return failures ? 1 : 0;
 }
 
@@ -259,7 +307,8 @@ int main(int argc, char** argv) {
     tools::initConsole();
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
-        std::printf("fg_quality --corpus KLASÖR [--stride 2] [--backend ...] [--quality Q]   (fg_record kaydı)\n"
+        std::printf("fg_quality --corpus KLASÖR | --corpus-dir ÜST_KLASÖR [--stride 2,3,4] [--backend ...] [--quality Q]\n"
+                    "           (fg_record kayıtları; --corpus-dir times.txt içeren her alt klasörü değerlendirir)\n"
                     "fg_quality [--backend all|cpu|d3d11] [--adapter N|warp] [--scene all|objects,...]\n"
                     "           [--multiplier 2,3,4] [--res WxH] [--pairs N] [--quality Q] [--ci] [--dump DIR]\n"
                     "           [--json [dosya.json]] [--baseline quality_cpu_640.json]\n"
@@ -269,7 +318,7 @@ int main(int argc, char** argv) {
     }
     if (args.has("compare-stages")) return runCompareStages(args);
     if (args.has("compare")) return runCompare(args);
-    if (args.has("corpus")) return runCorpus(args);
+    if (args.has("corpus") || args.has("corpus-dir")) return runCorpus(args);
 
     const bool json = args.has("json");
     const auto backends = tools::parseBackends(args.get("backend", "all"));
