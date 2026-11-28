@@ -495,8 +495,23 @@ float4 ColLanczos(Texture2D<float4> C, float2 p)
     p = clamp(p, float2(0.0, 0.0), size - 1.0);
     float2 i0 = floor(p);
     float2 f = p - i0;
+    // Weights of the taps at offsets k = -2..3 from two sincos per axis instead of 12 sin:
+    // sin(pi (f - k)) = (-1)^k sin(pi f),  sin(pi (f - k) / 3) = sin(pi f / 3) cos(pi k / 3) - cos(pi f / 3) sin(pi k / 3).
+    float2 s1, c1, s3, c3;
+    sincos(3.14159265 * f, s1, c1);
+    sincos(1.04719755 * f, s3, c3);
+    static const float kCos[6] = { -0.5, 0.5, 1.0, 0.5, -0.5, -1.0 };                 // cos(pi k / 3)
+    static const float kSin[6] = { -0.8660254, -0.8660254, 0.0, 0.8660254, 0.8660254, 0.0 };  // sin(pi k / 3)
+    static const float kSgn[6] = { 1.0, -1.0, 1.0, -1.0, 1.0, -1.0 };                  // (-1)^k
     float2 w[6];
-    [unroll] for (int k = 0; k < 6; ++k) w[k] = float2(Lanczos3(f.x - (k - 2)), Lanczos3(f.y - (k - 2)));
+    [unroll] for (int k = 0; k < 6; ++k)
+    {
+        float2 x  = f - (k - 2);
+        float2 px = 3.14159265 * x;
+        float2 num = 3.0 * (kSgn[k] * s1) * (s3 * kCos[k] - c3 * kSin[k]);
+        float2 lw = num / max(px * px, 1e-12);
+        w[k] = float2(abs(x.x) < 1e-6 ? 1.0 : lw.x, abs(x.y) < 1e-6 ? 1.0 : lw.y);
+    }
     float2 wsum = w[0] + w[1] + w[2] + w[3] + w[4] + w[5];
     float2 wm = w[2] + w[3];
     // 5 positions / weights per axis: -2, -1, merged(0,1), +2, +3
@@ -509,27 +524,23 @@ float4 ColLanczos(Texture2D<float4> C, float2 p)
     return r / (wsum.x * wsum.y);
 }
 
-[numthreads(16, 16, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+// ---------------------------------------------------------------------------------------------------------
+// Shared bodies of main() (production), CandidateMain + SampleMain (profile split). --compare-stages checks
+// that both paths produce the same bytes.
+
+bool SceneCut()
 {
-    if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
-    float t  = gInterp.x;
-    float t1 = 1.0 - t;
+    if (gScene.x < 0.5) return false;
+    float total    = max(1.0, (float)(gGrid.x * gGrid.y));
+    float meanCost = (float)gStats.Load(0) / 1024.0 / total;
+    float frac     = (float)gStats.Load(4) / total;
+    return meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z);
+}
 
-    if (gScene.x > 0.5)
-    {
-        float total    = max(1.0, (float)(gGrid.x * gGrid.y));
-        float meanCost = (float)gStats.Load(0) / 1024.0 / total;
-        float frac     = (float)gStats.Load(4) / total;
-        bool cut = meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z);
-        if (cut)
-        {
-            gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
-            return;
-        }
-    }
-
-    float2 p = float2(id.xy);
+// Candidate selection (bidirectional matching). A groupshared luma tile was tried for the candidate errors and
+// was ~33 % slower than the texture path on RTX 3080 Ti (the texture cache already serves this pattern).
+float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
+{
     float2 fc[4], bc[4], ffr, bfr;
     FlowCorners(gFwd, p, fc, ffr);
     FlowCorners(gBwd, p, bc, bfr);
@@ -567,10 +578,15 @@ void main(uint3 id : SV_DispatchThreadID)
             e += abs(LumAt(gLumA, pa + st[k]) - LumAt(gLumB, pb + st[k]));
         if (e < bestErr) { bestErr = e; v = cands[i]; }
     }
-
     // Static overlay pixel (Phase 7): keep it in place.
-    bool isStatic = gStatic.Load(int3(id.xy, 0)) > 0.5;
+    isStatic = gStatic.Load(int3(id, 0)) > 0.5;
     if (isStatic) v = float2(0.0, 0.0);
+    return v;
+}
+
+// Colour of the generated pixel for the selected vector.
+float4 ShadeColor(float2 p, float2 v, bool isStatic, float t, float t1, uint2 id)
+{
     float2 pa = p - v * t;
     float2 pb = p + v * t1;
     float cA = length(FlowAt(gFwd, pa) - v);
@@ -625,67 +641,46 @@ void main(uint3 id : SV_DispatchThreadID)
         float top = c00 + (c10 - c00) * fr.x;
         float bot = c01 + (c11 - c01) * fr.x;
         float fbw = (1.0 - (top + (bot - top) * fr.y)) * gMotion2.x;
-        float4 nearC = t < 0.5 ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+        float4 nearC = t < 0.5 ? gColA.Load(int3(id, 0)) : gColB.Load(int3(id, 0));
         col += (nearC - col) * fbw;
     }
     if (gMotion2.y > 0.5) col = max(col, 0.0);  // HDR: Lanczos lobes must not create negative light
-    gOut[id.xy] = col;
+    return col;
+}
+
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
+    float t  = gInterp.x;
+    float t1 = 1.0 - t;
+    if (SceneCut())
+    {
+        // Scene cut: never blend two unrelated images; show the nearest real frame.
+        gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+        return;
+    }
+    float2 p = float2(id.xy);
+    bool isStatic;
+    float2 v = SelectVector(p, t, t1, id.xy, isStatic);
+    gOut[id.xy] = ShadeColor(p, v, isStatic, t, t1, id.xy);
 }
 
 // Profile-only split of main(): candidate selection writes an unquantized RGBA32F intermediate,
-// then sampling reads it. Keep both bodies in lockstep with main(); --compare-stages checks every byte.
+// then sampling reads it.
 [numthreads(16, 16, 1)]
 void CandidateMain(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
-    float t = gInterp.x;
+    float t  = gInterp.x;
     float t1 = 1.0 - t;
-    if (gScene.x > 0.5)
+    if (SceneCut())
     {
-        float total = max(1.0, (float)(gGrid.x * gGrid.y));
-        float meanCost = (float)gStats.Load(0) / 1024.0 / total;
-        float frac = (float)gStats.Load(4) / total;
-        if (meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z))
-        {
-            gCandidateOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
+        gCandidateOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
     }
-    float2 p = float2(id.xy);
-    float2 fc[4], bc[4], ffr, bfr;
-    FlowCorners(gFwd, p, fc, ffr);
-    FlowCorners(gBwd, p, bc, bfr);
-    float2 F = Bilerp(fc, ffr);
-    float2 Bk = Bilerp(bc, bfr);
-    float2 cands[13];
-    cands[0] = F;
-    cands[1] = -Bk;
-    cands[2] = FlowAt(gFwd, p - F * t);
-    cands[3] = -FlowAt(gBwd, p - Bk * t1);
-    cands[4] = float2(0.0, 0.0);
-    float cornerDev = 0.0;
-    [unroll] for (int k = 0; k < 4; ++k)
-    {
-        cands[5 + k] = fc[k];
-        cands[9 + k] = -bc[k];
-        cornerDev = max(cornerDev, max(length(fc[k] - F), length(bc[k] - Bk)));
-    }
-    int numCands = cornerDev > 0.75 ? 13 : 5;
-    if (gMotion.y != 0) { cands[2] = float2(0.0, 0.0); numCands = 3; }
-    const float2 st[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };
-    float2 v = cands[0];
-    float bestErr = 1e30;
-    [loop] for (int i = 0; i < numCands; ++i)
-    {
-        float2 pa = p - cands[i] * t;
-        float2 pb = p + cands[i] * t1;
-        float e = 0.0;
-        [unroll] for (int k = 0; k < 5; ++k)
-            e += abs(LumAt(gLumA, pa + st[k]) - LumAt(gLumB, pb + st[k]));
-        if (e < bestErr) { bestErr = e; v = cands[i]; }
-    }
-    bool isStatic = gStatic.Load(int3(id.xy, 0)) > 0.5;
-    if (isStatic) v = float2(0.0, 0.0);
+    bool isStatic;
+    float2 v = SelectVector(float2(id.xy), t, t1, id.xy, isStatic);
     gCandidateOut[id.xy] = float4(v, isStatic ? 1.0 : 0.0, 0.0);
 }
 
@@ -693,78 +688,16 @@ void CandidateMain(uint3 id : SV_DispatchThreadID)
 void SampleMain(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= (uint)gSizes.z || id.y >= (uint)gSizes.w) return;
-    float t = gInterp.x;
+    float t  = gInterp.x;
     float t1 = 1.0 - t;
     // Repeat the cut decision here: CandidateMain intentionally has no colour output binding.
-    if (gScene.x > 0.5)
+    if (SceneCut())
     {
-        float total = max(1.0, (float)(gGrid.x * gGrid.y));
-        float meanCost = (float)gStats.Load(0) / 1024.0 / total;
-        float frac = (float)gStats.Load(4) / total;
-        if (meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z))
-        {
-            gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
-            return;
-        }
+        gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+        return;
     }
     float4 selected = gCandidate.Load(int3(id.xy, 0));
-    float2 p = float2(id.xy);
-    float2 v = selected.xy;
-    bool isStatic = selected.z > 0.5;
-    float2 pa = p - v * t;
-    float2 pb = p + v * t1;
-    float cA = length(FlowAt(gFwd, pa) - v);
-    float cB = length(-FlowAt(gBwd, pb) - v);
-    float invTau2 = 1.0 / (gInterp.w * gInterp.w);
-    float wA = t1 / (1.0 + cA * cA * invTau2);
-    float wB = t / (1.0 + cB * cB * invTau2);
-    {
-        float2 hi = float2(gSizes.zw) - 0.5;
-        bool outA = any(pa < -0.5) || any(pa > hi);
-        bool outB = any(pb < -0.5) || any(pb > hi);
-        if (outA && !outB) { wA = 0.0; wB = max(wB, 1e-3); }
-        if (outB && !outA) { wB = 0.0; wA = max(wA, 1e-3); }
-    }
-    if (isStatic)
-    {
-        wA = t1;
-        wB = t;
-    }
-    else if (length(v) > 0.5)
-    {
-        int2 hiI = gSizes.zw - 1;
-        bool sA = gStatic.Load(int3(clamp(int2(pa + 0.5), int2(0, 0), hiI), 0)) > 0.5;
-        bool sB = gStatic.Load(int3(clamp(int2(pb + 0.5), int2(0, 0), hiI), 0)) > 0.5;
-        if (sA && !sB) { wA = 0.0; wB = max(wB, 1e-3); }
-        if (sB && !sA) { wB = 0.0; wA = max(wA, 1e-3); }
-    }
-    if (t > 1.0)
-    {
-        if (wB > 0.0 || wA <= 0.0) { wA = 0.0; wB = 1.0; } else { wA = 1.0; wB = 0.0; }
-    }
-    if (wA + wB < 1e-3) { wA = t1; wB = t; }
-    float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColLanczos(gColA, pa);
-    float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColLanczos(gColB, pb);
-    float4 col = (ca * wA + cb * wB) / (wA + wB);
-    if (gMotion2.x > 0.0 && !isStatic)
-    {
-        float2 g = p / gInterp.z - 0.5;
-        float2 g0 = floor(g);
-        float2 fr = g - g0;
-        int2 i0 = int2(g0);
-        int2 hiG = gGrid.xy - 1;
-        float c00 = gConfT.Load(int3(clamp(i0, int2(0, 0), hiG), 0));
-        float c10 = gConfT.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), hiG), 0));
-        float c01 = gConfT.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), hiG), 0));
-        float c11 = gConfT.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), hiG), 0));
-        float top = c00 + (c10 - c00) * fr.x;
-        float bot = c01 + (c11 - c01) * fr.x;
-        float fbw = (1.0 - (top + (bot - top) * fr.y)) * gMotion2.x;
-        float4 nearC = t < 0.5 ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
-        col += (nearC - col) * fbw;
-    }
-    if (gMotion2.y > 0.5) col = max(col, 0.0);
-    gOut[id.xy] = col;
+    gOut[id.xy] = ShadeColor(float2(id.xy), selected.xy, selected.z > 0.5, t, t1, id.xy);
 }
 
 // Static overlay mask (Phase 7), mirrors CpuInterpolator::staticMask.
