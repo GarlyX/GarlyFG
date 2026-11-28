@@ -46,6 +46,9 @@ struct CliOptions {
     int hdr = -1;
     int captureApi = 0;
     bool powerSaver = false;
+    int counterCorner = 0;
+    double counterScale = 1.0;
+    bool counterDetail = false;
     double targetFps = 0.0;
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
@@ -73,7 +76,7 @@ bool fileExists(const std::string& p);
 
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural, kPower,
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural, kPower, kCounterPos,
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
@@ -82,7 +85,7 @@ extern const char* const kOptKeys[kOptCount];
 #if defined(_WIN32)
 class HotkeyListener {
 public:
-    enum class Kind { Toggle, Multiplier };
+    enum class Kind { Toggle, Multiplier, Counter };
     struct Event {
         Kind kind;
         HWND foreground;

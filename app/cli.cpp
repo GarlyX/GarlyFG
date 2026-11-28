@@ -90,6 +90,22 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             else if (v == "wgc") o.captureApi = 1;
             else if (v == "dxgi") o.captureApi = 2;
             else err = "--capture-api auto|wgc|dxgi bekliyor";
+        } else if (a == "--counter-pos") {
+            const std::string v = next();
+            if (v == "tl") o.counterCorner = 0;
+            else if (v == "tr") o.counterCorner = 1;
+            else if (v == "bl") o.counterCorner = 2;
+            else if (v == "br") o.counterCorner = 3;
+            else err = "--counter-pos tl|tr|bl|br bekliyor";
+        } else if (a == "--counter-scale") {
+            const double v = std::atof(next().c_str());
+            if (v >= 0.5 && v <= 3.0) o.counterScale = v;
+            else err = "--counter-scale 0.5..3 bekliyor";
+        } else if (a == "--counter-detail") {
+            const std::string v = next();
+            if (v == "on") o.counterDetail = true;
+            else if (v == "off") o.counterDetail = false;
+            else err = "--counter-detail on|off bekliyor";
         } else if (a == "--power-saver") {
             const std::string v = next();
             if (v == "on") o.powerSaver = true;
@@ -164,7 +180,10 @@ void printHelp() {
         "  --list-windows           yakalanabilir pencereleri listele\n"
         "  --capture METİN          başlığı/işlem adı METİN içeren pencereye Frame Gen uygula\n"
         "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar)\n"
-        "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
+        "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle (oyunda Ctrl+Alt+H aç/kapat)\n"
+        "  --counter-pos P          tl (varsayılan) | tr | bl | br  sayacın köşesi\n"
+        "  --counter-scale S        0.5..3 sayaç boyutu (varsayılan 1)\n"
+        "  --counter-detail on|off  ikinci satır: gecikme (ms) ve çıkış/gerçek oranı\n"
         "  --latency M              low (varsayılan) | balanced | smooth | ultra (tahmin: gerçek kare hemen, ara kareler ileri tahmin)\n"
         "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
@@ -178,7 +197,7 @@ void printHelp() {
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
-        "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir.\n"
+        "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir, Ctrl+Alt+H sayacı göster/gizle.\n"
         "Arayüz tuşları: Enter OYUN MODU (pencere seç → Enter), O oyun modunu durdur, A gelişmiş ayarlar, D demo,\n"
         "                Yukarı/Aşağı seç, Sol/Sağ değiştir,\n"
         "                B benchmark, K kalite testi, S ağır çekim, P duraklat, Q çıkış\n";

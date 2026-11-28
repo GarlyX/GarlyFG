@@ -14,6 +14,9 @@ struct AppSettings {
     bool counterVisible = true;
     int captureApi = 0;          // 0 auto, 1 WGC, 2 DXGI
     bool powerSaver = false;     // game mode: lower GPU load (laptops, integrated GPUs)
+    int counterCorner = 0;       // overlay counter: 0 top left, 1 top right, 2 bottom left, 3 bottom right
+    double counterScale = 1.0;   // overlay counter text size
+    bool counterDetail = false;  // overlay counter second line (latency, ratio)
     double targetFps = 0.0;      // 0 fixed multiplier, -1 display refresh, >0 explicit target
     SceneType scene = SceneType::Objects;
     double demoFps = 30.0;

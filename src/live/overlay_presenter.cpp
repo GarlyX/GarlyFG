@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -28,19 +29,22 @@ Texture2D    gTex : register(t0);
 SamplerState gSmp : register(s0);
 
 // On-screen counter: up to 16 glyph indices (4 per uint), x = enabled, y = glyph count, z = pixel scale.
+// Optional second line (gText2 / gHud2.x glyphs); the block (text lines + graph) sits in a corner at gGraphInfo.zw.
 cbuffer Hud : register(b0)
 {
     uint4  gText;
     float4 gHud;
     float4 gGraph[8];   // 32 bar heights (0..1)
-    float4 gGraphInfo;  // x: bar count
+    float4 gGraphInfo;  // x: bar count, y: text lines (1-2), zw: block origin in pixels
+    uint4  gText2;
+    float4 gHud2;       // x: glyph count of the second line
 };
 
 // 3x5 bitmap font, row-major from the top, 3 bits per row (MSB = left), bit 14 = top-left.
-// 0-9, x, >, F, P, S, space
-static const uint kGlyphs[16] = {
+// 0-9, x, >, F, P, S, space, '.', M
+static const uint kGlyphs[18] = {
     0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249,
-    0x7BEF, 0x7BCF, 0x0AA8, 0x4454, 0x79A4, 0x7BE4, 0x79CF, 0x0000 };
+    0x7BEF, 0x7BCF, 0x0AA8, 0x4454, 0x79A4, 0x7BE4, 0x79CF, 0x0000, 0x0002, 0x5FED };
 
 // Frame-time graph under the counter: one bar per output frame (height = interval / 2x target).
 float3 DrawGraph(float3 c, float2 px)
@@ -48,7 +52,7 @@ float3 DrawGraph(float3 c, float2 px)
     const uint n = (uint)gGraphInfo.x;
     if (gHud.x < 0.5 || n == 0) return c;
     const float s = gHud.z;
-    const float2 o = float2(2.0 * s, 10.0 * s);
+    const float2 o = gGraphInfo.zw + float2(0.0, 8.0 * s * gGraphInfo.y);
     const float2 size = float2(n * 2.0 * s / 3.0 + 2.0, 8.0 * s);
     if (any(px < o) || any(px >= o + size)) return c;
     c *= 0.3;
@@ -62,24 +66,30 @@ float3 DrawGraph(float3 c, float2 px)
     return c;
 }
 
-float3 DrawHud(float3 c, float2 px)
+float3 DrawLine(float3 c, float2 px, float2 o, uint4 text, uint count, float3 color)
 {
-    c = DrawGraph(c, px);
-    if (gHud.x < 0.5) return c;
     const float  s = gHud.z;
-    const uint   count = (uint)gHud.y;
-    const float2 o = float2(2.0 * s, 2.0 * s);
     const float2 boxMax = o + float2((count * 4 + 1) * s, 7.0 * s);
-    if (any(px < o) || any(px >= boxMax)) return c;
+    if (count == 0 || any(px < o) || any(px >= boxMax)) return c;
     c *= 0.3;  // dark backdrop keeps the text readable on any content
     const float2 lp = (px - o) / s - 1.0;  // font pixel coordinates (1 px margin)
     if (lp.x < 0.0 || lp.y < 0.0 || lp.y >= 5.0) return c;
     const uint ci = (uint)lp.x / 4;
     const uint gx = (uint)lp.x % 4;
     if (gx >= 3 || ci >= count) return c;
-    const uint code = (gText[ci / 4] >> ((ci % 4) * 8)) & 0xFF;
+    const uint code = (text[ci / 4] >> ((ci % 4) * 8)) & 0xFF;
     const uint bit = 14 - ((uint)lp.y * 3 + gx);
-    if ((kGlyphs[code & 15] >> bit) & 1) c = float3(0.25, 1.0, 0.8) * gHud.w;  // w: 1 (SDR) or ~2.5 (HDR, 200 nits)
+    if ((kGlyphs[min(code, 17u)] >> bit) & 1) c = color * gHud.w;  // w: 1 (SDR) or ~2.5 (HDR, 200 nits)
+    return c;
+}
+
+float3 DrawHud(float3 c, float2 px)
+{
+    if (gHud.x < 0.5) return c;  // counter off: no further cost
+    c = DrawGraph(c, px);
+    const float2 o = gGraphInfo.zw;
+    c = DrawLine(c, px, o, gText, (uint)gHud.y, float3(0.25, 1.0, 0.8));
+    if (gGraphInfo.y > 1.5) c = DrawLine(c, px, o + float2(0.0, 8.0 * gHud.z), gText2, (uint)gHud2.x, float3(0.8, 0.85, 1.0));
     return c;
 }
 
@@ -105,7 +115,9 @@ uint8_t glyphIndex(char ch) {
         case '>': return 11;
         case 'F': return 12;
         case 'P': return 13;
-        case 'S': return 14;
+        case 'S': case 's': return 14;
+        case '.': return 16;
+        case 'm': case 'M': return 17;
         default: return 15;
     }
 }
@@ -355,12 +367,29 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
             HudConstants hc{};
             const size_t n = std::min<size_t>(hudText_.size(), 16);
             for (size_t k = 0; k < n; ++k) hc.text[k / 4] |= static_cast<uint32_t>(glyphIndex(hudText_[k])) << ((k % 4) * 8);
+            const size_t n2 = std::min<size_t>(hudText2_.size(), 16);
+            for (size_t k = 0; k < n2; ++k)
+                hc.text2[k / 4] |= static_cast<uint32_t>(glyphIndex(hudText2_[k])) << ((k % 4) * 8);
             hc.hud[0] = (hudEnabled_ && n > 0) ? 1.0f : 0.0f;
             hc.hud[1] = static_cast<float>(n);
-            hc.hud[2] = static_cast<float>(std::max(3, height_ / 160));  // ~34 px tall text at 1080p
+            // ~34 px tall text at 1080p at scale 1.
+            const float s = std::max(2.0f, std::floor(static_cast<float>(std::max(3, height_ / 160)) * hudScale_ + 0.5f));
+            hc.hud[2] = s;
             hc.hud[3] = hdr_ ? 2.5f : 1.0f;
+            hc.hud2[0] = static_cast<float>(n2);
             for (int k = 0; k < 32; ++k) hc.graph[k] = graph_[k];
             hc.graphInfo[0] = static_cast<float>(graphCount_);
+            const float lines = n2 > 0 ? 2.0f : 1.0f;
+            hc.graphInfo[1] = lines;
+            // Block size: widest of the text lines and the graph, lines * 8s + graph (8s) tall.
+            const float textW = (static_cast<float>(std::max(n, n2)) * 4.0f + 1.0f) * s;
+            const float graphW = graphCount_ * 2.0f * s / 3.0f + 2.0f;
+            const float blockW = std::max(textW, graphW);
+            const float blockH = lines * 8.0f * s + (graphCount_ > 0 ? 8.0f * s : 0.0f);
+            const float margin = 2.0f * s;
+            const bool right = hudCorner_ == 1 || hudCorner_ == 3, bottom = hudCorner_ >= 2;
+            hc.graphInfo[2] = right ? std::max(0.0f, width_ - blockW - margin) : margin;
+            hc.graphInfo[3] = bottom ? std::max(0.0f, height_ - blockH - margin) : margin;
             std::memcpy(m.pData, &hc, sizeof(hc));
             ctx_->Unmap(hudCb_.Get(), 0);
             hudDirty_ = false;
@@ -376,10 +405,17 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     return true;
 }
 
-void OverlayPresenter::setHud(const std::string& text, bool enabled) {
-    if (text == hudText_ && enabled == hudEnabled_) return;
+void OverlayPresenter::setHud(const std::string& text, bool enabled, const std::string& line2) {
+    if (text == hudText_ && enabled == hudEnabled_ && line2 == hudText2_) return;
     hudText_ = text;
+    hudText2_ = line2;
     hudEnabled_ = enabled;
+    hudDirty_ = true;
+}
+
+void OverlayPresenter::setHudLayout(int corner, float scale) {
+    hudCorner_ = std::clamp(corner, 0, 3);
+    hudScale_ = std::clamp(scale, 0.5f, 3.0f);
     hudDirty_ = true;
 }
 

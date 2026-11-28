@@ -34,9 +34,11 @@ public:
     // reached the screen; latency = that time - tag. Adds the samples seen since the last call.
     void pollDisplayLatency(double& sumMs, int& count);
 
-    // Small on-screen counter in the top-left corner, e.g. "2x 68>117 FPS".
-    // Supported characters: 0-9 x > F P S and space.
-    void setHud(const std::string& text, bool enabled);
+    // Small on-screen counter, e.g. "2x 68>117 FPS", with an optional second line ("12.3ms 3.33x").
+    // Supported characters: 0-9 x > F P S s . M m and space.
+    void setHud(const std::string& text, bool enabled, const std::string& line2 = std::string());
+    // Counter corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right; scale multiplies the text size.
+    void setHudLayout(int corner, float scale);
     // Frame-time graph under the counter (Phase 18): up to 32 output frame intervals in ms, scaled to
     // 2x targetMs (a bar at half height = on target). Drawn when the counter is enabled.
     void setGraph(const float* intervalsMs, int count, float targetMs);
@@ -58,10 +60,14 @@ private:
         uint32_t text[4];  // glyph indices, 4 per uint
         float hud[4];      // enabled, count, scale, brightness
         float graph[32];   // bar heights 0..1 (frame-time graph)
-        float graphInfo[4];  // count, -, -, -
+        float graphInfo[4];  // bar count, text lines, block origin x, y
+        uint32_t text2[4];   // second line glyphs
+        float hud2[4];       // second line glyph count
     };
     ComPtr<ID3D11Buffer> hudCb_;
-    std::string hudText_;
+    std::string hudText_, hudText2_;
+    int hudCorner_ = 0;
+    float hudScale_ = 1.0f;
     bool hudEnabled_ = false;
     bool hudDirty_ = true;
     float graph_[32] = {};

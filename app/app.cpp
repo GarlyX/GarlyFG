@@ -49,15 +49,18 @@ void HotkeyListener::start() {
             tid_ = GetCurrentThreadId();
             okToggle_ = RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G') != 0;
             okMult_ = RegisterHotKey(nullptr, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M') != 0;
+            RegisterHotKey(nullptr, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');  // counter on / off
             ready_ = true;
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 if (msg.message != WM_HOTKEY) continue;
                 std::lock_guard<std::mutex> lk(mutex_);
-                events_.push_back({msg.wParam == 1 ? Kind::Toggle : Kind::Multiplier, GetForegroundWindow()});
+                events_.push_back({msg.wParam == 1 ? Kind::Toggle : msg.wParam == 2 ? Kind::Multiplier : Kind::Counter,
+                                   GetForegroundWindow()});
             }
             UnregisterHotKey(nullptr, 1);
             UnregisterHotKey(nullptr, 2);
+            UnregisterHotKey(nullptr, 3);
         });
         while (!ready_) std::this_thread::yield();
     }
@@ -166,6 +169,9 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         cfg.targetFps = settings_.targetFps;
         cfg.captureApi = settings_.captureApi;
         cfg.powerSaver = settings_.powerSaver;
+        cfg.counterCorner = settings_.counterCorner;
+        cfg.counterScale = static_cast<float>(settings_.counterScale);
+        cfg.counterDetail = settings_.counterDetail;
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
@@ -189,6 +195,12 @@ void App::stopLive() {
     }
 
 void App::handleHotkey(const HotkeyListener::Event& e) {
+        if (e.kind == HotkeyListener::Kind::Counter) {
+            changeOption(kCounter, +1);
+            live_.setCounterVisible(settings_.counterVisible);
+            log(std::string("Ctrl+Alt+H: overlay sayacı ") + (settings_.counterVisible ? "açık." : "kapalı."));
+            return;
+        }
         if (e.kind == HotkeyListener::Kind::Multiplier) {
             changeOption(kMultiplier, +1);
             log("Ctrl+Alt+M: çarpan " + options_[kMultiplier].values[options_[kMultiplier].index]);
@@ -546,6 +558,7 @@ void App::buildOptions(const CliOptions& cli) {
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
         options_[kNeural] = {"Nöral iyileştirme", {"Kapalı", "Açık (deneysel)"}, cli.settings.neuralRefine ? 1 : 0};
         options_[kPower] = {"Güç tasarrufu", {"Kapalı", "Açık"}, cli.powerSaver ? 1 : 0};
+        options_[kCounterPos] = {"Sayaç konumu", {"Sol üst", "Sağ üst", "Sol alt", "Sağ alt"}, std::clamp(cli.counterCorner, 0, 3)};
         options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
         options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
                                cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};

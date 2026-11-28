@@ -80,6 +80,9 @@ struct LiveConfig {
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
+    int counterCorner = 0;      // 0 top left, 1 top right, 2 bottom left, 3 bottom right
+    float counterScale = 1.0f;  // text size multiplier
+    bool counterDetail = false; // second line: latency (ms) and output / real ratio
 };
 
 struct LiveStats {
@@ -156,6 +159,8 @@ public:
     void stop();
     bool running() const;
     LiveStats stats() const;
+    // Show / hide the overlay counter while running (in-game shortcut).
+    void setCounterVisible(bool visible);
 
 private:
     struct Impl;

@@ -25,6 +25,7 @@ inline const char* optionHelp(int opt) {
         case kFallback: return "Hareket güvenilmezse en yakın gerçek kareye yaklaşır.";
         case kCaptureApi: return "WGC önerilir; DXGI'de overlay kayıtlarda görünmez.";
         case kNeural: return "Deneysel sinir ağı düzeltmesi; her sahnede kazandırmıyor.";
+        case kCounterPos: return "Overlay sayacının köşesi; oyunda Ctrl+Alt+H gizler.";
         case kPower: return "Dizüstü / pil: tümleşik GPU'da Performans, en çok 120 FPS.";
         default: return "";
     }

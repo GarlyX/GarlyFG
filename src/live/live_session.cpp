@@ -104,6 +104,7 @@ struct LiveSession::Impl {
     std::thread thread;
     std::atomic<bool> stop{false};
     std::atomic<bool> running{false};
+    std::atomic<bool> counterVisible{true};
     mutable std::mutex mutex;
     LiveStats stats;
 
@@ -285,7 +286,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
     setStatus("ilk kare bekleniyor");
     const bool adaptive = cfg.targetFps != 0.0;
-    overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", cfg.showCounter);
+    overlay.setHudLayout(cfg.counterCorner, cfg.counterScale);
+    overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
     pacer.setExtrapolate(cfg.latency == LatencyMode::Ultra);
@@ -327,7 +329,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             graphN = std::min(graphN + 1, 32);
         }
         lastPresentAt = pnow;
-        if (cfg.showCounter && pnow - lastGraphPush > 0.25 && graphN > 0) {
+        if (counterVisible && pnow - lastGraphPush > 0.25 && graphN > 0) {
             float ordered[32];
             for (int k = 0; k < graphN; ++k) ordered[k] = graphRing[(graphHead - graphN + k + 64) % 32];
             const double outRate = stats.outputFps > 1.0 ? stats.outputFps : 60.0;
@@ -516,9 +518,18 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 if (work > high * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
                 else if (work < low * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
             }
-            overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
-                               std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
-                           cfg.showCounter);
+            {
+                std::string detail;
+                if (cfg.counterDetail) {
+                    char b[32];
+                    std::snprintf(b, sizeof(b), "%.1fMS %.2fx", stats.latencyMs, stats.ratio);
+                    detail = b;
+                }
+                overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") +
+                                   std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
+                                   std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
+                               counterVisible, detail);
+            }
             presentSum = acquireSum = pushSum = 0;
             presentCount = acquireCount = pushCount = 0;
             windowStart = t;
@@ -542,6 +553,7 @@ bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
     }
     impl_->cfg = cfg;
     impl_->stop = false;
+    impl_->counterVisible = cfg.showCounter;
     {
         std::lock_guard<std::mutex> lk(impl_->mutex);
         impl_->stats = LiveStats{};
@@ -566,6 +578,8 @@ void LiveSession::stop() {
 }
 
 bool LiveSession::running() const { return impl_ && impl_->running.load(); }
+
+void LiveSession::setCounterVisible(bool visible) { impl_->counterVisible = visible; }
 
 LiveStats LiveSession::stats() const {
     std::lock_guard<std::mutex> lk(impl_->mutex);
