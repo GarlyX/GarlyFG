@@ -7,6 +7,7 @@
 //              fg_latency matches these with what appears on screen (end-to-end latency).
 //   garlyfg --capture "GarlyFG Test" -m 2
 
+#include <cstring>
 #include <windows.h>
 #include <timeapi.h>
 
@@ -47,7 +48,8 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
         std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]\n"
-                    "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE]\n");
+                    "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE] [--tiny]\n"
+                    "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
         return 0;
     }
     const double fps = args.getDouble("fps", 30.0);
@@ -62,6 +64,8 @@ int main(int argc, char** argv) {
         }
     }
     const double seconds = args.getDouble("seconds", 0.0);
+    const bool tiny = args.has("tiny");
+    ImageRGBA8 tiny0;
     SceneType scene = SceneType::Objects;
     if (args.has("scene")) parseScene(args.get("scene"), scene);
     const auto res = tools::parseResList(args.get("res"), {{1280, 720}}).front();
@@ -83,6 +87,8 @@ int main(int argc, char** argv) {
     SetForegroundWindow(hwnd);
 
     ThreadPool pool;
+    // Live tests need the frame rate: aliased by default (--aa N for anti-aliased content).
+    SyntheticScene::setDefaultAntiAlias(args.getInt("aa", 1));
     SyntheticScene sc(scene, res.w, res.h, 11);
     ImageRGBA8 img;
     std::vector<uint8_t> bgra(static_cast<size_t>(res.w) * res.h * 4);
@@ -112,7 +118,22 @@ int main(int argc, char** argv) {
         if (seconds > 0 && nowSeconds() - start > seconds) break;
 
         const bool flash = flashEvery > 0 && frame > 0 && frame % flashEvery == 0;
-        sc.render(static_cast<double>(frame), img, &pool);
+        // --tiny: static picture, only a 6x6 px square moves (tests that capture notices small changes).
+        if (!tiny || frame == 0) sc.render(tiny ? 0.0 : static_cast<double>(frame), img, &pool);
+        if (tiny) {
+            static int px = -1, py = -1;
+            auto square = [&](int x0, int y0, bool on) {
+                for (int y = y0; y < y0 + 6 && y < img.height; ++y)
+                    for (int x = x0; x < x0 + 6 && x < img.width; ++x) {
+                        uint8_t* d = img.at(x, y);
+                        d[0] = d[1] = d[2] = on ? 255 : static_cast<uint8_t>(d[0] ^ 0);
+                    }
+            };
+            if (px >= 0) { sc.render(0.0, tiny0, &pool); for (int y = py; y < py + 6; ++y) std::memcpy(img.at(px, y), tiny0.at(px, y), 24); }
+            px = 100 + static_cast<int>(frame % 600);
+            py = img.height / 3;
+            square(px, py, true);
+        }
         if (flash) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
         for (size_t i = 0; i < bgra.size(); i += 4) {
             bgra[i] = img.pixels[i + 2];

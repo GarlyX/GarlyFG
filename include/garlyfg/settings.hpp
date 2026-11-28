@@ -105,6 +105,9 @@ struct MotionParams {
     float temporalRadius = 1.0f;
     float rescueThreshold = 0.04f;
     int rescueRadius = 8;  // 0 = off (Performance preset)
+    // Per level the radius grows to cover at least rescueCoverage full-resolution pixels (capped at 24 blocks):
+    // a fast small object can move further than +-8 level pixels on the half resolution level.
+    int rescueCoverage = 64;
     bool light = false;    // Performance preset: no propagation above the finest level, 5 interp candidates
 
     int coarsestLevel() const { return levels - 1; }

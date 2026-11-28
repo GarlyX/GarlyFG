@@ -42,18 +42,22 @@ private:
     ComPtr<ID3D11DeviceContext> ctx_;
     ComPtr<IDXGIOutput1> output_;
     ComPtr<IDXGIOutputDuplication> dupl_;
-    ComPtr<ID3D11Texture2D> crop_[2];  // alternating so the consumer's previous frame stays valid
+    ComPtr<ID3D11Texture2D> crop_[2];  // current game frame + candidate (the consumer copies right away)
     int cropIndex_ = 0;
     RECT desktop_{};                   // output's desktop coordinates
     int cropW_ = 0, cropH_ = 0;
     // Content check: our own overlay (although excluded from capture) still marks the window area dirty on
-    // every present, so new game frames are recognized by comparing 64 sample pixels with the previous frame.
-    static constexpr int kSamples = 64;
-    ComPtr<ID3D11Texture2D> probe_;     // kSamples x 1 staging
-    uint32_t lastProbe_[kSamples] = {};
-    bool haveProbe_ = false;
+    // every present, so a new game frame is recognized by comparing the whole window with the previous game
+    // frame on the GPU (one uint read back).
+    ComPtr<ID3D11ShaderResourceView> cropSrv_[2];
+    bool haveCrop_ = false;
+    ComPtr<ID3D11ComputeShader> compareCs_;
+    ComPtr<ID3D11Buffer> flagBuf_, flagStaging_, cb_;
+    ComPtr<ID3D11UnorderedAccessView> flagUav_;
     double probeMsSum_ = 0.0;
     int probeCount_ = 0;
+    bool createCompare(std::string* error);
+    bool changed(int cand);
 
 public:
     double probeMs() const { return probeCount_ ? probeMsSum_ / probeCount_ : 0.0; }

@@ -132,6 +132,9 @@ int main(int argc, char** argv) {
     FGSettings base;
     QualityPreset q;
     if (parseQuality(args.get("quality", "balanced"), q)) base.quality = q;
+    // Scenes are anti-aliased (2x2) by default since Phase 9b; --aliased reproduces the older numbers.
+    if (args.has("aliased")) SyntheticScene::setDefaultAntiAlias(1);
+    else if (args.has("aa")) SyntheticScene::setDefaultAntiAlias(args.getInt("aa", 2));
     if (args.has("hud-protect")) base.hudProtection = args.get("hud-protect") != "off";
     if (args.has("fallback")) base.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
     if (args.has("hud")) {

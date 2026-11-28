@@ -1,6 +1,9 @@
 #include "live/dxgi_capture.hpp"
 
 #include <algorithm>
+#include <cstring>
+
+#include <d3dcompiler.h>
 #include <vector>
 
 #include "garlyfg/timer.hpp"
@@ -14,7 +17,86 @@ bool intersects(const RECT& a, const RECT& b) {
     return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 
+const char* const kCompareCS = R"HLSL(
+Texture2D<float4>   gA : register(t0);
+Texture2D<float4>   gB : register(t1);
+RWByteAddressBuffer gOut : register(u0);
+cbuffer C : register(b0) { uint2 gSize; uint2 gPad; };
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= gSize)) return;
+    if (any(gA.Load(int3(id.xy, 0)) != gB.Load(int3(id.xy, 0)))) gOut.Store(0, 1u);
+}
+)HLSL";
+
 }  // namespace
+
+bool DxgiCapture::createCompare(std::string* error) {
+    ComPtr<ID3DBlob> code, err;
+    if (FAILED(D3DCompile(kCompareCS, std::strlen(kCompareCS), "dxgi_compare", nullptr, nullptr, "main", "cs_5_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err)) ||
+        FAILED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &compareCs_))) {
+        if (error) *error = "DXGI karşılaştırma shader'ı derlenemedi";
+        return false;
+    }
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 4;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    D3D11_BUFFER_DESC sd{};
+    sd.ByteWidth = 16;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 16;
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(device_->CreateBuffer(&bd, nullptr, &flagBuf_)) ||
+        FAILED(device_->CreateUnorderedAccessView(flagBuf_.Get(), &ud, &flagUav_)) ||
+        FAILED(device_->CreateBuffer(&sd, nullptr, &flagStaging_)) || FAILED(device_->CreateBuffer(&cbd, nullptr, &cb_))) {
+        if (error) *error = "DXGI karşılaştırma kaynakları oluşturulamadı";
+        return false;
+    }
+    return true;
+}
+
+// Any pixel of the window different from the previous game frame? (full comparison on the GPU, one uint read back)
+bool DxgiCapture::changed(int cand) {
+    Timer pt;
+    const UINT zeros[4] = {0, 0, 0, 0};
+    ctx_->ClearUnorderedAccessViewUint(flagUav_.Get(), zeros);
+    const UINT size[4] = {static_cast<UINT>(cropW_), static_cast<UINT>(cropH_), 0, 0};
+    ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, size, 0, 0);
+    ID3D11ShaderResourceView* srvs[2] = {cropSrv_[cand].Get(), cropSrv_[cand ^ 1].Get()};
+    ID3D11UnorderedAccessView* uav = flagUav_.Get();
+    ID3D11Buffer* cb = cb_.Get();
+    ctx_->CSSetShader(compareCs_.Get(), nullptr, 0);
+    ctx_->CSSetConstantBuffers(0, 1, &cb);
+    ctx_->CSSetShaderResources(0, 2, srvs);
+    ctx_->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    ctx_->Dispatch(static_cast<UINT>((cropW_ + 15) / 16), static_cast<UINT>((cropH_ + 15) / 16), 1);
+    ID3D11ShaderResourceView* nullSrv[2] = {};
+    ID3D11UnorderedAccessView* nullUav = nullptr;
+    ctx_->CSSetShaderResources(0, 2, nullSrv);
+    ctx_->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    ctx_->CopyResource(flagStaging_.Get(), flagBuf_.Get());
+    bool diff = true;
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (SUCCEEDED(ctx_->Map(flagStaging_.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+        diff = *static_cast<const uint32_t*>(ms.pData) != 0;
+        ctx_->Unmap(flagStaging_.Get(), 0);
+    }
+    probeMsSum_ += pt.ms();
+    ++probeCount_;
+    return diff;
+}
 
 bool DxgiCapture::start(ID3D11Device* device, HWND window, std::string* error) {
     stop();
@@ -48,6 +130,7 @@ bool DxgiCapture::start(ID3D11Device* device, HWND window, std::string* error) {
         if (error) *error = "oyunun monitörü bu GPU'ya bağlı değil (DXGI çoğaltma kullanılamaz, WGC kullanın)";
         return false;
     }
+    if (!createCompare(error)) return false;
     return duplicate(error);
 }
 
@@ -70,8 +153,16 @@ bool DxgiCapture::duplicate(std::string* error) {
 void DxgiCapture::stop() {
     dupl_.Reset();
     output_.Reset();
-    crop_[0].Reset();
-    crop_[1].Reset();
+    for (int i = 0; i < 2; ++i) {
+        crop_[i].Reset();
+        cropSrv_[i].Reset();
+    }
+    haveCrop_ = false;
+    compareCs_.Reset();
+    flagBuf_.Reset();
+    flagUav_.Reset();
+    flagStaging_.Reset();
+    cb_.Reset();
     ctx_.Reset();
     device_.Reset();
     cropW_ = cropH_ = 0;
@@ -138,49 +229,6 @@ bool DxgiCapture::acquire(Frame& out, int timeoutMs) {
         res.As(&desk);
         const int w = r.right - r.left, h = r.bottom - r.top;
 
-        // Did the window content really change? (8x8 grid of sample pixels vs. the previous frame)
-        {
-            Timer pt;
-            if (!probe_) {
-                D3D11_TEXTURE2D_DESC dd{};
-                desk->GetDesc(&dd);
-                D3D11_TEXTURE2D_DESC pd{};
-                pd.Width = kSamples;
-                pd.Height = 1;
-                pd.MipLevels = 1;
-                pd.ArraySize = 1;
-                pd.Format = dd.Format;
-                pd.SampleDesc.Count = 1;
-                pd.Usage = D3D11_USAGE_STAGING;
-                pd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (FAILED(device_->CreateTexture2D(&pd, nullptr, &probe_))) {
-                    dupl_->ReleaseFrame();
-                    return false;
-                }
-            }
-            for (int i = 0; i < kSamples; ++i) {
-                const UINT sx = static_cast<UINT>(r.left + (2 * (i % 8) + 1) * w / 16);
-                const UINT sy = static_cast<UINT>(r.top + (2 * (i / 8) + 1) * h / 16);
-                const D3D11_BOX b{sx, sy, 0, sx + 1, sy + 1, 1};
-                ctx_->CopySubresourceRegion(probe_.Get(), 0, static_cast<UINT>(i), 0, 0, desk.Get(), 0, &b);
-            }
-            D3D11_MAPPED_SUBRESOURCE ms{};
-            bool same = false;
-            if (SUCCEEDED(ctx_->Map(probe_.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
-                const auto* px = static_cast<const uint32_t*>(ms.pData);
-                same = haveProbe_ && std::equal(px, px + kSamples, lastProbe_);
-                std::copy(px, px + kSamples, lastProbe_);
-                haveProbe_ = true;
-                ctx_->Unmap(probe_.Get(), 0);
-            }
-            probeMsSum_ += pt.ms();
-            ++probeCount_;
-            if (same) {
-                dupl_->ReleaseFrame();
-                ++skipped;
-                continue;
-            }
-        }
         if (w != cropW_ || h != cropH_ || !crop_[0]) {
             D3D11_TEXTURE2D_DESC dd{};
             desk->GetDesc(&dd);
@@ -193,21 +241,31 @@ bool DxgiCapture::acquire(Frame& out, int timeoutMs) {
             cd.SampleDesc.Count = 1;
             cd.Usage = D3D11_USAGE_DEFAULT;
             cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            for (auto& c : crop_) {
-                c.Reset();
-                if (FAILED(device_->CreateTexture2D(&cd, nullptr, &c))) {
+            for (int i = 0; i < 2; ++i) {
+                crop_[i].Reset();
+                cropSrv_[i].Reset();
+                if (FAILED(device_->CreateTexture2D(&cd, nullptr, &crop_[i])) ||
+                    FAILED(device_->CreateShaderResourceView(crop_[i].Get(), nullptr, &cropSrv_[i]))) {
                     dupl_->ReleaseFrame();
                     return false;
                 }
             }
             cropW_ = w;
             cropH_ = h;
+            haveCrop_ = false;
         }
-        cropIndex_ ^= 1;
+        // Copy into the slot the consumer does not hold, then compare it with the previous game frame.
+        const int cand = cropIndex_ ^ 1;
         const D3D11_BOX box{static_cast<UINT>(r.left), static_cast<UINT>(r.top), 0, static_cast<UINT>(r.right),
                             static_cast<UINT>(r.bottom), 1};
-        ctx_->CopySubresourceRegion(crop_[cropIndex_].Get(), 0, 0, 0, 0, desk.Get(), 0, &box);
+        ctx_->CopySubresourceRegion(crop_[cand].Get(), 0, 0, 0, 0, desk.Get(), 0, &box);
         dupl_->ReleaseFrame();  // release right away: holding the frame stalls DWM
+        if (haveCrop_ && !changed(cand)) {
+            ++skipped;  // same window content (our overlay or another window recomposed the desktop)
+            continue;
+        }
+        cropIndex_ = cand;
+        haveCrop_ = true;
 
         out.texture = crop_[cropIndex_];
         out.width = w;

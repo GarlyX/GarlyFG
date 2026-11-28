@@ -72,7 +72,8 @@ struct LiveStats {
     double ratio = 0;           // output frames per real frame (multiplier or fractional)
     double motionMs = 0;        // GPU motion estimation per real frame
     double interpMs = 0;        // GPU interpolation per generated frame
-    double latencyMs = 0;       // arrival of a real frame -> its presentation
+    double latencyMs = 0;       // arrival of a real frame -> its presentation (pacer schedule)
+    double displayLatencyMs = 0;  // arrival of a real frame -> the refresh that showed it (DXGI frame statistics)
     double presentMs = 0;       // average time spent inside Present()
     double acquireMs = 0;       // average wait for a captured frame
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)

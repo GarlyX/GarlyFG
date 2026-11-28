@@ -341,10 +341,32 @@ void OverlayPresenter::setHud(const std::string& text, bool enabled) {
     hudDirty_ = true;
 }
 
-bool OverlayPresenter::present() {
+bool OverlayPresenter::present(double tag) {
     if (!swapChain_) return false;
     const HRESULT hr = swapChain_->Present(0, 0);
+    UINT pc = 0;
+    if (SUCCEEDED(hr) && SUCCEEDED(swapChain_->GetLastPresentCount(&pc))) tags_[pc % 128] = {pc, tag};
     return SUCCEEDED(hr);
+}
+
+void OverlayPresenter::pollDisplayLatency(double& sumMs, int& count) {
+    if (!swapChain_) return;
+    if (qpcToSeconds_ == 0.0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        qpcToSeconds_ = 1.0 / static_cast<double>(f.QuadPart);
+    }
+    DXGI_FRAME_STATISTICS st{};
+    if (FAILED(swapChain_->GetFrameStatistics(&st)) || st.PresentCount == lastStatCount_ || st.SyncQPCTime.QuadPart == 0)
+        return;
+    lastStatCount_ = st.PresentCount;
+    const PresentTag& t = tags_[st.PresentCount % 128];
+    if (t.count != st.PresentCount || t.tag < 0.0) return;
+    const double lat = static_cast<double>(st.SyncQPCTime.QuadPart) * qpcToSeconds_ - t.tag;
+    if (lat > 0.0 && lat < 0.5) {
+        sumMs += lat * 1000.0;
+        ++count;
+    }
 }
 
 }  // namespace gfg::live

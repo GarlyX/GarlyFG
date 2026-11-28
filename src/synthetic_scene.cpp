@@ -88,8 +88,15 @@ bool parseScene(const std::string& s, SceneType& out) {
     return false;
 }
 
+namespace {
+int g_defaultAA = 2;
+}
+
+void SyntheticScene::setDefaultAntiAlias(int n) { g_defaultAA = n < 1 ? 1 : (n > 4 ? 4 : n); }
+int SyntheticScene::defaultAntiAlias() { return g_defaultAA; }
+
 SyntheticScene::SyntheticScene(SceneType type, int width, int height, uint32_t seed)
-    : type_(type), width_(width), height_(height), scale_(static_cast<float>(width) / 1280.0f) {
+    : aa_(g_defaultAA), type_(type), width_(width), height_(height), scale_(static_cast<float>(width) / 1280.0f) {
     buildLayer(layers_[0], seed);
     buildLayer(layers_[1], seed * 7919u + 104729u);
 }
@@ -206,11 +213,8 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
     const Rect sub = huds[1];
     const float subCellW = 12.0f * s, subCellH = static_cast<float>(sub.y1 - sub.y0);
 
-    auto rows = [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) {
-            uint8_t* d = out.row(y);
-            for (int x = 0; x < width_; ++x, d += 4) {
-                const float px = static_cast<float>(x), py = static_cast<float>(y);
+    // World + objects at a sub-pixel position.
+    auto shade = [&](float px, float py, float& r, float& g, float& b) {
                 // --- background (world space) ---
                 const float u = px + panU, v = py + panV;
                 const float n1 = valueNoise(u * inv40, v * inv40, L.bgSeed);
@@ -221,9 +225,9 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                 const float gv = std::fabs(v - grid * std::floor(v / grid + 0.5f));
                 const float line = std::clamp(1.5f * s - std::min(gu, gv), 0.0f, 1.0f);
                 const float lum = (0.25f + 0.75f * val) * (1.0f - 0.55f * line);
-                float r = baseR * lum * (0.8f + 0.4f * n2);
-                float g = baseG * lum;
-                float b = baseB * lum * (1.2f - 0.4f * n1);
+                r = baseR * lum * (0.8f + 0.4f * n2);
+                g = baseG * lum;
+                b = baseB * lum * (1.2f - 0.4f * n1);
 
                 // --- objects ---
                 for (size_t i = 0; i < L.objects.size(); ++i) {
@@ -253,6 +257,27 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                     g += (o.g * k - g) * cov;
                     b += (o.b * k - b) * cov;
                 }
+    };
+
+    const int aa = aa_;
+    const float invN = 1.0f / static_cast<float>(aa * aa);
+    auto rows = [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* d = out.row(y);
+            for (int x = 0; x < width_; ++x, d += 4) {
+                float r = 0, g = 0, b = 0;
+                for (int sy = 0; sy < aa; ++sy)
+                    for (int sx = 0; sx < aa; ++sx) {
+                        const float ox = (sx + 0.5f) / aa - 0.5f, oy = (sy + 0.5f) / aa - 0.5f;
+                        float sr, sg, sb;
+                        shade(static_cast<float>(x) + ox, static_cast<float>(y) + oy, sr, sg, sb);
+                        r += sr;
+                        g += sg;
+                        b += sb;
+                    }
+                r *= invN;
+                g *= invN;
+                b *= invN;
 
                 // --- static HUD ---
                 if (x >= hudX0 && x < hudX1 && y >= hudY0 && y < hudY1) {

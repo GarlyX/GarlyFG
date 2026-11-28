@@ -457,34 +457,35 @@ float4 ColAt(Texture2D<float4> C, float2 p)
     return C.SampleLevel(gLinear, (p + 0.5) / float2(gSizes.zw), 0);
 }
 
-// Catmull-Rom bicubic with 9 hardware-bilinear fetches (the two middle taps of each axis have positive
-// weights, so they merge into one bilinear fetch). Same clamp-to-edge semantics as the CPU reference.
-float4 ColCubic(Texture2D<float4> C, float2 p)
+float Lanczos3(float x)
+{
+    x = abs(x);
+    if (x < 1e-6) return 1.0;
+    if (x >= 3.0) return 0.0;
+    float px = 3.14159265 * x;
+    return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
+}
+
+// Lanczos-3 (6x6 taps) with 25 hardware-bilinear fetches: the two middle taps of each axis have positive
+// weights and merge into one fetch. Normalized, clamp-to-edge like the CPU reference.
+float4 ColLanczos(Texture2D<float4> C, float2 p)
 {
     float2 size = float2(gSizes.zw);
     p = clamp(p, float2(0.0, 0.0), size - 1.0);
-    float2 i = floor(p);
-    float2 f = p - i;
-    float2 f2 = f * f, f3 = f2 * f;
-    float2 w0 = 0.5 * (-f3 + 2.0 * f2 - f);
-    float2 w1 = 0.5 * (3.0 * f3 - 5.0 * f2 + 2.0);
-    float2 w2 = 0.5 * (-3.0 * f3 + 4.0 * f2 + f);
-    float2 w3 = 0.5 * (f3 - f2);
-    float2 w12 = w1 + w2;
-    float2 t0 = (i - 1.0 + 0.5) / size;
-    float2 t12 = (i + w2 / w12 + 0.5) / size;
-    float2 t3 = (i + 2.0 + 0.5) / size;
+    float2 i0 = floor(p);
+    float2 f = p - i0;
+    float2 w[6];
+    [unroll] for (int k = 0; k < 6; ++k) w[k] = float2(Lanczos3(f.x - (k - 2)), Lanczos3(f.y - (k - 2)));
+    float2 wsum = w[0] + w[1] + w[2] + w[3] + w[4] + w[5];
+    float2 wm = w[2] + w[3];
+    // 5 positions / weights per axis: -2, -1, merged(0,1), +2, +3
+    float2 pos[5] = { i0 - 2.0, i0 - 1.0, i0 + w[3] / wm, i0 + 2.0, i0 + 3.0 };
+    float2 ww[5] = { w[0], w[1], wm, w[4], w[5] };
     float4 r = 0;
-    r += C.SampleLevel(gLinear, float2(t0.x,  t0.y), 0) * (w0.x  * w0.y);
-    r += C.SampleLevel(gLinear, float2(t12.x, t0.y), 0) * (w12.x * w0.y);
-    r += C.SampleLevel(gLinear, float2(t3.x,  t0.y), 0) * (w3.x  * w0.y);
-    r += C.SampleLevel(gLinear, float2(t0.x,  t12.y), 0) * (w0.x  * w12.y);
-    r += C.SampleLevel(gLinear, float2(t12.x, t12.y), 0) * (w12.x * w12.y);
-    r += C.SampleLevel(gLinear, float2(t3.x,  t12.y), 0) * (w3.x  * w12.y);
-    r += C.SampleLevel(gLinear, float2(t0.x,  t3.y), 0) * (w0.x  * w3.y);
-    r += C.SampleLevel(gLinear, float2(t12.x, t3.y), 0) * (w12.x * w3.y);
-    r += C.SampleLevel(gLinear, float2(t3.x,  t3.y), 0) * (w3.x  * w3.y);
-    return r;
+    [unroll] for (int y = 0; y < 5; ++y)
+        [unroll] for (int x = 0; x < 5; ++x)
+            r += C.SampleLevel(gLinear, (float2(pos[x].x, pos[y].y) + 0.5) / size, 0) * (ww[x].x * ww[y].y);
+    return r / (wsum.x * wsum.y);
 }
 
 [numthreads(16, 16, 1)]
@@ -579,9 +580,9 @@ void main(uint3 id : SV_DispatchThreadID)
         if (sB && !sA) { wB = 0.0; wA = max(wA, 1e-3); }
     }
     if (wA + wB < 1e-3) { wA = t1; wB = t; }
-    // Performance preset: bilinear; otherwise bicubic (keeps thin lines sharp).
-    float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColCubic(gColA, pa);
-    float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColCubic(gColB, pb);
+    // Performance preset: bilinear; otherwise Lanczos-3 (keeps thin lines sharp).
+    float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColLanczos(gColA, pa);
+    float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColLanczos(gColB, pb);
     float4 col = (ca * wA + cb * wB) / (wA + wB);
     // Low-confidence fallback (Phase 8): move towards the nearest real frame. gMotion2.x = strength.
     if (gMotion2.x > 0.0 && !isStatic)

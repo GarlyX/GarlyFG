@@ -24,8 +24,8 @@ gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
   İki backend aynı algoritmayı uygular; çıktıları birbirine ~60 dB PSNR ile eşittir.
 - **Hiyerarşik blok eşleme**: luma piramidi, kaba seviyede tam arama, ince seviyelerde aday + yerel arama,
   komşu yayılımı (propagation) + **komşu medyanı düzgünlük cezası**, alt piksel parabolik iyileştirme, 3x3 medyan filtre.
-- **Bikübik (Catmull-Rom) renk örnekleme**: ince çizgiler ve doku yarım piksel kaymada bulanıklaşmaz
-  (GPU'da 9 donanım bilinear okuması).
+- **Lanczos-3 renk örnekleme**: ince çizgiler ve doku yarım piksel kaymada bulanıklaşmaz (GPU'da orta iki dokunuş
+  birleştirilerek 25 donanım bilinear okuması; Faz 4'teki Catmull-Rom'un yerine).
 - **Çift yönlü akış + tutarlılık kontrolü**: örtüşme (occlusion) bölgelerinde doğru taraftan örnekleme.
 - **Piksel başına aday seçimi** (13 aday): bilinear, sabit nokta yeniden örnekleme, sıfır ve köşe vektörleri;
   nesne kenarlarındaki hale (halo) etkisini azaltır.
@@ -133,17 +133,29 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   oyunun monitörünü DXGI Desktop Duplication ile çoğaltıp pencere bölgesini GPU'da kırpar; overlay
   `WDA_EXCLUDEFROMCAPTURE` ile yakalamadan hariç tutulur (aksi halde GarlyFG kendi çıktısını yakalardı) — bu yüzden
   OBS gibi kayıt yazılımları da üretilen kareleri görmez. Overlay hariç tutulsa da her sunumda pencere bölgesini
-  "kirli" işaretlediği için yeni oyun karesi, pencere içindeki 8x8 örnek pikselin önceki kareyle karşılaştırılmasıyla
-  tanınır (yalnızca örneklerin dışında değişen çok küçük hareketler kaçabilir). Ölçüm (fg_testwindow, 200 Hz):
-  3x/60 → 179.4 FPS, gecikme 11.2 ms (WGC 179.5 FPS, 12.3 ms); 2x/30 → 60.1 FPS (WGC 60.0). Monitör başka bir GPU'ya
+  "kirli" işaretlediği için yeni oyun karesi, pencerenin **tüm piksellerinin** önceki oyun karesiyle GPU'da
+  karşılaştırılmasıyla tanınır (tek bir bayrak geri okunur); `fg_testwindow --tiny` ile yalnız 6x6 piksellik bir
+  karenin hareket ettiği sahnede de 30/30 FPS yakalanır. Ölçüm (fg_testwindow, 200 Hz): 3x/60 → 180.1 FPS
+  (WGC 179.5); 2x/30 → 60.1 FPS (WGC 60.0). **Kayıt:** DXGI kipinde overlay ekran yakalamadan hariç olduğu için OBS /
+  Xbox Game Bar üretilen kareleri kaydedemez — bu yöntemin doğası (aksi halde GarlyFG kendi çıktısını yakalardı);
+  arayüz ve komut satırı bunu uyarır, kayıt için WGC kullanın. Yakalama arka ucu arayüzde gelişmiş ayar "Yakalama". Monitör başka bir GPU'ya
   bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
   sürücüden okuyup gösterir.
+- **Ekrana çıkış gecikmesi:** panel ve komut satırı, gerçek karenin hangi tazelemede ekrana çıktığını overlay
+  swap chain'inin DXGI kare istatistiklerinden (`GetFrameStatistics`, SyncQPCTime) okuyup "ekran" gecikmesi olarak
+  gösterir — DXGI kipinde de ölçülebilir (harici `fg_latency` orada hariç tutulan overlay'i göremez). Ölçüm (2x/60,
+  200 Hz, GDI test penceresi): harici fg_latency temel 14.8 ms, WGC ile 25.5 ms (+10.7 ms); iç ölçüm WGC 6.2–6.9 ms
+  (WGC zaman damgası yerel gösterimden ~4 ms sonra), DXGI 7.0–8.6 ms (DXGI zaman damgası = masaüstünün sunum anı,
+  yani doğrudan eklenen gecikme).
 - **HUD / altyazı koruması** (varsayılan açık, arayüzde gelişmiş ayar "HUD koruma", `--hud-protect off`):
   iki gerçek karede değişmeyen ve çevresi hareket ederken "hareketsiz" açıklaması yerel hareketten açıkça daha iyi
   olan pikseller yerinde tutulur; hareket eden örnekler bu piksellerden alınmaz (HUD'un dünyayla sürüklenmesi /
   bulaşması önlenir). Mini harita gibi opak bölgeler için `--hud x,y,g,y` (pencerenin yüzdesi, en fazla 4) o bölgeyi
   her zaman sabit tutar. Ölçüm (fast sahnesi, sabit HUD + altyazı benzeri metin): HUD PSNR 21.4 → 25.0 dB,
-  sahne geneli +0.5 dB; kaydırmada −0.16 dB. Maliyet: 1080p'de ölçülemez, 4K'da ~0.45 ms.
+  sahne geneli +0.5 dB; kaydırmada −0.16 dB. Maliyet: 1080p'de ölçülemez, 4K'da ~0.45 ms. **Patent notu:**
+  "değişmeyen bölgede sıfır vektör / sabit karışım" fikri TV kare hızı dönüştürme (MEMC) alanında bilinen ve
+  patentlenmiş yaklaşımlara benzer (ör. JP4620163B2, US8446524B2); hukuki inceleme yapılmadı — ticari dağıtım
+  öncesi bir patent uzmanına danışın. Özellik kapatılabilir.
 - **Hızlı hareket fallback'i** (gelişmiş ayar, `--fallback off|normal|high`, varsayılan kapalı): blok başına güven
   (eşleşme maliyeti 0.03 → 0.08 arasında 1 → 0, ileri/geri tutarsız ise ×0.5); güvenin düşük olduğu yerde ara kare
   en yakın gerçek kareye `(1 − güven) × güç` kadar yaklaşır — hareket kestirilemeyen bölgede hayalet yerine hafif
@@ -183,6 +195,23 @@ hızlı hareket +10 dB, dönme +7.5 dB, nesneler +5 dB; sahne kesmeleri 5/5 alg�
 | pan | 40.91 dB | 42.97 dB | **43.08 dB** | 36.78 → 38.67 dB | 1.27 → 0.88 |
 | rotate | 29.84 dB | 35.06 dB | **35.10 dB** | 26.00 → 29.27 dB | 2.36 → 1.22 |
 | fast | 30.28 dB | 30.29 dB | **31.78 dB** | 25.49 → 26.48 dB | 1.87 → 1.34 |
+
+**Kenar yumuşatmalı sahneler (Faz 9b):** sentetik sahneler artık 2x2 süper örneklemeyle çizilir (oyunlar AA/TAA
+kullanır; eski kenar yumuşatmasız çizimde her alt piksel kaymasındaki merdiven deseni hiçbir ara karenin
+kaçınamayacağı bir hataydı). `fg_quality --aliased` eski çizimi kullanır. Aynı AA sahnelerde v0.3 (Faz 3) ile
+karşılaştırma (D3D11, dengeli, 2x):
+
+| Sahne | v0.3 PSNR | **Şimdi** | v0.3 titreme | **Şimdi** | Değişim |
+|---|---|---|---|---|---|
+| objects | 37.69 dB | **40.70 dB** | 2.02 | **1.56** | −%23 |
+| pan | 41.62 dB | **43.64 dB** | 1.20 | **0.81** | −%33 |
+| rotate | 30.86 dB | **39.83 dB** | 2.01 | **0.79** | −%61 |
+| fast | 30.25 dB | **32.80 dB** | 1.85 | **1.21** | −%35 |
+
+Titreme ölçütü ardışık ara karelerin hata farkıdır (`|e1 − e0|`), pratikte hata büyüklüğüyle orantılıdır; −%40
+hedefine rotate dışında ulaşılamadı. Denenip elenenler: piksel başına Lucas–Kanade, maske duyarlı seçim penceresi,
+3x3 seçim penceresi, tau değişimi, tam çözünürlüklü akış (hepsi etkisiz/zararlı). Kazandıranlar: Lanczos-3 renk
+örnekleme (objects +0.85 dB) ve seviyeye göre büyüyen kurtarma kapsamı (±64 px, fast +0.6 dB).
 
 Faz 7'den itibaren sahnelere alt ortada arkasında dünya görünen altyazı benzeri metin eklendi (HUD ölçümü);
 bu yüzden kaydırma / hızlı sahne PSNR'ları önceki tabloyla birebir karşılaştırılamaz (pan 42.03, fast 31.21 →
@@ -242,7 +271,7 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
    - en ince seviyede **zamansal aday**: önceki kare çiftinin vektörü de denenir (daha kararlı, daha az titreme;
      sahne kesmesinden sonra atlanır).
    - **hızlı hareket kurtarma**: aday + yerel aramadan sonra hâlâ kötü eşleşen blok (ortalama luma farkı > 0.04)
-     ±8 (Kalite: ±12) içinde tam aranır; küçük hızlı nesneler kaba seviyelerde kaybolduğu için hareketleri ince
+     ±8 (Kalite: ±12; kaba seviyelerde tam çözünürlükte en az ±64 px kapsayacak kadar, en çok ±24) içinde tam aranır; küçük hızlı nesneler kaba seviyelerde kaybolduğu için hareketleri ince
      seviyede yeniden bulunur. En ince seviyede yapılmaz (blokların ~3/4'ü). GPU'da **işbirlikli**: grubun kötü
      blokları groupshared kuyruğa alınır, her birinin adayları 64 iş parçacığına bölünür (tek blok tüm dalgayı
      bekletmez): 1080p maliyeti +1.17 ms → +0.04..0.4 ms, sahne kesmesinde en fazla +0.9 ms. fast +1.5 dB.
@@ -258,7 +287,7 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
    (|ΔL| < 0.01, 3x3'te en az 6 piksel), yerel akış > 1 px ve sıfır vektörün 3x3 hatası akış vektörününkinin
    yarısından küçükse sabittir → v = 0; hareketli bir örnek sabit bir kaynak pikselden gelmez.
    Kaynak konumu karenin dışına düşen taraf (kaydırmada içeri giren / çıkan içerik) bilinmez sayılır ve ağırlığı
-   sıfırlanır. Renkler Catmull-Rom ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
+   sıfırlanır. Renkler Lanczos-3 ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
    adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.
 
 Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte, kaba seviyelerde yayılım yok, ara karede 3 aday),

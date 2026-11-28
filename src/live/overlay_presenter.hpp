@@ -27,7 +27,11 @@ public:
 
     // Draws srv stretched over the whole back buffer (format conversion + scaling).
     bool draw(ID3D11ShaderResourceView* srv);
-    bool present();
+    // tag: arrival time (seconds, QPC clock) of the real frame shown by this present, < 0 for generated frames.
+    bool present(double tag = -1.0);
+    // Display latency of real frames: DXGI frame statistics tell at which refresh (SyncQPCTime) a present
+    // reached the screen; latency = that time - tag. Adds the samples seen since the last call.
+    void pollDisplayLatency(double& sumMs, int& count);
 
     // Small on-screen counter in the top-left corner, e.g. "2x 68>117 FPS".
     // Supported characters: 0-9 x > F P S and space.
@@ -70,6 +74,13 @@ private:
     int width_ = 0, height_ = 0;
     bool visible_ = false;
     HANDLE waitable_ = nullptr;  // frame latency waitable object
+    struct PresentTag {
+        UINT count = 0;
+        double tag = -1.0;
+    };
+    PresentTag tags_[128];
+    UINT lastStatCount_ = 0;
+    double qpcToSeconds_ = 0.0;
 };
 
 // Bounds DWM draws for the window (= what Windows.Graphics.Capture captures, without shadow).

@@ -248,6 +248,9 @@ int runCapture(const CliOptions& o) {
                                                    : std::to_string(o.settings.multiplier) + "x";
     std::printf("Oyun modu: '%s' (%s, %dx%d) | %s | Ctrl+C ile dur\n", win.title.c_str(), win.process.c_str(),
                 win.width, win.height, modeText.c_str());
+    if (o.captureApi == 2)
+        std::printf("Not: DXGI yakalamada overlay ekran yakalamadan hariç tutulur; OBS / Xbox Game Bar gibi kayıt "
+                    "yazılımları üretilen kareleri göremez. Kayıt için --capture-api wgc kullanın.\n");
     SetConsoleCtrlHandler([](DWORD) -> BOOL { g_ctrlC = true; return TRUE; }, TRUE);
     const double start = nowSeconds();
     double sumCapture = 0, sumOutput = 0;
@@ -257,8 +260,9 @@ int runCapture(const CliOptions& o) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms | present %.2f ms | akış %s | oran %.2fx | %s\n",
+                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
+                    s.displayLatencyMs,
                     s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning))
             std::printf("  UYARI: %s\n", s.warning.c_str());
@@ -336,13 +340,13 @@ int runHeadless(const CliOptions& o) {
 // The first kBasicOptCount options are what a player needs; the rest (demo / developer) appear with A.
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,  // basic
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback,                    // advanced
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi,       // advanced
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
 // Stable keys for the settings file (one per Opt, same order).
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama"};
 
 #if defined(_WIN32)
 // Global hotkeys (work while the game has focus): Ctrl+Alt+G toggles Frame Gen on the foreground
@@ -489,6 +493,7 @@ public:
         cfg.showCounter = options_[kCounter].index == 0;
         cfg.latency = static_cast<LatencyMode>(options_[kLatency].index);
         cfg.targetFps = adaptiveMode() ? -1.0 : 0.0;
+        cfg.captureApi = options_[kCaptureApi].index;
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
@@ -774,6 +779,7 @@ private:
         }
         options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
+        options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
         options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
                                cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};
         options_[kSlowmo] = {"Ağır çekim", {"Yok", "2x yavaş", "4x yavaş", "8x yavaş"}, 0};
@@ -1182,6 +1188,9 @@ private:
         line("O: oyun modunu durdur · F: overlay FPS sayacı · ayar değişiklikleri anında uygulanır.", theme::kDim);
         line("Not: oyun içi sayaçlar (RTSS/Afterburner) sadece oyunun FPS'ini görür; GarlyFG çıkışını overlay'deki", theme::kDim);
         line("yeşil sayaç ve bu panel gösterir.", theme::kDim);
+        if (s.captureApi == "DXGI")
+            line("DXGI yakalama: overlay ekran yakalamadan hariç; OBS vb. üretilen kareleri kaydedemez (kayıt için WGC).",
+                 theme::kAccent2);
     }
 
     void drawLiveStats(Canvas& c, int x, int y, int w, int h) {
@@ -1208,7 +1217,8 @@ private:
         row("Vblank kilidi", s.vblankLocked ? "açık (" + std::to_string(s.displayDrops) + " çakışan kare atlandı)" : "kapalı");
         row("GPU önceliği", s.gpuPriority > 0 ? "+" + std::to_string(s.gpuPriority) + " (yükseltildi)" : "varsayılan",
             s.gpuPriority > 0 ? theme::kGood : theme::kDim);
-        row("Gecikme", fmt("%.1f ms (gerçek kare → ekran)", s.latencyMs));
+        row("Gecikme", fmt("%.1f ms (gerçek kare → sunum)", s.latencyMs) +
+                           (s.displayLatencyMs > 0 ? fmt(" · %.1f ms ekrana çıkış", s.displayLatencyMs) : std::string()));
         row("Kareler", std::to_string(s.realFrames) + " gerçek · " + std::to_string(s.generatedFrames) + " üretilmiş · " +
                            std::to_string(s.droppedCaptures) + " atlanan");
         row("Sahne", "kesme " + std::to_string(s.sceneCuts) + (s.sceneChange ? " · şu an kesme" : ""));

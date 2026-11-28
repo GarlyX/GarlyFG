@@ -29,6 +29,14 @@ class SyntheticScene {
 public:
     SyntheticScene(SceneType type, int width, int height, uint32_t seed = 1);
 
+    // Anti-aliasing: n x n samples per pixel for the world and the objects (HUD stays pixel exact).
+    // Games render with AA / TAA; the aliased (n = 1) renderer makes every sub-pixel shift of the hard
+    // checker edges an error no interpolator can avoid. Default for new scenes: setDefaultAntiAlias().
+    void setAntiAlias(int n) { aa_ = n < 1 ? 1 : (n > 4 ? 4 : n); }
+    int antiAlias() const { return aa_; }
+    static void setDefaultAntiAlias(int n);
+    static int defaultAntiAlias();
+
     void render(double time, ImageRGBA8& out, ThreadPool* pool = nullptr) const;
 
     SceneType type() const { return type_; }
@@ -60,6 +68,7 @@ private:
 
     void buildLayer(Layer& L, uint32_t seed) const;
 
+    int aa_ = 2;
     SceneType type_;
     int width_, height_;
     float scale_;  // resolution scale relative to 1280 px width

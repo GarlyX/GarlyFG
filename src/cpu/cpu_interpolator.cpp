@@ -92,36 +92,40 @@ inline void sampleColor(const ImageRGBA8& img, float x, float y, float out[4]) {
     }
 }
 
-// Catmull-Rom weights for the taps at -1, 0, +1, +2 (fraction t in [0, 1)).
-inline void catmullRom(float t, float w[4]) {
-    const float t2 = t * t, t3 = t2 * t;
-    w[0] = 0.5f * (-t3 + 2.0f * t2 - t);
-    w[1] = 0.5f * (3.0f * t3 - 5.0f * t2 + 2.0f);
-    w[2] = 0.5f * (-3.0f * t3 + 4.0f * t2 + t);
-    w[3] = 0.5f * (t3 - t2);
+// Lanczos-3 weight.
+inline float lanczos3(float x) {
+    x = std::fabs(x);
+    if (x < 1e-6f) return 1.0f;
+    if (x >= 3.0f) return 0.0f;
+    const float px = 3.14159265f * x;
+    return 3.0f * std::sin(px) * std::sin(px / 3.0f) / (px * px);
 }
 
-// Bicubic (Catmull-Rom) RGBA sample, clamp-to-edge. Keeps thin lines / fine texture sharp where
-// bilinear resampling at a half-pixel offset halves their contrast (Phase 4: pan +1.9 dB, objects +1.1 dB).
-inline void sampleColorCubic(const ImageRGBA8& img, float x, float y, float out[4]) {
+// Lanczos-3 RGBA sample (6x6 taps, normalized), clamp-to-edge. Sharper than Catmull-Rom: the interpolated
+// frame averages two resampled images, so every bit of kernel blur shows on thin lines (objects +0.85 dB).
+inline void sampleColorLanczos(const ImageRGBA8& img, float x, float y, float out[4]) {
     x = std::clamp(x, 0.0f, static_cast<float>(img.width - 1));
     y = std::clamp(y, 0.0f, static_cast<float>(img.height - 1));
     const float fx0 = std::floor(x), fy0 = std::floor(y);
     const int x0 = static_cast<int>(fx0), y0 = static_cast<int>(fy0);
-    float wx[4], wy[4];
-    catmullRom(x - fx0, wx);
-    catmullRom(y - fy0, wy);
+    float wx[6], wy[6], sx = 0, sy = 0;
+    for (int i = 0; i < 6; ++i) {
+        wx[i] = lanczos3(x - (fx0 + i - 2));
+        wy[i] = lanczos3(y - (fy0 + i - 2));
+        sx += wx[i];
+        sy += wy[i];
+    }
     float acc[4] = {0, 0, 0, 0};
-    for (int j = 0; j < 4; ++j) {
-        const int yy = std::clamp(y0 - 1 + j, 0, img.height - 1);
-        for (int i = 0; i < 4; ++i) {
-            const int xx = std::clamp(x0 - 1 + i, 0, img.width - 1);
+    for (int j = 0; j < 6; ++j) {
+        const int yy = std::clamp(y0 - 2 + j, 0, img.height - 1);
+        for (int i = 0; i < 6; ++i) {
             const float w = wy[j] * wx[i];
-            const uint8_t* c = img.at(xx, yy);
+            const uint8_t* c = img.at(std::clamp(x0 - 2 + i, 0, img.width - 1), yy);
             for (int k = 0; k < 4; ++k) acc[k] += w * c[k];
         }
     }
-    for (int k = 0; k < 4; ++k) out[k] = acc[k];
+    const float inv = 1.0f / (sx * sy);
+    for (int k = 0; k < 4; ++k) out[k] = acc[k] * inv;
 }
 
 // float32 -> float16 -> float32 with round-to-nearest-even (what a R16_FLOAT UAV store does).
@@ -361,7 +365,7 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
                         // its whole wave) and the motion is already found one level up.
                         const float sad = bestCost - P.lambda * (std::fabs(bestX - predX) + std::fabs(bestY - predY));
                         if (P.rescueRadius > 0 && !finest && sad > P.rescueThreshold) {
-                            const int R2 = P.rescueRadius;
+                            const int R2 = std::max(P.rescueRadius, std::min(24, P.rescueCoverage >> l));
                             const int wx = bestX, wy = bestY;
                             for (int dy = -R2; dy <= R2; ++dy)
                                 for (int dx = -R2; dx <= R2; ++dx) tryV(wx + dx, wy + dy);
@@ -644,8 +648,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     sampleColor(A, pa.x, pa.y, ca);
                     sampleColor(B, pb.x, pb.y, cb);
                 } else {
-                    sampleColorCubic(A, pa.x, pa.y, ca);
-                    sampleColorCubic(B, pb.x, pb.y, cb);
+                    sampleColorLanczos(A, pa.x, pa.y, ca);
+                    sampleColorLanczos(B, pb.x, pb.y, cb);
                 }
                 // Low-confidence fallback (Phase 8): move towards the nearest real frame.
                 float fbw = 0.0f;

@@ -308,9 +308,14 @@ void LiveSession::Impl::run() {
 
     double presentSum = 0, acquireSum = 0;
     uint64_t presentCount = 0, acquireCount = 0;
-    auto presentFrame = [&](bool visible) {
+    double dispLatSum = 0;
+    int dispLatCount = 0;
+    auto presentFrame = [&](bool visible, double tag = -1.0) {
         Timer pt;
-        if (visible) overlay.present();
+        if (visible) {
+            overlay.present(tag);
+            overlay.pollDisplayLatency(dispLatSum, dispLatCount);
+        }
         presentSum += pt.ms();
         ++presentCount;
         ++windowPresents;
@@ -408,7 +413,7 @@ void LiveSession::Impl::run() {
                 overlay.draw(fg.newestFrameSRV());
             }
             waitUntil(slot.time, stop);
-            presentFrame(overlay.visible());
+            presentFrame(overlay.visible(), slot.t < 0.999f ? -1.0 : arrival);
         }
 
         const double t = nowSeconds();
@@ -441,6 +446,9 @@ void LiveSession::Impl::run() {
             stats.targetFps = adaptive ? pacer.targetFps() : 0.0;
             stats.ratio = pacer.effectiveRatio();
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
+            if (dispLatCount > 0) stats.displayLatencyMs = dispLatSum / dispLatCount;
+            dispLatSum = 0;
+            dispLatCount = 0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
