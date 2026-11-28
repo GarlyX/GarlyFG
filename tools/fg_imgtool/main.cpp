@@ -136,6 +136,50 @@ int cmdCorpus(const tools::Args& args) {
     return 0;
 }
 
+// Training data for the neural refinement (Phase 16): for every scene / seed / pair the two real frames, the
+// interpolated frame at t = 0.5 and the ground truth, as BMPs (sample_<n>_{a,b,out,gt}.bmp). Seed 7 is what
+// fg_quality evaluates, so it is never written here.
+int cmdNnData(const tools::Args& args) {
+    const auto& pos = args.positional();
+    if (pos.size() < 2) return usage();
+    int w = 640, h = 360;
+    std::sscanf(args.get("res", "640x360").c_str(), "%dx%d", &w, &h);
+    const int seeds = std::max(1, args.getInt("seeds", 12));
+    const int pairs = std::max(1, args.getInt("pairs", 3));
+    FGSettings s;
+    if (args.has("backend")) parseBackend(args.get("backend"), s.backend);
+    std::string err;
+    auto fg = createAndInitialize(s, w, h, &err);
+    if (!fg) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    CreateDirectoryA(pos[1].c_str(), nullptr);
+    ThreadPool pool;
+    int n = 0;
+    const SceneType scenes[] = {SceneType::Objects, SceneType::Pan, SceneType::Rotate, SceneType::Fast};
+    for (SceneType sc : scenes) {
+        for (int seed = 100; seed < 100 + seeds; ++seed) {
+            SyntheticScene scene(sc, w, h, static_cast<uint32_t>(seed));
+            for (int i = 0; i < pairs; ++i) {
+                ImageRGBA8 a, b, gt, out;
+                scene.render(i * 2.0, a, &pool);
+                scene.render(i * 2.0 + 1.0, b, &pool);
+                scene.render(i * 2.0 + 0.5, gt, &pool);
+                fg->setFrames(a, b);
+                fg->interpolate(0.5f, &out);
+                const std::string base = pos[1] + "/sample_" + std::to_string(n++);
+                saveBMP(base + "_a.bmp", a);
+                saveBMP(base + "_b.bmp", b);
+                saveBMP(base + "_out.bmp", out);
+                saveBMP(base + "_gt.bmp", gt);
+            }
+        }
+    }
+    std::printf("eğitim verisi: %d örnek, %s (%s)\n", n, pos[1].c_str(), fg->name().c_str());
+    return 0;
+}
+
 int cmdSelftest() {
     ThreadPool pool;
     SyntheticScene scene(SceneType::Objects, 321, 179, 9);  // odd sizes exercise BMP row padding
@@ -177,5 +221,6 @@ int main(int argc, char** argv) {
     if (pos[0] == "diff") return cmdDiff(args);
     if (pos[0] == "selftest") return cmdSelftest();
     if (pos[0] == "corpus") return cmdCorpus(args);
+    if (pos[0] == "nndata") return cmdNnData(args);
     return usage();
 }

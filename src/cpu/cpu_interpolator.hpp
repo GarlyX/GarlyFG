@@ -74,6 +74,7 @@ private:
     FlowField fwdH_, bwdH_;        // float16-rounded copies used by interpolate() (GPU parity)
     bool hasTemporal_ = false;
     ImageRGBA8 scratch_;
+    ImageRGBA8 refineTmp_;  // Phase 16
     InterpStats stats_{};
     bool sceneCut_ = false;
 };

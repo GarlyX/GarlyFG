@@ -58,6 +58,7 @@ int main(int argc, char** argv) {
                 s.adapterIndex = adapter;
                 s.profileStages = args.has("stages");
                 s.flowLevel = args.getInt("flow-level", -1);  // 0 = 100 % ... 3 = 12.5 %, -1 = preset
+                s.neuralRefine = args.has("neural");  // Phase 16 (experimental)
                 std::string err;
                 auto fg = createAndInitialize(s, r.w, r.h, &err);
                 if (!fg) {

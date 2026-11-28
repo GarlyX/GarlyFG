@@ -661,4 +661,94 @@ void StaticMain(uint3 id : SV_DispatchThreadID)
 }
 )HLSL";
 
+// Neural refinement (Phase 16, experimental). Weights in a Buffer<float> (layout of src/nn/refine.hpp).
+const char* const kNeural = R"HLSL(
+// Weights in a constant buffer (fully unrolled loops -> immediate constant reads, no per-MAC buffer loads).
+cbuffer NN : register(b1) { float4 gNW[921]; };  // 3683 floats, layout of src/nn/refine.hpp
+#define W(i) gNW[(i) >> 2][(i) & 3]
+Texture2D<float4>   gInt   : register(t1);  // interpolated frame
+Texture2D<float4>   gColA  : register(t2);
+Texture2D<float4>   gColB  : register(t3);
+Texture2D<float4>   gH0    : register(t4);  // hidden layer 1 (4 x 4 channels)
+Texture2D<float4>   gH1    : register(t5);
+Texture2D<float4>   gH2    : register(t6);
+Texture2D<float4>   gH3    : register(t7);
+RWTexture2D<float4> gO0    : register(u0);
+RWTexture2D<float4> gO1    : register(u1);
+RWTexture2D<float4> gO2    : register(u2);
+RWTexture2D<float4> gO3    : register(u3);
+RWByteAddressBuffer gStats : register(u4);  // scene statistics (OutputMain: no refinement on a scene cut)
+
+#define OFF_W1 0
+#define OFF_B1 1296
+#define OFF_W2 1312
+#define OFF_B2 3616
+#define OFF_W3 3632
+#define OFF_B3 3680
+
+int2 Cl(int2 p) { return clamp(p, int2(0, 0), gSizes.xy - 1); }
+
+[numthreads(8, 8, 1)]
+void HiddenMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.x || id.y >= (uint)gSizes.y) return;
+    float in9[9][9];  // [channel][tap]
+    [unroll] for (int t = 0; t < 9; ++t)
+    {
+        int2 q = Cl(int2(id.xy) + int2(t % 3 - 1, t / 3 - 1));
+        float3 a = gInt.Load(int3(q, 0)).rgb, b = gColA.Load(int3(q, 0)).rgb, c = gColB.Load(int3(q, 0)).rgb;
+        in9[0][t] = a.r; in9[1][t] = a.g; in9[2][t] = a.b;
+        in9[3][t] = b.r; in9[4][t] = b.g; in9[5][t] = b.b;
+        in9[6][t] = c.r; in9[7][t] = c.g; in9[8][t] = c.b;
+    }
+    float h[16];
+    [unroll] for (int oc = 0; oc < 16; ++oc)
+    {
+        float s = W(OFF_B1 + oc);
+        [unroll] for (int ic = 0; ic < 9; ++ic)
+            [unroll] for (int t2 = 0; t2 < 9; ++t2) s += W(OFF_W1 + (oc * 9 + ic) * 9 + t2) * in9[ic][t2];
+        h[oc] = max(s, 0.0);
+    }
+    gO0[id.xy] = float4(h[0], h[1], h[2], h[3]);
+    gO1[id.xy] = float4(h[4], h[5], h[6], h[7]);
+    gO2[id.xy] = float4(h[8], h[9], h[10], h[11]);
+    gO3[id.xy] = float4(h[12], h[13], h[14], h[15]);
+}
+
+[numthreads(8, 8, 1)]
+void OutputMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)gSizes.x || id.y >= (uint)gSizes.y) return;
+    float hin[16][9];
+    [unroll] for (int t = 0; t < 9; ++t)
+    {
+        int3 q = int3(Cl(int2(id.xy) + int2(t % 3 - 1, t / 3 - 1)), 0);
+        float4 v0 = gH0.Load(q), v1 = gH1.Load(q), v2 = gH2.Load(q), v3 = gH3.Load(q);
+        hin[0][t] = v0.x; hin[1][t] = v0.y; hin[2][t] = v0.z; hin[3][t] = v0.w;
+        hin[4][t] = v1.x; hin[5][t] = v1.y; hin[6][t] = v1.z; hin[7][t] = v1.w;
+        hin[8][t] = v2.x; hin[9][t] = v2.y; hin[10][t] = v2.z; hin[11][t] = v2.w;
+        hin[12][t] = v3.x; hin[13][t] = v3.y; hin[14][t] = v3.z; hin[15][t] = v3.w;
+    }
+    float3 r = float3(W(OFF_B3 + 0), W(OFF_B3 + 1), W(OFF_B3 + 2));
+    [unroll] for (int oc = 0; oc < 16; ++oc)
+    {
+        float s = W(OFF_B2 + oc);
+        [unroll] for (int ic = 0; ic < 16; ++ic)
+            [unroll] for (int t2 = 0; t2 < 9; ++t2) s += W(OFF_W2 + (oc * 16 + ic) * 9 + t2) * hin[ic][t2];
+        s = max(s, 0.0);
+        r += float3(W(OFF_W3 + 0 * 16 + oc), W(OFF_W3 + 1 * 16 + oc), W(OFF_W3 + 2 * 16 + oc)) * s;
+    }
+    float4 c = gInt.Load(int3(id.xy, 0));
+    // Scene cut: the interpolated frame is the nearest real frame, keep it untouched (as the CPU reference).
+    if (gScene.x > 0.5)
+    {
+        float total    = max(1.0, (float)(gGrid.x * gGrid.y));
+        float meanCost = (float)gStats.Load(0) / 1024.0 / total;
+        float frac     = (float)gStats.Load(4) / total;
+        if (meanCost > gScene.w || frac > gMotionF.z || (meanCost > gScene.y && frac > gScene.z)) r = 0.0;
+    }
+    gO0[id.xy] = float4(saturate(c.rgb + r), c.a);
+}
+)HLSL";
+
 }  // namespace gfg::d3d11shaders

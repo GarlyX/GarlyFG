@@ -139,6 +139,11 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             else if (v == "wgc") o.captureApi = 1;
             else if (v == "dxgi") o.captureApi = 2;
             else err = "--capture-api auto|wgc|dxgi bekliyor";
+        } else if (a == "--neural") {
+            const std::string v = next();
+            if (v == "on") o.settings.neuralRefine = true;
+            else if (v == "off") o.settings.neuralRefine = false;
+            else err = "--neural on|off bekliyor";
         } else if (a == "--fallback") {
             const std::string v = next();
             if (v == "off") o.settings.fallbackStrength = 0.0f;
@@ -209,6 +214,7 @@ void printHelp() {
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --capture-api A          auto (varsayılan, WGC) | wgc | dxgi  yakalama arka ucu (dxgi: overlay kayıt yazılımlarında da görünmez)\n"
         "  --hdr H                  auto (varsayılan: monitör HDR ise) | on | off  scRGB (FP16) yakalama ve sunum\n"
+        "  --neural on|off          deneysel nöral iyileştirme (küçük CNN, SDR, varsayılan kapalı)\n"
         "  --fallback F             off (varsayılan) | normal | high  hareketin güvenilmez olduğu yerde en yakın gerçek kareye yaklaş\n"
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
@@ -351,13 +357,13 @@ int runHeadless(const CliOptions& o) {
 // The first kBasicOptCount options are what a player needs; the rest (demo / developer) appear with A.
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,  // basic
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi,       // advanced
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural,  // advanced
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
 // Stable keys for the settings file (one per Opt, same order).
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral"};
 
 #if defined(_WIN32)
 // Global hotkeys (work while the game has focus): Ctrl+Alt+G toggles Frame Gen on the foreground
@@ -791,6 +797,7 @@ private:
         }
         options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
+        options_[kNeural] = {"Nöral iyileştirme", {"Kapalı", "Açık (deneysel)"}, cli.settings.neuralRefine ? 1 : 0};
         options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
         options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
                                cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};
@@ -814,6 +821,7 @@ private:
         s.adapterIndex = (a == 0 || a > static_cast<int>(adapters_.size())) ? kAdapterAuto : adapters_[a - 1].index;
         s.sceneChangeDetection = options_[kSceneDetect].index == 0;
         s.hudProtection = options_[kHud].index == 0;
+        s.neuralRefine = options_[kNeural].index == 1;
         s.fallbackStrength = options_[kFallback].index * 0.5f;
         s.flowLevel = options_[kFlow].index - 1;  // 0 = automatic (-1)
         return s;

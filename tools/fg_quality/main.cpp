@@ -136,6 +136,7 @@ int main(int argc, char** argv) {
     if (args.has("aliased")) SyntheticScene::setDefaultAntiAlias(1);
     else if (args.has("aa")) SyntheticScene::setDefaultAntiAlias(args.getInt("aa", 2));
     if (args.has("hud-protect")) base.hudProtection = args.get("hud-protect") != "off";
+    if (args.has("neural")) base.neuralRefine = true;
     if (args.has("fallback")) base.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
     if (args.has("hud")) {
         // One user static region in percent: x,y,w,h

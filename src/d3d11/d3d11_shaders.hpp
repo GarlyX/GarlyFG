@@ -10,5 +10,6 @@ extern const char* const kMotion;
 extern const char* const kMedian;
 extern const char* const kConsistency;
 extern const char* const kInterp;
+extern const char* const kNeural;
 
 }  // namespace gfg::d3d11shaders

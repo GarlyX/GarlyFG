@@ -141,6 +141,14 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   arayüz ve komut satırı bunu uyarır, kayıt için WGC kullanın. Yakalama arka ucu arayüzde gelişmiş ayar "Yakalama". Monitör başka bir GPU'ya
   bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
   sürücüden okuyup gösterir.
+- **Nöral iyileştirme (deneysel, varsayılan kapalı)** — gelişmiş ayar "Nöral iyileştirme", `--neural on`: üretilen
+  kareyi küçük bir artık CNN düzeltir (girdi: ara kare + iki gerçek kare, 9 → 16 → 16 → 3 kanal, 3683 parametre).
+  Ağırlıklar `tools/nn/train_refine.py` ile sentetik sahnelerde (tohum 100+, 640x360 / 960x540 / 1280x720) PyTorch'ta
+  eğitilip `src/nn/refine_weights.inc` olarak koda gömülür; veri `fg_imgtool nndata`. GPU'da iki compute geçişi
+  (ağırlıklar constant buffer'da), CPU'da aynı hesap (CPU = GPU). Eğitimde görülmeyen tohumda (fg_quality, seed 7)
+  sonuç karışık: 960x540 objects +1.0, fast +0.4, pan ±0, rotate −1.4 dB; 1280x720 objects −0.7, pan +0.4, fast +0.5,
+  rotate −2.0 dB. Maliyet ara kare başına 1080p +1.7 ms, 4K +7.7 ms. Bu yüzden varsayılan kapalı; SDR'de ve
+  Performans dışı ön ayarlarda çalışır.
 - **Çift GPU** (arayüzde gelişmiş ayar "FG GPU'su", `--adapter N|warp`): ara kareler monitörü sürmeyen ikinci
   bir GPU'da üretilebilir (ör. oyun RTX'te, GarlyFG ikinci kartta veya iGPU'da). WGC kare havuzu doğrudan FG
   GPU'sunda oluşturulur, GPU'lar arası kopyayı Windows yapar; overlay'i DWM bileştirir. DXGI çoğaltma monitörün

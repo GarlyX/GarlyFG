@@ -54,6 +54,7 @@ add_library(garlyfg_core STATIC
     src/interpolator_factory.cpp
     src/gpu_info.cpp
     src/cpu/cpu_interpolator.cpp
+    src/nn/refine.cpp
 )
 target_include_directories(garlyfg_core
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include

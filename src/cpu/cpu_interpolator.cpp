@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "garlyfg/timer.hpp"
+#include "nn/refine.hpp"
 
 namespace gfg {
 
@@ -682,6 +683,11 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
             }
         }
     }, 4);
+    if (settings_.neuralRefine && !params_.light) {
+        // Neural refinement (Phase 16, experimental).
+        refineTmp_ = dst;
+        nn::refine(refineTmp_, A, B, dst, pool_.get());
+    }
     stats_.interpMs = timer.ms();
     stats_.readbackMs = 0.0;
     return true;

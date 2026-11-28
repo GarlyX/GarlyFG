@@ -37,8 +37,8 @@ public:
     bool pushTexture(ID3D11Texture2D* src);  // GPU frame in colorFormat, at least width x height
     ID3D11Device* device() const { return device_.Get(); }
     ID3D11DeviceContext* context() const { return ctx_.Get(); }
-    ID3D11Texture2D* outputTexture() const { return out_.tex.Get(); }
-    ID3D11ShaderResourceView* outputSRV() const { return out_.srv.Get(); }      // last interpolate()
+    ID3D11Texture2D* outputTexture() const { return final_->tex.Get(); }
+    ID3D11ShaderResourceView* outputSRV() const { return final_->srv.Get(); }   // last interpolate()
     ID3D11ShaderResourceView* newestFrameSRV() const { return color_[newest_].srv.Get(); }
     bool hasPair() const { return count_ >= 2; }
     // false = asynchronous (no GPU waits, stats only refreshed when sampled with true).
@@ -84,7 +84,8 @@ private:
     ComPtr<ID3D11DeviceContext> ctx_;
     std::string adapterName_;
 
-    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_, csStatic_;
+    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_, csStatic_,
+        csNnHidden_, csNnOutput_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11SamplerState> linear_;
 
@@ -94,6 +95,12 @@ private:
     Tex medF_, medB_, out_;
     Tex search_;  // pass-1 search result, sized for the finest grid
     Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
+    // Phase 16: neural refinement (weights buffer, 16-channel hidden layer, refined output)
+    ComPtr<ID3D11Buffer> nnW_;  // weights constant buffer (b1)
+    Tex nnH_[4], refined_;
+    const Tex* final_ = &out_;  // texture holding the last generated frame
+    bool createNeural(std::string* error);
+    void dispatchNeuralOutput();
     Tex conf_;    // Phase 8: per block confidence (R8_UNORM, flow grid)
     Tex static_;  // Phase 7: static overlay mask (R8_UNORM, full resolution)
     Tex medF16_, medB16_;  // R16G16_FLOAT copies of the median flow, read by the interpolation pass

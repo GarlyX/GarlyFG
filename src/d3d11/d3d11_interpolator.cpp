@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "d3d11/d3d11_shaders.hpp"
+#include "nn/refine.hpp"
 #include "garlyfg/gpu_info.hpp"
 #include "garlyfg/timer.hpp"
 
@@ -177,6 +178,8 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         {"consistency", d3d11shaders::kConsistency, "main", &csConsistency_},
         {"interp", d3d11shaders::kInterp, "main", &csInterp_},
         {"static", d3d11shaders::kInterp, "StaticMain", &csStatic_},
+        {"nn_hidden", d3d11shaders::kNeural, "HiddenMain", &csNnHidden_},
+        {"nn_output", d3d11shaders::kNeural, "OutputMain", &csNnOutput_},
     };
     constexpr size_t kCount = sizeof(items) / sizeof(items[0]);
     const std::string cacheDir = shaderCacheDir();
@@ -305,6 +308,9 @@ bool D3D11Interpolator::createResources(std::string* error) {
                        error))
         return false;
 
+    final_ = &out_;
+    if (settings_.neuralRefine && !hdr() && !params_.light && !createNeural(error)) return false;
+
     D3D11_TEXTURE2D_DESC sd{};
     out_.tex->GetDesc(&sd);
     sd.Usage = D3D11_USAGE_STAGING;
@@ -392,6 +398,41 @@ void D3D11Interpolator::reset() {
     newest_ = 1;
     stats_ = InterpStats{};
     statsPending_ = false;
+}
+
+bool D3D11Interpolator::createNeural(std::string* error) {
+    const std::vector<float>& w = nn::refineWeights();
+    // Constant buffer (b1): 921 float4 = 3684 floats.
+    std::vector<float> padded(921 * 4, 0.0f);
+    std::copy(w.begin(), w.end(), padded.begin());
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = static_cast<UINT>(padded.size() * sizeof(float));
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA init{padded.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&bd, &init, &nnW_))) {
+        if (error) *error = "nöral ağırlık tamponu oluşturulamadı";
+        return false;
+    }
+    for (Tex& h : nnH_)
+        if (!createTexture(width_, height_, DXGI_FORMAT_R32G32B32A32_FLOAT, true, h, error)) return false;
+    return createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, true, refined_, error);
+}
+
+void D3D11Interpolator::dispatchNeuralOutput() {
+    ID3D11ShaderResourceView* srvs[8] = {nullptr, out_.srv.Get(), nullptr, nullptr,
+                                         nnH_[0].srv.Get(), nnH_[1].srv.Get(), nnH_[2].srv.Get(), nnH_[3].srv.Get()};
+    ID3D11UnorderedAccessView* uavs[5] = {refined_.uav.Get(), nullptr, nullptr, nullptr, statsUav_.Get()};
+    ctx_->CSSetShader(csNnOutput_.Get(), nullptr, 0);
+    ID3D11Buffer* cbs[] = {cb_.Get(), nnW_.Get()};
+    ctx_->CSSetConstantBuffers(0, 2, cbs);
+    ctx_->CSSetShaderResources(0, 8, srvs);
+    ctx_->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
+    ctx_->Dispatch(static_cast<UINT>(divUp(width_, 8)), static_cast<UINT>(divUp(height_, 8)), 1);
+    ID3D11ShaderResourceView* nullSrv[8] = {};
+    ID3D11UnorderedAccessView* nullUav[5] = {};
+    ctx_->CSSetShaderResources(0, 8, nullSrv);
+    ctx_->CSSetUnorderedAccessViews(0, 5, nullUav, nullptr);
 }
 
 void D3D11Interpolator::fillHud(Constants& c) const {
@@ -659,6 +700,16 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
              {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
               luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
              {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+    final_ = &out_;
+    if (refined_.tex) {
+        // Neural refinement (Phase 16): hidden layer, then residual output (skipped on scene cuts).
+        ctx_->CSSetConstantBuffers(1, 1, nnW_.GetAddressOf());
+        dispatch(csNnHidden_.Get(), {nullptr, out_.srv.Get(), color_[prev].srv.Get(), color_[newest_].srv.Get()},
+                 {nnH_[0].uav.Get(), nnH_[1].uav.Get(), nnH_[2].uav.Get(), nnH_[3].uav.Get()}, divUp(width_, 8),
+                 divUp(height_, 8));
+        dispatchNeuralOutput();
+        final_ = &refined_;
+    }
     if (settings_.gpuTiming) {
         waitIdle();
         stats_.interpMs = timer.ms();
@@ -668,7 +719,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     if (out) {
         Timer rb;
         if (out->width != width_ || out->height != height_) out->resize(width_, height_);
-        ctx_->CopyResource(outStaging_.Get(), out_.tex.Get());
+        ctx_->CopyResource(outStaging_.Get(), final_->tex.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         if (FAILED(ctx_->Map(outStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
         const auto* src = static_cast<const uint8_t*>(m.pData);
