@@ -18,29 +18,3 @@ jobs:
       - name: Test (CPU, D3D11 on the WARP software rasterizer)
         run: ctest --test-dir build -C Release --output-on-failure --timeout 900
 
-  linux:
-    name: Linux (GCC, CPU backend)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        shell: bash
-        run: |
-          set -o pipefail
-          cmake --build build 2>&1 | tee build.log || {
-            # Surface the first compiler errors as annotations (readable without signing in).
-            grep -E "error|undefined reference" build.log | head -n 25 | sed -E 's/^(.*)$/::error::\1/'
-            exit 1
-          }
-      - name: Test
-        shell: bash
-        run: |
-          set -o pipefail
-          ctest --test-dir build --output-on-failure --timeout 900 2>&1 | tee test.log || {
-            grep -E "Failed|FAILED|BAŞARISIZ|HATA" test.log | head -n 25 | sed -E 's/^(.*)$/::error::\1/'
-            exit 1
-          }

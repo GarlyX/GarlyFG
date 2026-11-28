@@ -1,6 +1,6 @@
 # Değişiklik günlüğü
 
-## 1.0.0-rc1 — 2026-11-28
+## 1.0.0-rc1 — 2026-11-28 (yayınlanmadı)
 
 20 fazlık geliştirme planının sonucu. Ölçümler RTX 3080 Ti + 200 Hz ekranda, sentetik sahneler 960x540,
 2x2 kenar yumuşatmalı (ayrıntılar README'de).
@@ -35,9 +35,9 @@
 - Ölçüm altyapısı v2 (Faz 1): kenar PSNR, titreme, korpus, fg_record / fg_latency / fg_ab.
 - `fg_quality --hdr / --extrapolate / --neural / --aliased`, `fg_pacing --refresh / --target / --extrapolate`,
   `fg_bench --scene`, `fg_imgtool nndata`, `fg_testwindow --tiny`.
-- D3D11'siz taşınabilir CPU derlemesi (Faz 17), GitHub Actions (Windows + Linux), sürüm paketi betiği (Faz 20).
+- D3D11'siz CPU derlemesi (yalnızca geliştirme / test), GitHub Actions (Windows), sürüm paketi betiği (Faz 20).
 
 ### Bilinen eksikler
-- Vulkan arka ucu yok (SPIR-V derleyicisi gerekiyor).
-- Gerçek HDR monitör, gerçek ikinci GPU ve Linux'ta canlı deneme yapılmadı.
+- Platform: yalnızca Windows 10/11 (Linux / Vulkan desteği planlanmıyor).
+- Gerçek HDR monitör ve gerçek ikinci GPU ile canlı deneme yapılmadı.
 - Lisans henüz seçilmedi.

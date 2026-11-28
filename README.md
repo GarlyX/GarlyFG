@@ -53,11 +53,9 @@ D3D11 backend otomatik kapanır; CPU backend, araçlar ve terminal arayüzü ta�
 | `GARLYFG_BUILD_TOOLS`  | ON         | `tools/` altındaki araçlar + testler |
 | `GARLYFG_ENABLE_D3D11` | ON (Win)   | D3D11 compute backend            |
 
-**Taşınabilirlik (Faz 17):** D3D11 olmadan (`-DGARLYFG_ENABLE_D3D11=OFF`) kütüphane, CPU backend, terminal
-arayüzü (POSIX termios yolu dahil) ve araçlar (fg_bench, fg_quality, fg_pacing, fg_imgtool, fg_ab) derlenir;
-bu yapılandırma MSVC (/W4) ve clang (-Wall -Wextra -Wpedantic) ile sıfır uyarıyla derlenip 8 CPU testini geçiyor.
-Linux'ta aynı CMake komutlarıyla CPU sürümü derlenir (Linux'ta henüz denenmedi). Vulkan arka ucu henüz yok
-(HLSL → SPIR-V için SPIR-V destekli DXC / Vulkan SDK gerekiyor).
+**Platform:** GarlyFG yalnızca **Windows 10/11** içindir (oyun modu Windows.Graphics.Capture, DXGI ve D3D11
+kullanır; D3D11 her üreticinin ekran kartında çalışır). `-DGARLYFG_ENABLE_D3D11=OFF` yalnızca geliştirme / test
+içindir (CPU backend + araçlar, oyun modu yok); MSVC ve clang ile uyarısız derlenip CPU testlerini geçiyor.
 
 ## Kullanım
 
@@ -370,14 +368,14 @@ Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame
 
 - ✅ Oyun penceresi yakalama + overlay sunum + FramePacer (oyun modu)
 - NVIDIA arka plan kare hızı sınırını kullanıcı onayıyla otomatik düzenleme (NVAPI profil)
-- Ara kare kernel optimizasyonu (groupshared luma), shader önbelleği, HUD maskesi
-- Vulkan compute backend (Linux / Steam Deck)
+- ✅ Shader önbelleği, HUD / altyazı koruması, hedef FPS, ekstrapolasyon, HDR, çift GPU (ayrıntı: CHANGELOG)
 
 ## Sürüm, CI ve paket
 
 - Sürüm: **1.0.0-rc1** — değişiklikler `CHANGELOG.md`'de.
-- GitHub Actions (`.github/workflows/ci.yml`): her push'ta Windows (MSVC; CPU + WARP üzerinde D3D11 testleri) ve
-  Linux (GCC, CPU backend) derlenip ctest çalıştırılır.
+- GitHub Actions (`.github/workflows/ci.yml`): her push'ta Windows'ta (MSVC) derlenip ctest çalıştırılır; GPU'suz
+  sunucuda D3D11 testleri WARP yazılım işleyicisinde koşar.
+- Sürüm henüz yayınlanmadı (etiket / GitHub Release yok).
 - Paket: `powershell -ExecutionPolicy Bypass -File scripts\package.ps1` → Release derleme + testler +
   `dist\GarlyFG-<sürüm>-win64.zip` (garlyfg.exe, tools\, README, CHANGELOG).
 - Üçüncü taraf kod kullanılmadı (FSR3 / Lossless Scaling kodu alınmadı); nöral ağırlıklar bu projenin kendi
