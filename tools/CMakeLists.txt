@@ -21,6 +21,8 @@ if(GARLYFG_ENABLE_D3D11)
     # Phase 1 measurement tools (window recording, end-to-end latency) - need live mode (D3D11)
     garlyfg_tool(fg_record)
     garlyfg_tool(fg_latency)
+    # Automated live mode scenarios (starts fg_testwindow itself), not part of ctest: needs a desktop session.
+    garlyfg_tool(fg_livecheck)
 endif()
 garlyfg_tool(fg_ab)
 # Phase 19: endurance / leak test
