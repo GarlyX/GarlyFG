@@ -115,6 +115,8 @@ int runCapture(const CliOptions& o) {
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 summary.averageCaptureFps, summary.averageOutputFps, summary.p1OutputFps,
                 summary.averageLatencyMs, s.recoveries);
+    std::printf("Yakalama yolu (%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | present %.2f ms\n", s.captureApi.c_str(),
+                s.acquireMs, s.pushMs, s.presentMs);
     return 0;
 }
 

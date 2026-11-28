@@ -92,6 +92,7 @@ struct LiveStats {
     double displayLatencyMs = 0;  // arrival of a real frame -> the refresh that showed it (DXGI frame statistics)
     double presentMs = 0;       // average time spent inside Present()
     double acquireMs = 0;       // average wait for a captured frame
+    double pushMs = 0;          // average CPU time to hand a captured frame to the GPU (copy + queued passes)
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget

@@ -290,8 +290,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     double windowStart = nowSeconds();
     uint64_t windowCaptures = 0, windowPresents = 0;
 
-    double presentSum = 0, acquireSum = 0;
-    uint64_t presentCount = 0, acquireCount = 0;
+    double presentSum = 0, acquireSum = 0, pushSum = 0;
+    uint64_t presentCount = 0, acquireCount = 0, pushCount = 0;
     double dispLatSum = 0;
     int dispLatCount = 0;
     // Output frame intervals for the overlay frame-time graph (Phase 18).
@@ -406,6 +406,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         Timer proc;
         fg.pushTexture(frame.texture.Get());
         const double processing = proc.seconds();
+        if (!sample) {  // sampled frames wait for the GPU; only the asynchronous hand-off is the push cost
+            pushSum += processing * 1000.0;
+            ++pushCount;
+        }
         capture.release();
         haveFrame = true;
 
@@ -471,6 +475,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             dispLatSum = 0;
             dispLatCount = 0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
+            stats.pushMs = pushCount ? pushSum / pushCount : 0.0;
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
             stats.warning = diagnose(stats, expectedOut);
@@ -489,8 +494,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
                                std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
                            cfg.showCounter);
-            presentSum = acquireSum = 0;
-            presentCount = acquireCount = 0;
+            presentSum = acquireSum = pushSum = 0;
+            presentCount = acquireCount = pushCount = 0;
             windowStart = t;
             windowCaptures = windowPresents = 0;
         }

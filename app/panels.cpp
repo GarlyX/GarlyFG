@@ -346,6 +346,7 @@ void App::drawLiveStats(Canvas& c, int x, int y, int w, int h) {
         row("Ara kare", fmt("%.2f ms (GPU) / kare", s.interpMs));
         row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * std::max(0.0, ratio - 1.0)));
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
+        row("Yakalama yolu", fmt("bekleme %.2f ms", s.acquireMs) + fmt(" · aktarım %.2f ms (CPU)", s.pushMs));
         row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
         row("Yakalama", (s.captureApi.empty() ? std::string("-") : s.captureApi) + (s.hdr ? " · HDR (scRGB)" : "") +
                             (s.hags < 0 ? "" : (s.hags ? " · HAGS açık" : " · HAGS kapalı")));
