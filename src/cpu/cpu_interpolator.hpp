@@ -52,7 +52,8 @@ private:
     };
 
     void buildPyramid(const ImageRGBA8& src, Pyramid& p);
-    void estimateFlow(const Pyramid& src, const Pyramid& dst, std::vector<FlowField>& levels, FlowField& out);
+    void estimateFlow(const Pyramid& src, const Pyramid& dst, std::vector<FlowField>& levels, FlowField& out,
+                      const FlowField* temporal);
     void medianFilter(const FlowField& in, FlowField& out);
     void consistency();
 
@@ -65,6 +66,8 @@ private:
     std::vector<FlowField> fwdLevels_, bwdLevels_;
     FlowField fwd_, bwd_;  // median filtered, finest level
     FlowField tmp_;        // search result before propagation
+    FlowField prevFwd_, prevBwd_;  // previous pair's flow (temporal predictor)
+    bool hasTemporal_ = false;
     ImageRGBA8 scratch_;
     InterpStats stats_{};
     bool sceneCut_ = false;

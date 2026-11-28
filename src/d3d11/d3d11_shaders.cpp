@@ -10,7 +10,7 @@ cbuffer Params : register(b0)
     int4   gSizes;    // xy: source size, zw: destination size
     int4   gGrid;     // xy: flow grid size, zw: parent grid size
     int4   gMotion;   // x: block size, y: has parent, z: coarse radius, w: refine radius
-    float4 gMotionF;  // x: lambda, y: is finest level, z: hard inconsistent fraction (scene cut)
+    float4 gMotionF;  // x: lambda, y: is finest level, z: hard inconsistent fraction (scene cut), w: temporal
     float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
     float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
 };
@@ -52,6 +52,7 @@ Texture2D<float>    gA      : register(t0);
 Texture2D<float>    gB      : register(t1);
 Texture2D<float4>   gParent : register(t2);
 Texture2D<float4>   gSearch : register(t3);  // propagation pass input (search result)
+Texture2D<float4>   gTemporal : register(t4);  // previous pair's flow (finest grid), valid if gMotionF.w > 0.5
 RWTexture2D<float4> gOut    : register(u0);
 
 float LA(int2 p) { return gA.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
@@ -108,6 +109,14 @@ void SearchMain(uint3 id : SV_DispatchThreadID)
         {
             float c = Cost(o, cands[i], pred);
             if (c < bestCost) { bestCost = c; best = cands[i]; }
+        }
+        if (gMotionF.w > 0.5)
+        {
+            // Temporal predictor: previous pair's flow at this block (finest level only).
+            float2 tp = gTemporal.Load(int3(min(int2(id.xy), gGrid.xy - 1), 0)).xy;
+            int2 tv = int2(floor(tp + 0.5));
+            float c = Cost(o, tv, pred);
+            if (c < bestCost) { bestCost = c; best = tv; }
         }
         int  r = gMotion.w;
         int2 center = best;
@@ -332,16 +341,20 @@ void main(uint3 id : SV_DispatchThreadID)
     cands[2] = FlowAt(gFwd, p - F * t);
     cands[3] = -FlowAt(gBwd, p - Bk * t1);
     cands[4] = float2(0.0, 0.0);
+    float cornerDev = 0.0;
     [unroll] for (int k = 0; k < 4; ++k)
     {
         cands[5 + k] = fc[k];
         cands[9 + k] = -bc[k];
+        cornerDev = max(cornerDev, max(length(fc[k] - F), length(bc[k] - Bk)));
     }
+    // Candidate pruning (same threshold as the CPU reference): corners only matter at motion edges.
+    const int numCands = cornerDev > 0.75 ? 13 : 5;
 
     const float2 st[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };
     float2 v = cands[0];
     float bestErr = 1e30;
-    [loop] for (int i = 0; i < 13; ++i)
+    [loop] for (int i = 0; i < numCands; ++i)
     {
         float2 pa = p - cands[i] * t;
         float2 pb = p + cands[i] * t1;

@@ -29,6 +29,10 @@ public:
     bool draw(ID3D11ShaderResourceView* srv);
     bool present();
 
+    // Small on-screen counter in the top-left corner, e.g. "2x 68>117 FPS".
+    // Supported characters: 0-9 x > F P S and space.
+    void setHud(const std::string& text, bool enabled);
+
     bool visible() const { return visible_; }
     HWND hwnd() const { return hwnd_; }
 
@@ -37,6 +41,15 @@ private:
     using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     bool resize(int w, int h);
+
+    struct alignas(16) HudConstants {
+        uint32_t text[4];  // glyph indices, 4 per uint
+        float hud[4];      // enabled, count, scale, -
+    };
+    ComPtr<ID3D11Buffer> hudCb_;
+    std::string hudText_;
+    bool hudEnabled_ = false;
+    bool hudDirty_ = true;
 
     HWND hwnd_ = nullptr;
     ComPtr<ID3D11Device> device_;

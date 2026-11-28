@@ -30,11 +30,22 @@ std::vector<CaptureWindowInfo> listCaptureWindows();
 CaptureWindowInfo findCaptureWindow(const std::string& needle);
 bool liveModeSupported(std::string* reason);
 
+// Trade-off between input-to-photon latency and cadence smoothness.
+enum class LatencyMode {
+    Low,       // frames leave as soon as possible, cadence follows game jitter more
+    Balanced,
+    Smooth,    // evenly spaced output, may queue up to one game frame
+};
+const char* toString(LatencyMode m);
+double latencyBias(LatencyMode m);  // FramePacer latency bias for the mode
+
 struct LiveConfig {
     FGSettings settings;        // multiplier, quality, adapter, scene-cut options (backend is forced to D3D11)
     uintptr_t hwnd = 0;         // target window
-    double latencyBias = 0.03;  // FramePacer latency bias
+    LatencyMode latency = LatencyMode::Low;
+    bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
+    bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
 };
 
 struct LiveStats {
@@ -53,6 +64,7 @@ struct LiveStats {
     double latencyMs = 0;       // arrival of a real frame -> its presentation
     double presentMs = 0;       // average time spent inside Present()
     double acquireMs = 0;       // average wait for a captured frame
+    int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     bool overlayVisible = false;
     bool sceneChange = false;
     uint64_t realFrames = 0;

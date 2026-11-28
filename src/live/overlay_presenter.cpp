@@ -26,17 +26,66 @@ VSOut VSMain(uint id : SV_VertexID)
 }
 Texture2D    gTex : register(t0);
 SamplerState gSmp : register(s0);
+
+// On-screen counter: up to 16 glyph indices (4 per uint), x = enabled, y = glyph count, z = pixel scale.
+cbuffer Hud : register(b0)
+{
+    uint4  gText;
+    float4 gHud;
+};
+
+// 3x5 bitmap font, row-major from the top, 3 bits per row (MSB = left), bit 14 = top-left.
+// 0-9, x, >, F, P, S, space
+static const uint kGlyphs[16] = {
+    0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249,
+    0x7BEF, 0x7BCF, 0x0AA8, 0x4454, 0x79A4, 0x7BE4, 0x79CF, 0x0000 };
+
+float3 DrawHud(float3 c, float2 px)
+{
+    if (gHud.x < 0.5) return c;
+    const float  s = gHud.z;
+    const uint   count = (uint)gHud.y;
+    const float2 o = float2(2.0 * s, 2.0 * s);
+    const float2 boxMax = o + float2((count * 4 + 1) * s, 7.0 * s);
+    if (any(px < o) || any(px >= boxMax)) return c;
+    c *= 0.3;  // dark backdrop keeps the text readable on any content
+    const float2 lp = (px - o) / s - 1.0;  // font pixel coordinates (1 px margin)
+    if (lp.x < 0.0 || lp.y < 0.0 || lp.y >= 5.0) return c;
+    const uint ci = (uint)lp.x / 4;
+    const uint gx = (uint)lp.x % 4;
+    if (gx >= 3 || ci >= count) return c;
+    const uint code = (gText[ci / 4] >> ((ci % 4) * 8)) & 0xFF;
+    const uint bit = 14 - ((uint)lp.y * 3 + gx);
+    if ((kGlyphs[code & 15] >> bit) & 1) c = float3(0.25, 1.0, 0.8);
+    return c;
+}
+
 float4 PSMain(VSOut i) : SV_Target
 {
-    return float4(gTex.Sample(gSmp, i.uv).rgb, 1.0);
+    float3 c = gTex.Sample(gSmp, i.uv).rgb;
+    return float4(DrawHud(c, i.pos.xy), 1.0);
 }
-// GARLYFG_OVERLAY_DEBUG=1: red tint + frame stripe, proves on screen that the overlay is active.
+// GARLYFG_OVERLAY_DEBUG=1: red tint, proves on screen that the overlay is active.
 float4 PSDebug(VSOut i) : SV_Target
 {
     float3 c = gTex.Sample(gSmp, i.uv).rgb;
-    return float4(c.r * 0.6 + 0.4, c.g * 0.5, c.b * 0.5, 1.0);
+    c = float3(c.r * 0.6 + 0.4, c.g * 0.5, c.b * 0.5);
+    return float4(DrawHud(c, i.pos.xy), 1.0);
 }
 )HLSL";
+
+// Maps text to glyph indices of kGlyphs (unknown characters become spaces).
+uint8_t glyphIndex(char ch) {
+    if (ch >= '0' && ch <= '9') return static_cast<uint8_t>(ch - '0');
+    switch (ch) {
+        case 'x': case 'X': return 10;
+        case '>': return 11;
+        case 'F': return 12;
+        case 'P': return 13;
+        case 'S': return 14;
+        default: return 15;
+    }
+}
 
 LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -140,9 +189,22 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
         FAILED(D3DCompile(kBlitHlsl, sizeof(kBlitHlsl) - 1, "blit", nullptr, nullptr, psEntry, "ps_5_0", 0, 0, &psb, &err)) ||
         FAILED(device_->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs_)) ||
         FAILED(device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_))) {
-        if (error) *error = "overlay shader derlenemedi";
+        if (error) {
+            *error = "overlay shader derlenemedi";
+            if (err) *error += std::string(": ") + static_cast<const char*>(err->GetBufferPointer());
+        }
         return false;
     }
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = sizeof(HudConstants);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(&cbd, nullptr, &hudCb_))) {
+        if (error) *error = "overlay sabit tamponu oluşturulamadı";
+        return false;
+    }
+    hudDirty_ = true;
     D3D11_SAMPLER_DESC smp{};
     smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -180,6 +242,7 @@ bool OverlayPresenter::resize(int w, int h) {
         if (FAILED(swapChain_->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN, 0)))
             return false;
         width_ = w;
+        hudDirty_ = true;  // text scale follows the overlay height
         height_ = h;
     }
     ComPtr<ID3D11Texture2D> back;
@@ -225,12 +288,35 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     ctx_->PSSetShaderResources(0, 1, &srv);
     ID3D11SamplerState* smp[] = {sampler_.Get()};
     ctx_->PSSetSamplers(0, 1, smp);
+    if (hudDirty_ && hudCb_) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (SUCCEEDED(ctx_->Map(hudCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            HudConstants hc{};
+            const size_t n = std::min<size_t>(hudText_.size(), 16);
+            for (size_t k = 0; k < n; ++k) hc.text[k / 4] |= static_cast<uint32_t>(glyphIndex(hudText_[k])) << ((k % 4) * 8);
+            hc.hud[0] = (hudEnabled_ && n > 0) ? 1.0f : 0.0f;
+            hc.hud[1] = static_cast<float>(n);
+            hc.hud[2] = static_cast<float>(std::max(3, height_ / 160));  // ~34 px tall text at 1080p
+            std::memcpy(m.pData, &hc, sizeof(hc));
+            ctx_->Unmap(hudCb_.Get(), 0);
+            hudDirty_ = false;
+        }
+    }
+    ID3D11Buffer* cbs[] = {hudCb_.Get()};
+    ctx_->PSSetConstantBuffers(0, 1, cbs);
     ctx_->Draw(3, 0);
     // Unbind: the source texture is written by compute shaders right after.
     ID3D11ShaderResourceView* nullSrv = nullptr;
     ctx_->PSSetShaderResources(0, 1, &nullSrv);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     return true;
+}
+
+void OverlayPresenter::setHud(const std::string& text, bool enabled) {
+    if (text == hudText_ && enabled == hudEnabled_) return;
+    hudText_ = text;
+    hudEnabled_ = enabled;
+    hudDirty_ = true;
 }
 
 bool OverlayPresenter::present() {

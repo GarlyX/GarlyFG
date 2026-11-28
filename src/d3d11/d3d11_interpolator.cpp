@@ -4,7 +4,10 @@
 #include <dxgi1_2.h>
 #include <timeapi.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <string>
 #include <thread>
 
@@ -31,6 +34,55 @@ std::string narrow(const wchar_t* w) {
 }
 
 int divUp(int a, int b) { return (a + b - 1) / b; }
+
+// --- compiled shader cache ------------------------------------------------------------------
+// D3DCompile of the 7 kernels takes ~1 s; the bytecode is cached in
+// %LOCALAPPDATA%/GarlyFG/shadercache/<hash>.cso keyed by source + entry + profile + flags.
+// GARLYFG_NO_SHADER_CACHE=1 disables it.
+constexpr const char* kShaderCacheVersion = "garlyfg-cs-v1";
+
+uint64_t fnv1a(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::string shaderCacheDir() {
+    const char* env = std::getenv("GARLYFG_NO_SHADER_CACHE");
+    if (env && env[0] == '1') return {};
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (!base) return {};
+    const std::string root = std::string(base) + "/GarlyFG";
+    CreateDirectoryA(root.c_str(), nullptr);
+    const std::string dir = root + "/shadercache";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    return dir;
+}
+
+bool readFile(const std::string& path, std::vector<char>& out) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    out.resize(n > 0 ? static_cast<size_t>(n) : 0);
+    const bool ok = n > 0 && std::fread(out.data(), 1, out.size(), f) == out.size();
+    std::fclose(f);
+    return ok;
+}
+
+void writeFile(const std::string& path, const void* data, size_t size) {
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    const bool ok = std::fwrite(data, 1, size, f) == size;
+    std::fclose(f);
+    if (ok) MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    else std::remove(tmp.c_str());
+}
 
 }  // namespace
 
@@ -125,23 +177,73 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         {"consistency", d3d11shaders::kConsistency, "main", &csConsistency_},
         {"interp", d3d11shaders::kInterp, "main", &csInterp_},
     };
-    for (const Item& it : items) {
+    constexpr size_t kCount = sizeof(items) / sizeof(items[0]);
+    const std::string cacheDir = shaderCacheDir();
+    struct Result {
+        std::vector<char> bytecode;
+        std::string error;
+        std::string cachePath;
+        bool fromCache = false;
+    };
+    Result results[kCount];
+    // Cache hits are read directly; misses are compiled in parallel (D3DCompile is thread safe).
+    std::vector<std::thread> workers;
+    for (size_t i = 0; i < kCount; ++i) {
+        const Item& it = items[i];
+        Result& r = results[i];
         const std::string src = std::string(d3d11shaders::kCommon) + it.src;
-        ComPtr<ID3DBlob> code, errs;
-        const HRESULT hr = D3DCompile(src.data(), src.size(), it.name, nullptr, nullptr, it.entry, "cs_5_0",
-                                      D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
-        if (FAILED(hr)) {
-            if (error) {
-                *error = std::string("shader derleme hatası (") + it.name + "): ";
-                if (errs) *error += static_cast<const char*>(errs->GetBufferPointer());
+        if (!cacheDir.empty()) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "%016llx.cso",
+                          static_cast<unsigned long long>(fnv1a(std::string(kShaderCacheVersion) + "|" + it.entry +
+                                                               "|cs_5_0|O3|" + src)));
+            r.cachePath = cacheDir + "/" + name;
+            if (readFile(r.cachePath, r.bytecode)) {
+                r.fromCache = true;
+                continue;
             }
+        }
+        workers.emplace_back([&it, &r, src] {
+            ComPtr<ID3DBlob> code, errs;
+            const HRESULT hr = D3DCompile(src.data(), src.size(), it.name, nullptr, nullptr, it.entry, "cs_5_0",
+                                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
+            if (FAILED(hr)) {
+                r.error = std::string("shader derleme hatası (") + it.name + "): ";
+                if (errs) r.error += static_cast<const char*>(errs->GetBufferPointer());
+                return;
+            }
+            const char* p = static_cast<const char*>(code->GetBufferPointer());
+            r.bytecode.assign(p, p + code->GetBufferSize());
+        });
+    }
+    for (auto& w : workers) w.join();
+    for (size_t i = 0; i < kCount; ++i) {
+        Result& r = results[i];
+        if (!r.error.empty()) {
+            if (error) *error = r.error;
             return false;
         }
-        if (FAILED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
-                                                it.out->GetAddressOf()))) {
-            if (error) *error = std::string("CreateComputeShader başarısız: ") + it.name;
+        HRESULT hr = device_->CreateComputeShader(r.bytecode.data(), r.bytecode.size(), nullptr,
+                                                  items[i].out->GetAddressOf());
+        if (FAILED(hr) && r.fromCache) {
+            // Corrupt / stale cache entry: recompile this one kernel.
+            std::remove(r.cachePath.c_str());
+            const std::string src = std::string(d3d11shaders::kCommon) + items[i].src;
+            ComPtr<ID3DBlob> code, errs;
+            if (SUCCEEDED(D3DCompile(src.data(), src.size(), items[i].name, nullptr, nullptr, items[i].entry, "cs_5_0",
+                                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs))) {
+                const char* p = static_cast<const char*>(code->GetBufferPointer());
+                r.bytecode.assign(p, p + code->GetBufferSize());
+                r.fromCache = false;
+                hr = device_->CreateComputeShader(r.bytecode.data(), r.bytecode.size(), nullptr,
+                                                  items[i].out->GetAddressOf());
+            }
+        }
+        if (FAILED(hr)) {
+            if (error) *error = std::string("CreateComputeShader başarısız: ") + items[i].name;
             return false;
         }
+        if (!r.fromCache && !r.cachePath.empty()) writeFile(r.cachePath, r.bytecode.data(), r.bytecode.size());
     }
     return true;
 }
@@ -190,6 +292,8 @@ bool D3D11Interpolator::createResources(std::string* error) {
     const Tex& fin = flowLevels_[P.finestLevel];
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, search_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevF_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevB_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medB_, error)) return false;
     if (!createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, true, out_, error)) return false;
 
@@ -275,6 +379,7 @@ bool D3D11Interpolator::initialize(int width, int height, const FGSettings& s, s
 }
 
 void D3D11Interpolator::reset() {
+    hasTemporal_ = false;
     count_ = 0;
     newest_ = 1;
     stats_ = InterpStats{};
@@ -327,7 +432,7 @@ void D3D11Interpolator::buildPyramid(int slot) {
     }
 }
 
-void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut) {
+void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, ID3D11ShaderResourceView* temporal) {
     const MotionParams& P = params_;
     for (int l = P.coarsestLevel(); l >= P.finestLevel; --l) {
         const Tex& la = luma_[srcSlot][l];
@@ -345,9 +450,11 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut) {
         c.motion[3] = P.refineRadius;
         c.motionF[0] = P.lambda;
         c.motionF[1] = (l == P.finestLevel) ? 1.0f : 0.0f;
+        c.motionF[3] = (temporal && l == P.finestLevel) ? 1.0f : 0.0f;
         setConstants(c);
         ID3D11ShaderResourceView* parent = hasParent ? flowLevels_[l + 1].srv.Get() : nullptr;
-        dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent}, {search_.uav.Get()}, divUp(f.w, 8), divUp(f.h, 8));
+        dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent, nullptr, temporal}, {search_.uav.Get()},
+                 divUp(f.w, 8), divUp(f.h, 8));
         dispatch(csPropagate_.Get(), {la.srv.Get(), lb.srv.Get(), parent, search_.srv.Get()}, {f.uav.Get()},
                  divUp(f.w, 8), divUp(f.h, 8));
     }
@@ -370,11 +477,13 @@ void D3D11Interpolator::waitIdle() {
         std::this_thread::yield();
 }
 
-void D3D11Interpolator::resolveStats() {
+void D3D11Interpolator::resolveStats(bool wait) {
     if (!statsPending_) return;
-    statsPending_ = false;
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (SUCCEEDED(ctx_->Map(statsStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+    const HRESULT hr = ctx_->Map(statsStaging_.Get(), 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;  // async mode: try again next frame
+    statsPending_ = false;
+    if (SUCCEEDED(hr)) {
         const uint32_t* v = static_cast<const uint32_t*>(m.pData);
         const Tex& fin = flowLevels_[params_.finestLevel];
         const float total = static_cast<float>(std::max(1, fin.w * fin.h));
@@ -413,6 +522,9 @@ bool D3D11Interpolator::pushTexture(ID3D11Texture2D* src) {
 }
 
 bool D3D11Interpolator::afterUpload() {
+    // Async mode: pick up the previous pair's scene statistics if the GPU has finished them
+    // (never blocks; keeps sceneChange / temporal-predictor decisions current without a sync).
+    if (!settings_.gpuTiming) resolveStats(false);
     Timer timer;
     count_ = std::min(count_ + 1, 2);
     if (count_ < 2) {
@@ -422,8 +534,15 @@ bool D3D11Interpolator::afterUpload() {
     timer.reset();
     buildPyramid(newest_);
     const int prev = newest_ ^ 1;
-    estimateFlow(prev, newest_, medF_);
-    estimateFlow(newest_, prev, medB_);
+    // Temporal predictor (same rule as the CPU backend): previous pair's flow, skipped after a cut.
+    const bool temporal = hasTemporal_ && !stats_.sceneChange;
+    if (temporal) {
+        ctx_->CopyResource(prevF_.tex.Get(), medF_.tex.Get());
+        ctx_->CopyResource(prevB_.tex.Get(), medB_.tex.Get());
+    }
+    estimateFlow(prev, newest_, medF_, temporal ? prevF_.srv.Get() : nullptr);
+    estimateFlow(newest_, prev, medB_, temporal ? prevB_.srv.Get() : nullptr);
+    hasTemporal_ = true;
 
     const UINT zeros[4] = {0, 0, 0, 0};
     ctx_->ClearUnorderedAccessViewUint(statsUav_.Get(), zeros);

@@ -57,8 +57,17 @@ build\bin\garlyfg.exe --headless -m 4 --res 1920x1080 --frames 120
 build\bin\garlyfg.exe --help
 ```
 
-Arayüz tuşları: `↑↓` seç · `←→` değiştir · `Enter` demoyu başlat/durdur · `B` benchmark · `K` kalite testi ·
-`S` ağır çekim · `P` duraklat · `O` oyun modu · `Q` çıkış. Pencere en az 90x28 karakter olmalı; Windows Terminal önerilir.
+**En kolay kullanım:** `garlyfg.exe`'yi açık bırakın, oyuna geçin ve **Ctrl+Alt+G**'ye basın → Frame Gen o anda
+öndeki oyun penceresine uygulanır; tekrar basınca kapanır. **Ctrl+Alt+M** çarpanı (2x → 3x → 4x) değiştirir.
+
+Arayüz tuşları: **`Enter` oyun modu** (pencere seç → Enter; oyun otomatik önerilir) · `O` oyun modunu durdur ·
+`↑↓` seç · `←→` değiştir · `A` gelişmiş ayarlar · `Q` çıkış. Gelişmiş modda ayrıca `D` demo, `F` FPS sayacı,
+`B` benchmark, `K` kalite testi, `S` ağır çekim, `P` duraklat. Pencere en az 90x28 karakter olmalı.
+
+Temel ayarlar: **Çarpan** (2x/3x/4x), **Kalite**, **Gecikme** (Düşük / Dengeli / Pürüzsüz), **FPS sayacı**,
+**Kesme algılama**, **Ekran kartı**. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına kaydedilir; günlük
+`%LOCALAPPDATA%\GarlyFG\garlyfg.log` dosyasına yazılır (sorun bildirirken ekleyin). Yazılım rasterleştiriciler
+(Microsoft Basic Render Driver / WARP) gerçek GPU olmadığı için listede gösterilmez.
 
 ## Oyun modu (gerçek oyunlarda Frame Gen)
 
@@ -67,7 +76,7 @@ oyunun tam üstündeki **tıklama geçirgen** bir overlay penceresinde (DirectCo
 zamanlamasıyla sunar. Yakalama, üretim ve sunum aynı D3D11 cihazında çalışır; CPU'ya kopya yoktur.
 
 ```powershell
-build\bin\garlyfg.exe                                   # arayüzde O → pencere seç → Enter
+build\bin\garlyfg.exe                                   # arayüzde Enter → pencere seç → Enter
 build\bin\garlyfg.exe --list-windows                    # yakalanabilir pencereler
 build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu (Ctrl+C ile dur)
 ```
@@ -78,6 +87,22 @@ build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu
 - **NVIDIA kullanıcıları:** Denetim Masası → *3B ayarlarını yönet* → **Arka Plan Uygulaması Maks. Kare Hızı**
   açıksa, oyun ön plandayken overlay o değere (ör. 30 FPS) kısılır. Kapatın (genel veya `garlyfg.exe` için).
   GarlyFG bu durumu algılayıp arayüzde uyarı gösterir. Etkisi aşağıdaki ölçümlerde.
+- **FPS'i nereden okumalı?** MSI Afterburner/RTSS gibi oyun içi sayaçlar sadece **oyunun** kare hızını görür;
+  GarlyFG'nin ürettiği kareler ayrı overlay penceresinde olduğu için onlara görünmez. Gerçek çıkışı overlay'in sol
+  üstündeki yeşil sayaç (`2x 68>117 FPS` = oyun 68 → ekrana 117) ve arayüzdeki "Oyun Modu" paneli gösterir.
+  Sayaç arayüzde `F` ile, komut satırında `--no-counter` ile kapatılır.
+- **GPU payı:** Oyun ekran kartını %99 kullanıyorsa GarlyFG'nin işleri sıra bekler (paneldeki "Hareket" süresi
+  uzar, "Bütçe" %100'ü geçer, çıkış hedefin altında kalır). Oyunda bir **kare hızı sınırı** koyun (ör. 200 Hz ekranda
+  60 FPS + 3x veya 50 FPS + 4x) ve oyunun V-Sync'ini kapatın. GarlyFG ayrıca kendi GPU önceliğini yükseltir.
+- **Gecikme:** Oyun modu varsayılan olarak asenkron çalışır (GPU'yu beklemeden işleri kuyruğa verir, CPU en fazla
+  1 kare önde) ve "Düşük" gecikme modundadır. Ölçüm (2x, 60 FPS kaynak, oyun GPU'yu kullanırken):
+
+  | Boru hattı | Gecikme | Çıkış (hedef 120) | Atlanan kare |
+  |---|---|---|---|
+  | Eski: senkron + pürüzsüz | 21–22 ms | 108–111 FPS | 36–47 |
+  | **Yeni: asenkron + düşük** | **10–16 ms** | **119.4 FPS** | **3–6** |
+
+  Daha düzgün kare aralığı isterseniz Gecikme = Pürüzsüz seçin (`--latency smooth`).
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
 Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
@@ -144,12 +169,16 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
    - kaba seviyede ±4 tam arama; ince seviyelerde ebeveyn vektörü ×2, iki ebeveyn komşusu ve sıfır aday,
      ardından ±r yerel arama. Maliyet = SAD + λ·|v − ebeveyn|.
    - **yayılım**: blok, 4 komşusunun vektörü daha iyi eşleşiyorsa onu alır (periyodik dokulara karşı).
+   - en ince seviyede **zamansal aday**: önceki kare çiftinin vektörü de denenir (daha kararlı, daha az titreme;
+     sahne kesmesinden sonra atlanır).
    - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**.
 3. **Tutarlılık**: ileri vektörün işaret ettiği bloktaki geri vektör ile karşılaştırılır; tutarsız blok oranı
    ve ortalama eşleşme maliyeti **sahne kesmesi** kararını verir.
 4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de
    p + (1−t)·v) en iyi eşleşen seçilir; renkler örtüşme farkındalıklı ağırlıklarla karıştırılır:
    `wA = (1−t)/(1+(cA/τ)²)`, `wB = t/(1+(cB/τ)²)` (cA, cB: o taraftaki akışın v ile uyumsuzluğu).
+   **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
+   adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.
 
 Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte), **Dengeli** (1/2), **Kalite** (tam çözünürlük, ±2 arama).
 

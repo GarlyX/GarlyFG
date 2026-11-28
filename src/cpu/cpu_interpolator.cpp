@@ -136,6 +136,7 @@ void CpuInterpolator::reset() {
     count_ = 0;
     newest_ = 1;
     sceneCut_ = false;
+    hasTemporal_ = false;
     stats_ = InterpStats{};
 }
 
@@ -157,8 +158,16 @@ bool CpuInterpolator::pushFrame(const ImageRGBA8& frame) {
 
     timer.reset();
     const int prev = newest_ ^ 1;
-    estimateFlow(pyramids_[prev], pyramids_[newest_], fwdLevels_, fwd_);
-    estimateFlow(pyramids_[newest_], pyramids_[prev], bwdLevels_, bwd_);
+    // Temporal predictor: the previous pair's (median filtered) flow seeds the finest-level search.
+    // Skipped after a scene cut, where the old motion is meaningless.
+    const bool temporal = hasTemporal_ && !sceneCut_;
+    if (temporal) {
+        prevFwd_ = fwd_;
+        prevBwd_ = bwd_;
+    }
+    estimateFlow(pyramids_[prev], pyramids_[newest_], fwdLevels_, fwd_, temporal ? &prevFwd_ : nullptr);
+    estimateFlow(pyramids_[newest_], pyramids_[prev], bwdLevels_, bwd_, temporal ? &prevBwd_ : nullptr);
+    hasTemporal_ = true;
     consistency();
     stats_.motionMs = timer.ms();
     stats_.gpuTimes = false;
@@ -166,7 +175,7 @@ bool CpuInterpolator::pushFrame(const ImageRGBA8& frame) {
 }
 
 void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::vector<FlowField>& levels,
-                                   FlowField& out) {
+                                   FlowField& out, const FlowField* temporal) {
     const MotionParams& P = params_;
     const int bs = P.blockSize;
     for (int l = P.coarsestLevel(); l >= P.finestLevel; --l) {
@@ -208,6 +217,10 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
                             {static_cast<int>(std::lround(pny.x * 2)), static_cast<int>(std::lround(pny.y * 2))},
                             {0, 0}};
                         for (const auto& c : cands) tryV(c[0], c[1]);
+                        if (temporal && finest) {
+                            const FlowVec& tv = temporal->clampedAt(bx, by);
+                            tryV(static_cast<int>(std::floor(tv.x + 0.5f)), static_cast<int>(std::floor(tv.y + 0.5f)));
+                        }
                         const int r = P.refineRadius;
                         const int cx = bestX, cy = bestY;
                         for (int dy = -r; dy <= r; ++dy)
@@ -349,6 +362,7 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
     const float t1 = 1.0f - t;
     static const V2 kStencil[5] = {{0, 0}, {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
     constexpr int kNumCands = 13;
+    constexpr float kCornerDevThreshold = 0.75f;  // full-res px; keep in sync with the HLSL interp kernel
 
     pool_->parallelFor(height_, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -367,15 +381,20 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 cands[2] = sampleFlow(fwd_, p - F * t, cell, scale);
                 cands[3] = -sampleFlow(bwd_, p + (-Bk) * t1, cell, scale);
                 cands[4] = {0, 0};
+                float cornerDev = 0.0f;
                 for (int k = 0; k < 4; ++k) {
                     cands[5 + k] = fc.c[k];
                     cands[9 + k] = -bc.c[k];
+                    cornerDev = std::max(cornerDev, std::max(len(fc.c[k] - F), len(bc.c[k] - Bk)));
                 }
+                // Candidate pruning: where the 4 grid vectors agree (smooth motion, most of the frame)
+                // the corner candidates equal the bilinear one, so only motion edges pay for all 13.
+                const int numCands = cornerDev > kCornerDevThreshold ? kNumCands : 5;
 
                 // Pick the candidate whose two endpoints match best (bidirectional matching).
                 int best = 0;
                 float bestErr = 1e30f;
-                for (int c = 0; c < kNumCands; ++c) {
+                for (int c = 0; c < numCands; ++c) {
                     const V2 pa = p - cands[c] * t;
                     const V2 pb = p + cands[c] * t1;
                     float e = 0.0f;

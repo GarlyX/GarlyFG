@@ -31,7 +31,16 @@ void waitUntil(double t, const std::atomic<bool>& stop) {
     }
 }
 
-double displayRefreshHz() {
+// Refresh rate of the monitor that shows `window` (multi-monitor setups mix e.g. 200 Hz and 75 Hz).
+double displayRefreshHz(HWND window) {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi)) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+            return static_cast<double>(dm.dmDisplayFrequency);
+    }
     DWM_TIMING_INFO info{};
     info.cbSize = sizeof(info);
     if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &info)) && info.rateRefresh.uiDenominator != 0)
@@ -73,6 +82,24 @@ std::string diagnose(const LiveStats& s, int multiplier) {
 }
 
 }  // namespace
+
+const char* toString(LatencyMode m) {
+    switch (m) {
+        case LatencyMode::Low: return "düşük";
+        case LatencyMode::Balanced: return "dengeli";
+        case LatencyMode::Smooth: return "pürüzsüz";
+    }
+    return "?";
+}
+
+double latencyBias(LatencyMode m) {
+    switch (m) {
+        case LatencyMode::Low: return 0.5;
+        case LatencyMode::Balanced: return 0.12;
+        case LatencyMode::Smooth: return 0.02;
+    }
+    return 0.12;
+}
 
 bool liveModeSupported(std::string* reason) {
     // Windows.Graphics.Capture for windows needs Windows 10 1903 (build 18362).
@@ -124,12 +151,14 @@ void LiveSession::Impl::run() {
     {
         std::lock_guard<std::mutex> lk(mutex);
         stats.target = windowTitle(target);
-        stats.refreshHz = displayRefreshHz();
+        stats.refreshHz = displayRefreshHz(target);
     }
 
     FGSettings s = cfg.settings;
     s.backend = BackendType::D3D11;
-    s.gpuTiming = true;  // we wait for presentation slots anyway; gives exact per-stage timings
+    // Async: stages are queued without waiting for the GPU (lower latency under heavy game load);
+    // every 30th real frame is measured synchronously for the statistics.
+    s.gpuTiming = !cfg.asyncGpu;
     s.multiplier = std::clamp(s.multiplier, kMinMultiplier, kMaxMultiplier);
     const int m = s.multiplier;
 
@@ -143,9 +172,26 @@ void LiveSession::Impl::run() {
         fail(err);
         return;
     }
+    // The game saturates the GPU; ask the scheduler to run our (short) compute work first.
+    // Positive values may require privileges, so try from high to low.
+    int gpuPriority = 0;
+    {
+        Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi;
+        if (SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
+            // Never let the CPU queue more than one frame ahead of the GPU: queued frames are latency.
+            dxgi->SetMaximumFrameLatency(1);
+            for (int p = 7; p > 0; --p) {
+                if (SUCCEEDED(dxgi->SetGPUThreadPriority(p))) {
+                    gpuPriority = p;
+                    break;
+                }
+            }
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(mutex);
         stats.device = fg.deviceName();
+        stats.gpuPriority = gpuPriority;
     }
 
     live::WgcCapture capture;
@@ -159,8 +205,11 @@ void LiveSession::Impl::run() {
         return;
     }
     setStatus("ilk kare bekleniyor");
+    overlay.setHud(std::to_string(m) + "x", cfg.showCounter);
 
-    FramePacer pacer(m, cfg.latencyBias);
+    FramePacer pacer(m, latencyBias(cfg.latency));
+    uint64_t pairIndex = 0;
+    double lastMotionMs = 0, lastInterpMs = 0;
     std::vector<double> slots;
     bool haveFrame = false;
     double windowStart = nowSeconds();
@@ -221,6 +270,9 @@ void LiveSession::Impl::run() {
         const double now = nowSeconds();
         if (arrival <= 0.0 || std::abs(arrival - now) > 1.0) arrival = now;  // clock sanity
 
+        // Sample exact GPU timings every 30th frame; run asynchronously otherwise.
+        const bool sample = !cfg.asyncGpu || (pairIndex++ % 30) == 0;
+        fg.setGpuTiming(sample);
         Timer proc;
         fg.pushTexture(frame.texture.Get());
         const double processing = proc.seconds();
@@ -253,8 +305,12 @@ void LiveSession::Impl::run() {
         stats.status = overlay.visible() ? "çalışıyor" : "oyun önde değil (overlay gizli)";
         stats.width = fgW;
         stats.height = fgH;
-        stats.motionMs = fg.stats().motionMs;
-        stats.interpMs = m > 1 ? interpSum / (m - 1) : 0.0;
+        if (sample) {
+            lastMotionMs = fg.stats().motionMs;
+            lastInterpMs = m > 1 ? interpSum / (m - 1) : 0.0;
+        }
+        stats.motionMs = lastMotionMs;
+        stats.interpMs = lastInterpMs;
         stats.latencyMs = pacer.queueLatency() * 1000.0;
         stats.sceneChange = fg.stats().sceneChange;
         stats.sceneCuts += fg.stats().sceneChange ? 1 : 0;
@@ -265,10 +321,13 @@ void LiveSession::Impl::run() {
         if (t - windowStart >= 1.0) {
             stats.captureFps = windowCaptures / (t - windowStart);
             stats.outputFps = windowPresents / (t - windowStart);
-            stats.refreshHz = displayRefreshHz();
+            stats.refreshHz = displayRefreshHz(target);
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             stats.warning = diagnose(stats, m);
+            overlay.setHud(std::to_string(m) + "x " + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
+                               std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
+                           cfg.showCounter);
             presentSum = acquireSum = 0;
             presentCount = acquireCount = 0;
             windowStart = t;

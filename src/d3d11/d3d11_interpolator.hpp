@@ -39,6 +39,8 @@ public:
     ID3D11ShaderResourceView* outputSRV() const { return out_.srv.Get(); }      // last interpolate()
     ID3D11ShaderResourceView* newestFrameSRV() const { return color_[newest_].srv.Get(); }
     bool hasPair() const { return count_ >= 2; }
+    // false = asynchronous (no GPU waits, stats only refreshed when sampled with true).
+    void setGpuTiming(bool on) { settings_.gpuTiming = on; }
 
 private:
     template <class T>
@@ -67,10 +69,10 @@ private:
     void dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
                   std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY);
     void buildPyramid(int slot);
-    void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut);
+    void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, ID3D11ShaderResourceView* temporal);
     void waitIdle();
     bool afterUpload();
-    void resolveStats();
+    void resolveStats(bool wait = true);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
@@ -85,6 +87,8 @@ private:
     std::vector<Tex> flowLevels_;
     Tex medF_, medB_, out_;
     Tex search_;  // pass-1 search result, sized for the finest grid
+    Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
+    bool hasTemporal_ = false;
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
     ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;
     ComPtr<ID3D11UnorderedAccessView> statsUav_;
