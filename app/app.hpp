@@ -136,6 +136,8 @@ public:
     void stopLive();
     void handleHotkey(const HotkeyListener::Event& e);
     bool handlePickerKey(const KeyEvent& ev);
+    void openProfiles();
+    bool handleProfilesKey(const KeyEvent& ev);
 #endif
     bool liveRunning() const;
 
@@ -150,6 +152,7 @@ public:
     void testOpenPicker();
     void testClosePicker();
     void testWizard(bool on);
+    void testProfiles(bool on);
 #endif
 
 private:
@@ -184,6 +187,7 @@ private:
     void drawPicker(Canvas& c, int x, int y, int w, int h);
     void drawLive(Canvas& c, int x, int y, int w, int h);
     void drawLiveStats(Canvas& c, int x, int y, int w, int h);
+    void drawProfiles(Canvas& c, int x, int y, int w, int h);
 #endif
 
 #if defined(GARLYFG_HAS_LIVE)
@@ -199,6 +203,16 @@ private:
     std::string autoSuppress_;
     double lastAutoScan_ = 0.0;
     bool wizard_ = false;
+    // Profile manager (L): per-game profiles in %APPDATA%/GarlyFG/profiller.
+    struct ProfileEntry {
+        std::string exe;      // file name without .ini
+        std::string summary;  // "3x · Dengeli"
+        bool autoStart = false;
+    };
+    bool profiles_ = false;
+    std::vector<ProfileEntry> profileList_;
+    int profSel_ = 0;
+    bool profDeleteArmed_ = false;
     SystemHints hints_;
     std::string lastLiveError_, lastLiveWarning_;
     uint64_t lastLiveReal_ = 0;

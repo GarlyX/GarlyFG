@@ -235,6 +235,83 @@ bool App::handlePickerKey(const KeyEvent& ev) {
         }
         return true;
     }
+void App::openProfiles() {
+        profileList_.clear();
+        const std::filesystem::path dir = std::filesystem::path(profilePath("x")).parent_path();
+        std::error_code ec;
+        if (std::filesystem::exists(dir, ec))
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                if (!e.is_regular_file(ec) || e.path().extension() != ".ini") continue;
+                AppSettings s;
+                if (!readSettingsState(e.path().string(), s)) continue;
+                ProfileEntry p;
+                p.exe = e.path().stem().string();
+                p.autoStart = s.autoStart;
+                const char* q[] = {"Performans", "Dengeli", "Kalite"};
+                p.summary = (s.targetFps != 0.0 ? std::string("ekrana uyarla") : std::to_string(s.engine.multiplier) + "x") +
+                            " · " + q[std::clamp(static_cast<int>(s.engine.quality), 0, 2)] +
+                            (s.powerSaver ? " · güç tasarrufu" : "");
+                profileList_.push_back(p);
+            }
+        std::sort(profileList_.begin(), profileList_.end(),
+                  [](const ProfileEntry& a, const ProfileEntry& b) { return a.exe < b.exe; });
+        profSel_ = std::clamp(profSel_, 0, std::max(0, static_cast<int>(profileList_.size()) - 1));
+        profDeleteArmed_ = false;
+        profiles_ = true;
+    }
+
+bool App::handleProfilesKey(const KeyEvent& ev) {
+        if (!profiles_) return false;
+        const int n = static_cast<int>(profileList_.size());
+        const char ch = ev.key == Key::Char ? static_cast<char>(std::tolower(static_cast<unsigned char>(ev.ch))) : 0;
+        const bool armed = profDeleteArmed_;
+        profDeleteArmed_ = false;
+        if (ev.key == Key::Up && n) {
+            profSel_ = (profSel_ + n - 1) % n;
+        } else if ((ev.key == Key::Down || ev.key == Key::Tab) && n) {
+            profSel_ = (profSel_ + 1) % n;
+        } else if (ev.key == Key::Escape || ch == 'l' || ch == 'q') {
+            profiles_ = false;
+        } else if (n && ev.key == Key::Enter) {
+            loadSettingsFrom(profilePath(profileList_[profSel_].exe));
+            saveSettings();
+            log("Profil ayarları yüklendi: " + profileList_[profSel_].exe);
+        } else if (n && ch == 'w') {
+            // Current settings into the selected profile; its auto start flag is kept.
+            AppSettings s = settings_;
+            s.autoStart = profileList_[profSel_].autoStart;
+            if (writeSettingsState(profilePath(profileList_[profSel_].exe), s, true))
+                log("Geçerli ayarlar profile yazıldı: " + profileList_[profSel_].exe);
+            openProfiles();
+        } else if (n && ch == 't') {
+            const std::string path = profilePath(profileList_[profSel_].exe);
+            AppSettings s;
+            if (readSettingsState(path, s)) {
+                s.autoStart = !s.autoStart;
+                writeSettingsState(path, s, true);
+                log(profileList_[profSel_].exe + ": otomatik başlatma " + (s.autoStart ? "açık" : "kapalı"));
+            }
+            openProfiles();
+        } else if (n && ch == 'x') {
+            if (!armed) {
+                profDeleteArmed_ = true;
+                log(profileList_[profSel_].exe + " profilini silmek için X'e tekrar basın.");
+            } else {
+                std::error_code ec;
+                const std::string exe = profileList_[profSel_].exe;
+                if (std::filesystem::remove(profilePath(exe), ec)) log("Profil silindi: " + exe);
+                else log("HATA: profil silinemedi: " + exe);
+                openProfiles();
+            }
+        }
+        return true;
+    }
+
+void App::testProfiles(bool on) {
+        if (on) openProfiles();
+        else profiles_ = false;
+    }
+
 bool App::liveRunning() const { return live_.running(); }
 #else
 bool App::liveRunning() const { return false; }
@@ -248,6 +325,11 @@ void App::handleKey(const KeyEvent& ev) {
             return;
         }
         if (handlePickerKey(ev)) return;
+        if (handleProfilesKey(ev)) return;
+        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'l') {
+            openProfiles();
+            return;
+        }
         if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'y') {
             hints_ = querySystemHints();
             wizard_ = true;
@@ -652,6 +734,10 @@ int runUiTest(const CliOptions& cli) {
     app.draw(canvas);
     std::cout << "\n--- kurulum önerileri ---\n" << canvas.plainText();
     app.testWizard(false);
+    app.testProfiles(true);
+    app.draw(canvas);
+    std::cout << "\n--- profiller ---\n" << canvas.plainText();
+    app.testProfiles(false);
     // If fg_testwindow is open, also exercise the live (game mode) screens.
     const CaptureWindowInfo tw = findCaptureWindow("GarlyFG Test");
     if (tw.hwnd) {

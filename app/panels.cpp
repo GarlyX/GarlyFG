@@ -1,6 +1,8 @@
 #include "app.hpp"
+#include "texts.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -13,7 +15,7 @@ void App::draw(Canvas& c) {
         const int leftW = std::min(44, std::max(36, W / 3));
         const int logH = std::max(5, std::min(8, H / 6));
         const int mainH = H - 2 - logH;
-        const int setH = visibleOptCount() + 4;
+        const int setH = visibleOptCount() + 6;  // + 2 lines of help for the focused option
         drawSettings(c, 0, 1, leftW, setH);
         drawAdapters(c, 0, 1 + setH, leftW, mainH - setH);
         const int rx = leftW, rw = W - leftW;
@@ -25,6 +27,9 @@ void App::draw(Canvas& c) {
             drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
         } else if (picker_) {
             drawPicker(c, rx, 1, rw, prevH);
+            drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
+        } else if (profiles_) {
+            drawProfiles(c, rx, 1, rw, prevH);
             drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
         } else if (live_.running()) {
             drawLive(c, rx, 1, rw, prevH);
@@ -63,6 +68,28 @@ void App::drawSettings(Canvas& c, int x, int y, int w, int h) {
             c.text(vx, yy, "◂", sel ? theme::kAccent : theme::kBorder);
             c.text(vx + 2, yy, v, sel ? theme::kAccent : theme::kText, sel, w - 23);
             c.text(x + w - 3, yy, "▸", sel ? theme::kAccent : theme::kBorder);
+        }
+        {
+            // Help for the focused option, word-wrapped over two lines.
+            const std::string help = optionHelp(selected_);
+            const int maxW = w - 4;
+            std::string lines[2];
+            int li = 0;
+            size_t pos = 0;
+            while (pos < help.size() && li < 2) {
+                const size_t sp = help.find(' ', pos);
+                const std::string word = help.substr(pos, sp == std::string::npos ? std::string::npos : sp - pos);
+                const std::string cand = lines[li].empty() ? word : lines[li] + " " + word;
+                if (textWidth(cand) > maxW && !lines[li].empty()) {
+                    if (++li == 2) break;
+                    lines[li] = word;
+                } else {
+                    lines[li] = cand;
+                }
+                pos = sp == std::string::npos ? help.size() : sp + 1;
+            }
+            c.text(x + 2, y + h - 4, lines[0], theme::kDim, false, maxW);
+            c.text(x + 2, y + h - 3, lines[1], theme::kDim, false, maxW);
         }
         if (advanced_) {
             const DemoConfig cfg = currentConfig();
@@ -252,6 +279,7 @@ void App::drawHelp(Canvas& c, int y, int W) {
             key("Enter", "OYUN MODU");
         }
         key("Y", "öneriler");
+        key("L", "profiller");
         key("Ctrl+Alt+G", "oyunda aç/kapat");
         key("A", advanced_ ? "basit" : "gelişmiş");
         if (advanced_) {
@@ -270,6 +298,34 @@ void App::drawHelp(Canvas& c, int y, int W) {
         key("Q", "çıkış");
     }
 #if defined(GARLYFG_HAS_LIVE)
+void App::drawProfiles(Canvas& c, int x, int y, int w, int h) {
+        c.box(x, y, w, h, theme::kBorderHi, theme::kPanel, "Oyun Profilleri");
+        c.text(x + 2, y + 1, "Her oyunun ayarları ayrı saklanır (%APPDATA%\\GarlyFG\\profiller); oyun modu başlarken yüklenir.",
+               theme::kDim, false, w - 4);
+        const int listTop = y + 3, rows = h - 5;
+        const int n = static_cast<int>(profileList_.size());
+        if (n == 0)
+            c.text(x + 2, listTop, "Henüz profil yok: bir oyunda oyun modunu başlatınca o oyunun profili oluşur.", theme::kDim,
+                   false, w - 4);
+        const int first = std::clamp(profSel_ - rows / 2, 0, std::max(0, n - rows));
+        for (int i = 0; i < rows && first + i < n; ++i) {
+            const ProfileEntry& p = profileList_[first + i];
+            const int yy = listTop + i;
+            const bool sel = first + i == profSel_;
+            if (sel) c.fill(x + 1, yy, w - 2, 1, theme::kSelBg);
+            c.text(x + 2, yy, sel ? "▸" : " ", theme::kAccent, true);
+            const int nameW = std::max(12, w / 3);
+            c.text(x + 4, yy, p.exe, sel ? theme::kAccent : theme::kText, sel, nameW);
+            c.text(x + 5 + nameW, yy, p.summary, theme::kDim, false, std::max(8, w - nameW - 30));
+            const std::string as = p.autoStart ? "oto başlatma: açık" : "oto başlatma: kapalı";
+            c.text(x + w - 2 - textWidth(as), yy, as, p.autoStart ? theme::kAccent2 : theme::kDim);
+        }
+        c.text(x + 2, y + h - 2,
+               profDeleteArmed_ ? "Silmek için X'e tekrar basın · başka tuş: vazgeç"
+                                : "↑↓ seç · Enter ayarları yükle · W geçerli ayarları yaz · T oto başlatma · X sil · Esc kapat",
+               profDeleteArmed_ ? theme::kBad : theme::kAccent2, false, w - 4);
+    }
+
 void App::drawPicker(Canvas& c, int x, int y, int w, int h) {
         c.box(x, y, w, h, theme::kBorderHi, theme::kPanel, "Oyun Modu · Pencere Seç");
         c.text(x + 2, y + 1, "Frame Gen uygulanacak oyun penceresini seçin (pencereli / kenarlıksız tam ekran).",
