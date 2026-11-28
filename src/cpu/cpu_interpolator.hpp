@@ -71,6 +71,8 @@ private:
     FlowField prevFwd_, prevBwd_;  // previous pair's flow (temporal predictor)
     std::vector<float> conf_;     // Phase 8: per block confidence (8-bit quantized like the GPU texture)
     ImageF32 static_;              // Phase 7: 1 = static overlay pixel (kept in place)
+    std::vector<float> prevSel_;   // vector selected per pixel by the previous interpolate() (x, y)
+    void forgetSelection();
     FlowField fwdH_, bwdH_;        // float16-rounded copies used by interpolate() (GPU parity)
     bool hasTemporal_ = false;
     ImageRGBA8 scratch_;

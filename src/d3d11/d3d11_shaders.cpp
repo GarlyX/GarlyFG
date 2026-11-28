@@ -462,6 +462,7 @@ RWTexture2D<float4>       gOut   : register(u0);  // RGBA8 UNORM (SDR) or RGBA16
 RWByteAddressBuffer       gStats : register(u1);
 RWTexture2D<unorm float>  gStaticOut : register(u2);
 RWTexture2D<float4>       gCandidateOut : register(u2);  // profile only; StaticMain and CandidateMain are exclusive
+RWByteAddressBuffer       gPrevSel : register(u3);  // float2 per pixel: vector chosen by the previous frame
 
 // The 4 grid vectors around p (full-res pixels) and the bilinear weights.
 void FlowCorners(Texture2D<float2> f, float2 p, out float2 c[4], out float2 fr)
@@ -553,6 +554,12 @@ float4 ColLanczos(Texture2D<float4> C, float2 p)
 // Shared bodies of main() (production), CandidateMain + SampleMain (profile split). --compare-stages checks
 // that both paths produce the same bytes.
 
+// Scene cut: the previous selection belongs to unrelated content (1e6 = "none", as kNoSelection on the CPU).
+void ForgetSelection(uint2 id)
+{
+    gPrevSel.Store2((id.y * (uint)gSizes.z + id.x) * 8, asuint(float2(1e6, 1e6)));
+}
+
 bool SceneCut()
 {
     if (gScene.x < 0.5) return false;
@@ -592,6 +599,10 @@ float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
     if (gMotion.y != 0) { cands[2] = float2(0.0, 0.0); numCands = 3; }
 
     const float2 st[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };
+    // Temporal hysteresis (same constants as the CPU reference): the vector this pixel used in the
+    // previous generated frame gets a small bonus, so near-ties do not switch from frame to frame.
+    const uint selAddr = (id.y * (uint)gSizes.z + id.x) * 8;
+    const float2 prevV = asfloat(gPrevSel.Load2(selAddr));
     float2 v = cands[0];
     float bestErr = 1e30;
     [loop] for (int i = 0; i < numCands; ++i)
@@ -601,11 +612,13 @@ float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
         float e = 0.0;
         [unroll] for (int k = 0; k < 5; ++k)
             e += abs(LumAt(gLumA, pa + st[k]) - LumAt(gLumB, pb + st[k]));
+        if (length(cands[i] - prevV) < 0.5) e -= 0.05;
         if (e < bestErr) { bestErr = e; v = cands[i]; }
     }
     // Static overlay pixel (Phase 7): keep it in place.
     isStatic = gStatic.Load(int3(id, 0)) > 0.5;
     if (isStatic) v = float2(0.0, 0.0);
+    gPrevSel.Store2(selAddr, asuint(v));
     return v;
 }
 
@@ -683,6 +696,7 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         // Scene cut: never blend two unrelated images; show the nearest real frame.
         gOut[id.xy] = (t < 0.5) ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+        ForgetSelection(id.xy);
         return;
     }
     float2 p = float2(id.xy);
@@ -702,6 +716,7 @@ void CandidateMain(uint3 id : SV_DispatchThreadID)
     if (SceneCut())
     {
         gCandidateOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        ForgetSelection(id.xy);
         return;
     }
     bool isStatic;

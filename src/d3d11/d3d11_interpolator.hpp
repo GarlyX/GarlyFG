@@ -109,6 +109,8 @@ private:
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
     ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;
     ComPtr<ID3D11UnorderedAccessView> statsUav_;
+    ComPtr<ID3D11Buffer> prevSelBuf_;  // raw float2 per pixel: previous frame's selected vector (hysteresis)
+    ComPtr<ID3D11UnorderedAccessView> prevSelUav_;
     ComPtr<ID3D11Query> event_;
     bool statsPending_ = false;
 

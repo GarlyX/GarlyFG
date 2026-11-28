@@ -326,6 +326,27 @@ bool D3D11Interpolator::createResources(std::string* error) {
         return false;
     }
 
+    // Selection hysteresis state: one float2 per output pixel, cleared to "none" by reset().
+    {
+        D3D11_BUFFER_DESC pd{};
+        pd.ByteWidth = static_cast<UINT>(width_) * static_cast<UINT>(height_) * 8u;
+        pd.Usage = D3D11_USAGE_DEFAULT;
+        pd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        pd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC pu{};
+        pu.Format = DXGI_FORMAT_R32_TYPELESS;
+        pu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        pu.Buffer.NumElements = pd.ByteWidth / 4u;
+        pu.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        prevSelUav_.Reset();
+        prevSelBuf_.Reset();
+        if (FAILED(device_->CreateBuffer(&pd, nullptr, &prevSelBuf_)) ||
+            FAILED(device_->CreateUnorderedAccessView(prevSelBuf_.Get(), &pu, &prevSelUav_))) {
+            if (error) *error = "seçim geçmişi tamponu oluşturulamadı";
+            return false;
+        }
+    }
+
     // [0] block cost sum * 1024, [1] inconsistent blocks, [2] rescues, [3] rescue-eligible blocks.
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = 16;
@@ -403,6 +424,10 @@ void D3D11Interpolator::reset() {
     newest_ = 1;
     stats_ = InterpStats{};
     statsPending_ = false;
+    if (prevSelUav_) {
+        const UINT none[4] = {0x49742400u, 0x49742400u, 0x49742400u, 0x49742400u};  // 1e6f: no previous selection
+        ctx_->ClearUnorderedAccessViewUint(prevSelUav_.Get(), none);
+    }
 }
 
 bool D3D11Interpolator::createNeural(std::string* error) {
@@ -720,7 +745,8 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         dispatch(csCandidate_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
                   luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
-                 {nullptr, statsUav_.Get(), candidate_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
+                 {nullptr, statsUav_.Get(), candidate_.uav.Get(), prevSelUav_.Get()}, divUp(width_, 16),
+                 divUp(height_, 16));
         lap(stats_.stageCandidateMs);
         dispatch(csSample_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
@@ -733,7 +759,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         dispatch(csInterp_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
                   luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
-                 {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+                 {out_.uav.Get(), statsUav_.Get(), nullptr, prevSelUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
     }
     final_ = &out_;
     stats_.stageNeuralMs = 0.0;

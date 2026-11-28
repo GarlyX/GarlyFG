@@ -16,6 +16,7 @@ namespace {
 struct V2 {
     float x = 0, y = 0;
 };
+constexpr float kNoSelection = 1e6f;  // "no previous selection" (far from every candidate)
 inline V2 operator+(V2 a, V2 b) { return {a.x + b.x, a.y + b.y}; }
 inline V2 operator-(V2 a, V2 b) { return {a.x - b.x, a.y - b.y}; }
 inline V2 operator*(V2 a, float s) { return {a.x * s, a.y * s}; }
@@ -172,6 +173,11 @@ void CpuInterpolator::reset() {
     sceneCut_ = false;
     hasTemporal_ = false;
     stats_ = InterpStats{};
+    forgetSelection();
+}
+
+void CpuInterpolator::forgetSelection() {
+    prevSel_.assign(static_cast<size_t>(width_) * height_ * 2, kNoSelection);
 }
 
 void CpuInterpolator::buildPyramid(const ImageRGBA8& src, Pyramid& p) {
@@ -508,6 +514,7 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
     if (sceneCut_) {
         // Scene cut: never blend two unrelated images; show the nearest real frame.
         std::memcpy(dst.pixels.data(), (t < 0.5f ? A : B).pixels.data(), dst.pixels.size());
+        forgetSelection();  // the next pair's motion is unrelated
         stats_.interpMs = timer.ms();
         return true;
     }
@@ -522,6 +529,9 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
     static const V2 kStencil[5] = {{0, 0}, {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
     constexpr int kNumCands = 13;
     constexpr float kCornerDevThreshold = 0.75f;  // full-res px; keep in sync with the HLSL interp kernel
+    // Selection hysteresis (keep in sync with HLSL): bonus in luma-SAD units for a candidate within
+    // kHysteresisRadius px of the previous frame's choice. Measured: 0.05 gains on every AA scene.
+    constexpr float kHysteresisBonus = 0.05f, kHysteresisRadius = 0.5f;
 
     pool_->parallelFor(height_, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -554,7 +564,11 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     numCands = 3;
                 }
 
-                // Pick the candidate whose two endpoints match best (bidirectional matching).
+                // Pick the candidate whose two endpoints match best (bidirectional matching). Temporal
+                // hysteresis: the vector this pixel used in the previous generated frame gets a small bonus,
+                // so near-ties do not switch candidates from frame to frame.
+                float* sel = &prevSel_[(static_cast<size_t>(y) * width_ + x) * 2];
+                const V2 prevV{sel[0], sel[1]};
                 int best = 0;
                 float bestErr = 1e30f;
                 for (int c = 0; c < numCands; ++c) {
@@ -563,11 +577,14 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     float e = 0.0f;
                     for (const V2& o : kStencil)
                         e += std::fabs(LA.bilinear(pa.x + o.x, pa.y + o.y) - LB.bilinear(pb.x + o.x, pb.y + o.y));
+                    if (len(cands[c] - prevV) < kHysteresisRadius) e -= kHysteresisBonus;
                     if (e < bestErr) { bestErr = e; best = c; }
                 }
                 // Static overlay pixel: keep it in place (both frames agree there).
                 const bool isStatic = static_.row(y)[x] > 0.5f;
                 const V2 v = isStatic ? V2{0, 0} : cands[best];
+                sel[0] = v.x;
+                sel[1] = v.y;
                 const V2 pa = p - v * t;
                 const V2 pb = p + v * t1;
 
