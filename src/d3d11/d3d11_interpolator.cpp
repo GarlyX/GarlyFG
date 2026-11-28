@@ -162,14 +162,16 @@ bool D3D11Interpolator::createDevice(std::string* error) {
     return true;
 }
 
-bool D3D11Interpolator::compileShaders(std::string* error) {
+// neural = false: the frame generation kernels; true: only the (optional) neural refinement kernels, which take
+// longer to compile than all others together and are not needed while the feature is off.
+bool D3D11Interpolator::compileShaders(std::string* error, bool neural) {
     struct Item {
         const char* name;
         const char* src;
         const char* entry;
         ComPtr<ID3D11ComputeShader>* out;
     };
-    const Item items[] = {
+    const Item all[] = {
         {"luma", d3d11shaders::kLuma, "main", &csLuma_},
         {"down", d3d11shaders::kDown, "main", &csDown_},
         {"search", d3d11shaders::kMotion, "SearchMain", &csSearch_},
@@ -183,7 +185,10 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         {"nn_hidden", d3d11shaders::kNeural, "HiddenMain", &csNnHidden_},
         {"nn_output", d3d11shaders::kNeural, "OutputMain", &csNnOutput_},
     };
-    constexpr size_t kCount = sizeof(items) / sizeof(items[0]);
+    std::vector<Item> items;
+    for (const Item& it : all)
+        if ((it.src == d3d11shaders::kNeural) == neural) items.push_back(it);
+    const size_t kCount = items.size();
     const std::string cacheDir = shaderCacheDir();
     struct Result {
         std::vector<char> bytecode;
@@ -191,7 +196,7 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         std::string cachePath;
         bool fromCache = false;
     };
-    Result results[kCount];
+    std::vector<Result> results(kCount);
     // Cache hits are read directly; misses are compiled in parallel (D3DCompile is thread safe).
     std::vector<std::thread> workers;
     for (size_t i = 0; i < kCount; ++i) {
@@ -441,6 +446,7 @@ void D3D11Interpolator::reset() {
 }
 
 bool D3D11Interpolator::createNeural(std::string* error) {
+    if (!csNnHidden_ && !compileShaders(error, true)) return false;
     const std::vector<float>& w = nn::refineWeights();
     // Constant buffer (b1): 921 float4 = 3684 floats.
     std::vector<float> padded(921 * 4, 0.0f);

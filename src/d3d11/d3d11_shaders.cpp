@@ -191,7 +191,14 @@ void SearchMain(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     if (valid)
     {
         LoadBlockA(o);
-        if (gMotion.y != 0)
+        // Every candidate goes through ONE loop: SAD() is inlined at each call site (HLSL has no calls), and
+        // separate candidate / temporal / refinement / full-search loops made this kernel take minutes to compile.
+        // Order and strict '<' are those of the separate loops (and of the CPU reference).
+        const bool hasParent = gMotion.y != 0;
+        int2 cands[5] = { int2(0, 0), int2(0, 0), int2(0, 0), int2(0, 0), int2(0, 0) };
+        int  nFirst = 0;             // parent candidates (+ temporal predictor) before the window search
+        int  rr = gMotion.z;         // window radius: coarse full search, or refinement around the best so far
+        if (hasParent)
         {
             int2 pg = min(int2(id.xy) >> 1, gGrid.zw - 1);
             int2 qx = int2(clamp(pg.x + ((id.x & 1u) != 0u ? 1 : -1), 0, gGrid.z - 1), pg.y);
@@ -200,48 +207,45 @@ void SearchMain(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
             float2 p1 = gParent.Load(int3(qx, 0)).xy * 2.0;
             float2 p2 = gParent.Load(int3(qy, 0)).xy * 2.0;
             pred = p0;
-            int2 cands[4] = { int2(round(p0)), int2(round(p1)), int2(round(p2)), int2(0, 0) };
-            [unroll] for (int i = 0; i < 4; ++i)
-            {
-                float c = Cost(o, cands[i], pred);
-                if (c < bestCost) { bestCost = c; best = cands[i]; }
-            }
+            cands[0] = int2(round(p0));
+            cands[1] = int2(round(p1));
+            cands[2] = int2(round(p2));
+            nFirst = 4;
             if (gMotionF.w > 0.5)
             {
                 // Temporal predictor: previous pair's flow at this block (finest level only).
                 float2 tp = gTemporal.Load(int3(min(int2(id.xy), gGrid.xy - 1), 0)).xy;
-                int2 tv = int2(floor(tp + 0.5));
-                float c = Cost(o, tv, pred);
-                if (c < bestCost) { bestCost = c; best = tv; }
+                cands[4] = int2(floor(tp + 0.5));
+                nFirst = 5;
             }
-            int  r = gMotion.w;
-            int2 center = best;
-            [loop] for (int dy = -r; dy <= r; ++dy)
+            rr = gMotion.w;
+        }
+        const int side = 2 * rr + 1;
+        const int total = nFirst + side * side;
+        int2 center = int2(0, 0);
+        [loop] for (int k = 0; k < total; ++k)
+        {
+            int2 v;
+            if (k < nFirst)
             {
-                [loop] for (int dx = -r; dx <= r; ++dx)
-                {
-                    if (dx == 0 && dy == 0) continue;
-                    int2 v = center + int2(dx, dy);
-                    float c = Cost(o, v, pred);
-                    if (c < bestCost) { bestCost = c; best = v; }
-                }
+                v = cands[k];
             }
+            else
+            {
+                const int j = k - nFirst;
+                if (hasParent && j == 0) center = best;
+                const int2 d = int2(j % side - rr, j / side - rr);
+                if (hasParent && d.x == 0 && d.y == 0) continue;
+                v = center + d;
+            }
+            float c = Cost(o, v, pred);
+            if (c < bestCost) { bestCost = c; best = v; }
+        }
+        if (hasParent)
+        {
             // Still a poor match (not on the finest level, see CPU reference) -> queue for the rescue search.
             float sad = bestCost - gMotionF.x * (abs((float)best.x - pred.x) + abs((float)best.y - pred.y));
             rescue = (int)gMotion2.y > 0 && gMotionF.y < 0.5 && sad > gMotion2.x;
-        }
-        else
-        {
-            int R = gMotion.z;
-            [loop] for (int dy = -R; dy <= R; ++dy)
-            {
-                [loop] for (int dx = -R; dx <= R; ++dx)
-                {
-                    int2 v = int2(dx, dy);
-                    float c = Cost(o, v, pred);
-                    if (c < bestCost) { bestCost = c; best = v; }
-                }
-            }
         }
     }
 
@@ -332,15 +336,20 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
     float2 med = float2(Med9(xs), Med9(ys));
     float  ln = gMotionF.z;
     float4 own = gSearch.Load(int3(id.xy, 0));
+    // One loop for the own vector and the 4 neighbours + median (SAD() inlined once, see SearchMain).
     int2  best = int2(own.xy);
-    float bestCost = Cost(o, best, pred) + ln * (abs((float)best.x - med.x) + abs((float)best.y - med.y));
+    float bestCost = 1e30;
     const int2 nb[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-    [unroll] for (int i = 0; i < 5; ++i)
+    [loop] for (int i = 0; i < 6; ++i)
     {
         int2 v;
-        if (i < 4)
+        if (i == 0)
         {
-            int2 q = clamp(int2(id.xy) + nb[i], int2(0, 0), gGrid.xy - 1);
+            v = int2(own.xy);
+        }
+        else if (i < 5)
+        {
+            int2 q = clamp(int2(id.xy) + nb[i - 1], int2(0, 0), gGrid.xy - 1);
             v = int2(gSearch.Load(int3(q, 0)).xy);
         }
         else
@@ -351,15 +360,17 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
         if (c < bestCost) { bestCost = c; best = v; }
     }
 
-    float  c0 = SAD(o, best);
+    // SAD at the best vector and its 4 neighbours (one loop): [0] centre, then left, right, up, down.
+    const bool subPixel = gMotionF.y > 0.5;
+    const int2 off5[5] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    float cs[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
+    [loop] for (int k = 0; k < (subPixel ? 5 : 1); ++k) cs[k] = SAD(o, best + off5[k]);
+    float  c0 = cs[0];
     float2 fv = float2(best);
-    if (gMotionF.y > 0.5)
+    if (subPixel)
     {
         // Sub-pixel refinement: parabola through SAD(-1), SAD(0), SAD(+1).
-        float cl = SAD(o, best - int2(1, 0));
-        float cr = SAD(o, best + int2(1, 0));
-        float cu = SAD(o, best - int2(0, 1));
-        float cd = SAD(o, best + int2(0, 1));
+        float cl = cs[1], cr = cs[2], cu = cs[3], cd = cs[4];
         float dxDen = cl - 2.0 * c0 + cr;
         float dyDen = cu - 2.0 * c0 + cd;
         if (dxDen > 1e-6) fv.x += clamp(0.5 * (cl - cr) / dxDen, -0.5, 0.5);

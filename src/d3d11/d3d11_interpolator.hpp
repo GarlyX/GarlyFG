@@ -67,7 +67,7 @@ private:
     };
 
     bool createDevice(std::string* error);
-    bool compileShaders(std::string* error);
+    bool compileShaders(std::string* error, bool neural = false);
     bool createResources(std::string* error);
     bool createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, Tex& out, std::string* error);
     void setConstants(const Constants& c);
