@@ -100,6 +100,9 @@ Arayüzsüz oyun modu her saniye bir durum satırı yazar ve sonunda bir özet v
 | Takılma / düzensiz akış | Oyunda sabit bir FPS sınırı koyun, V-Sync'i kapatın. Ayarlar → Gecikme: Pürüzsüz. Windows'ta donanım hızlandırmalı GPU zamanlamasını (HAGS) açın. |
 | Oyun yavaşladı | Kalite: Performans, Akış ölçeği: Otomatik. Dizüstünde Güç tasarrufu: Açık. |
 | Oyun listede yok / siyah görüntü | Oyunu pencereli veya kenarlıksız tam ekrana alın; özel tam ekran yakalanamaz. Küçültülmüş pencereler listelenmez. |
+| Oyun modu "GPU kaynakları hazırlanıyor"da bekliyor | İlk çalıştırmada (ve her güncellemeden sonra) gölgelendiriciler derlenir: yaklaşık 15–20 sn, oyun açıkken biraz daha uzun. Sonraki açılışlar önbellekten 1–2 sn sürer. |
+| Oyun modu "ilk kare bekleniyor"da kalıyor | Oyun kare göndermiyor: büyük olasılıkla özel (exclusive) tam ekran. Oyunun görüntü ayarından "Kenarlıksız pencere" / "Pencereli tam ekran" seçin (RDR2: Grafik → Ekran türü). |
+| Oyun modu bir adımda 10 sn'den uzun kalıyor | Günlükte "HATA: oyun modu 10 saniyedir … adımında" satırı çıkar. `O` ile durdurun (program donmaz), oyunu kenarlıksız pencereye alıp yeniden deneyin; sürerse `garlyfg --diag` raporunu paylaşın. |
 | OBS / Game Bar üretilen kareleri kaydetmiyor | Yakalama: WGC kullanın (DXGI'de overlay ekran yakalamadan hariç tutulur). |
 | HDR'de renkler soluk / aşırı parlak | `--hdr on` / `--hdr off` ile zorlayın; varsayılan monitörün Windows HDR ayarını izler. |
 | Monitör değiştirdim / sürücü güncellendi | GarlyFG kendini yeniden kurar ("kurtarma" sayacı artar). Durmazsa oyun modunu kapatıp açın. |
