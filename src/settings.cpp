@@ -78,14 +78,17 @@ MotionParams resolveMotionParams(const FGSettings& s, int width, int height) {
         case QualityPreset::Performance:
             p.finestLevel = 2;
             p.refineRadius = 1;
+            p.rescueRadius = 0;
             break;
         case QualityPreset::Balanced:
             p.finestLevel = 1;
             p.refineRadius = 1;
+            p.rescueRadius = 8;
             break;
         case QualityPreset::Quality:
             p.finestLevel = 0;
             p.refineRadius = 2;
+            p.rescueRadius = 12;
             break;
     }
     if (s.flowLevel >= 0) p.finestLevel = std::min(s.flowLevel, 3);

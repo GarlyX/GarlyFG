@@ -71,6 +71,12 @@ struct MotionParams {
     // Phase 4: penalty per pixel of deviation from the 3x3 median of the level's search results
     // (propagation pass). Resolves periodic textures / aperture ambiguity (rotate +5.5 dB).
     float neighborLambda = 0.01f;
+    // Phase 6: fast-motion rescue. A block whose best match is still poor after the candidate + local search
+    // (mean abs luma difference > rescueThreshold) is searched exhaustively within +-rescueRadius around it
+    // (all levels except the finest one).
+    // Small fast objects vanish on the coarse levels, so their motion must be found again on finer ones.
+    float rescueThreshold = 0.04f;
+    int rescueRadius = 8;  // 0 = off (Performance preset)
     bool light = false;    // Performance preset: no propagation above the finest level, 5 interp candidates
 
     int coarsestLevel() const { return levels - 1; }

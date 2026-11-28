@@ -185,12 +185,12 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
     return r;
 }
 
-BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, ThreadPool* pool) {
+BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, ThreadPool* pool, SceneType sceneType) {
     BenchResult r;
     r.width = fg.width();
     r.height = fg.height();
     r.multiplier = multiplier;
-    SyntheticScene scene(SceneType::Objects, fg.width(), fg.height(), 3);
+    SyntheticScene scene(sceneType, fg.width(), fg.height(), 3);
     ImageRGBA8 frames[3];
     for (int i = 0; i < 3; ++i) scene.render(i, frames[i], pool);
 

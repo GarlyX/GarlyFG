@@ -14,6 +14,7 @@ cbuffer Params : register(b0)
                       //    scene pass: hard inconsistent fraction, w: temporal
     float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
     float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
+    float4 gMotion2;  // x: rescue SAD threshold, y: rescue radius (0 = off)
 };
 )HLSL";
 
@@ -101,69 +102,152 @@ float2 ParentPred(uint2 id)
     return gParent.Load(int3(min(int2(id) >> 1, gGrid.zw - 1), 0)).xy * 2.0;
 }
 
-// Pass 1: integer search seeded by the parent level.
-[numthreads(8, 8, 1)]
-void SearchMain(uint3 id : SV_DispatchThreadID)
-{
-    if (id.x >= (uint)gGrid.x || id.y >= (uint)gGrid.y) return;
-    int  bs = gMotion.x;
-    int2 o = int2(id.xy) * bs;
-    LoadBlockA(o);
-    float2 pred = float2(0.0, 0.0);
-    int2  best = int2(0, 0);
-    float bestCost = 1e30;
+// Fast-motion rescue (Phase 6), done cooperatively: the blocks of a thread group that still match poorly
+// are queued in groupshared memory and the whole group searches each one (+-R candidates split over the
+// 64 threads). A per-thread exhaustive loop would stall the entire wave for one poor block.
+groupshared uint   gsCount;
+groupshared int4   gsJob[64];   // xy: block origin, zw: search centre
+groupshared float2 gsPred[64];
+groupshared float  gsBlk[BS * BS];
+groupshared uint   gsMinCost;
+groupshared uint   gsMinIdx;
 
-    if (gMotion.y != 0)
+float SADShared(int2 o, int2 v)
+{
+    int2 q = o + v;
+    float s = 0.0;
+    if (all(q >= int2(0, 0)) && all(q + (BS - 1) < gSizes.xy))
     {
-        int2 pg = min(int2(id.xy) >> 1, gGrid.zw - 1);
-        int2 qx = int2(clamp(pg.x + ((id.x & 1u) != 0u ? 1 : -1), 0, gGrid.z - 1), pg.y);
-        int2 qy = int2(pg.x, clamp(pg.y + ((id.y & 1u) != 0u ? 1 : -1), 0, gGrid.w - 1));
-        float2 p0 = gParent.Load(int3(pg, 0)).xy * 2.0;
-        float2 p1 = gParent.Load(int3(qx, 0)).xy * 2.0;
-        float2 p2 = gParent.Load(int3(qy, 0)).xy * 2.0;
-        pred = p0;
-        int2 cands[4] = { int2(round(p0)), int2(round(p1)), int2(round(p2)), int2(0, 0) };
-        [unroll] for (int i = 0; i < 4; ++i)
-        {
-            float c = Cost(o, cands[i], pred);
-            if (c < bestCost) { bestCost = c; best = cands[i]; }
-        }
-        if (gMotionF.w > 0.5)
-        {
-            // Temporal predictor: previous pair's flow at this block (finest level only).
-            float2 tp = gTemporal.Load(int3(min(int2(id.xy), gGrid.xy - 1), 0)).xy;
-            int2 tv = int2(floor(tp + 0.5));
-            float c = Cost(o, tv, pred);
-            if (c < bestCost) { bestCost = c; best = tv; }
-        }
-        int  r = gMotion.w;
-        int2 center = best;
-        [loop] for (int dy = -r; dy <= r; ++dy)
-        {
-            [loop] for (int dx = -r; dx <= r; ++dx)
-            {
-                if (dx == 0 && dy == 0) continue;
-                int2 v = center + int2(dx, dy);
-                float c = Cost(o, v, pred);
-                if (c < bestCost) { bestCost = c; best = v; }
-            }
-        }
+        [unroll] for (int y = 0; y < BS; ++y)
+            [unroll] for (int x = 0; x < BS; ++x)
+                s += abs(gsBlk[y * BS + x] - gB.Load(int3(q + int2(x, y), 0)));
     }
     else
     {
-        int R = gMotion.z;
-        [loop] for (int dy = -R; dy <= R; ++dy)
+        [unroll] for (int y = 0; y < BS; ++y)
+            [unroll] for (int x = 0; x < BS; ++x)
+                s += abs(gsBlk[y * BS + x] - LB(q + int2(x, y)));
+    }
+    return s * (1.0 / (BS * BS));
+}
+
+// Pass 1: integer search seeded by the parent level.
+[numthreads(8, 8, 1)]
+void SearchMain(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    bool valid = id.x < (uint)gGrid.x && id.y < (uint)gGrid.y;
+    if (gi == 0) gsCount = 0;
+    GroupMemoryBarrierWithGroupSync();
+
+    int  bs = gMotion.x;
+    int2 o = int2(id.xy) * bs;
+    float2 pred = float2(0.0, 0.0);
+    int2  best = int2(0, 0);
+    float bestCost = 1e30;
+    bool  rescue = false;
+    uint  slot = 0;
+
+    if (valid)
+    {
+        LoadBlockA(o);
+        if (gMotion.y != 0)
         {
-            [loop] for (int dx = -R; dx <= R; ++dx)
+            int2 pg = min(int2(id.xy) >> 1, gGrid.zw - 1);
+            int2 qx = int2(clamp(pg.x + ((id.x & 1u) != 0u ? 1 : -1), 0, gGrid.z - 1), pg.y);
+            int2 qy = int2(pg.x, clamp(pg.y + ((id.y & 1u) != 0u ? 1 : -1), 0, gGrid.w - 1));
+            float2 p0 = gParent.Load(int3(pg, 0)).xy * 2.0;
+            float2 p1 = gParent.Load(int3(qx, 0)).xy * 2.0;
+            float2 p2 = gParent.Load(int3(qy, 0)).xy * 2.0;
+            pred = p0;
+            int2 cands[4] = { int2(round(p0)), int2(round(p1)), int2(round(p2)), int2(0, 0) };
+            [unroll] for (int i = 0; i < 4; ++i)
             {
-                int2 v = int2(dx, dy);
-                float c = Cost(o, v, pred);
-                if (c < bestCost) { bestCost = c; best = v; }
+                float c = Cost(o, cands[i], pred);
+                if (c < bestCost) { bestCost = c; best = cands[i]; }
+            }
+            if (gMotionF.w > 0.5)
+            {
+                // Temporal predictor: previous pair's flow at this block (finest level only).
+                float2 tp = gTemporal.Load(int3(min(int2(id.xy), gGrid.xy - 1), 0)).xy;
+                int2 tv = int2(floor(tp + 0.5));
+                float c = Cost(o, tv, pred);
+                if (c < bestCost) { bestCost = c; best = tv; }
+            }
+            int  r = gMotion.w;
+            int2 center = best;
+            [loop] for (int dy = -r; dy <= r; ++dy)
+            {
+                [loop] for (int dx = -r; dx <= r; ++dx)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int2 v = center + int2(dx, dy);
+                    float c = Cost(o, v, pred);
+                    if (c < bestCost) { bestCost = c; best = v; }
+                }
+            }
+            // Still a poor match (not on the finest level, see CPU reference) -> queue for the rescue search.
+            float sad = bestCost - gMotionF.x * (abs((float)best.x - pred.x) + abs((float)best.y - pred.y));
+            rescue = (int)gMotion2.y > 0 && gMotionF.y < 0.5 && sad > gMotion2.x;
+        }
+        else
+        {
+            int R = gMotion.z;
+            [loop] for (int dy = -R; dy <= R; ++dy)
+            {
+                [loop] for (int dx = -R; dx <= R; ++dx)
+                {
+                    int2 v = int2(dx, dy);
+                    float c = Cost(o, v, pred);
+                    if (c < bestCost) { bestCost = c; best = v; }
+                }
             }
         }
     }
 
-    gOut[id.xy] = float4(float2(best), bestCost, 0.0);
+    if (rescue)
+    {
+        InterlockedAdd(gsCount, 1u, slot);
+        gsJob[slot] = int4(o, best);
+        gsPred[slot] = pred;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint n = gsCount;
+    int  R2 = (int)gMotion2.y;
+    int  side = 2 * R2 + 1;
+    uint total = (uint)(side * side);
+    [loop] for (uint k = 0; k < n; ++k)
+    {
+        int4   job = gsJob[k];
+        float2 jp = gsPred[k];
+        gsBlk[gi] = LA(job.xy + int2(gi % BS, gi / BS));
+        if (gi == 0) { gsMinCost = 0x7F7FFFFFu; gsMinIdx = 0xFFFFFFFFu; }
+        GroupMemoryBarrierWithGroupSync();
+        float myBest = 3.0e38;
+        uint  myIdx = 0xFFFFFFFFu;
+        [loop] for (uint j = gi; j < total; j += 64u)
+        {
+            int2 v = job.zw + int2((int)(j % (uint)side) - R2, (int)(j / (uint)side) - R2);
+            float c = SADShared(job.xy, v) + gMotionF.x * (abs((float)v.x - jp.x) + abs((float)v.y - jp.y));
+            if (c < myBest) { myBest = c; myIdx = j; }
+        }
+        // Lowest cost, ties -> lowest scan index (= the CPU reference's row-major scan with strict <).
+        InterlockedMin(gsMinCost, asuint(myBest));
+        GroupMemoryBarrierWithGroupSync();
+        if (asuint(myBest) == gsMinCost) InterlockedMin(gsMinIdx, myIdx);
+        GroupMemoryBarrierWithGroupSync();
+        if (rescue && slot == k)
+        {
+            float mc = asfloat(gsMinCost);
+            if (mc < bestCost)
+            {
+                bestCost = mc;
+                best = job.zw + int2((int)(gsMinIdx % (uint)side) - R2, (int)(gsMinIdx / (uint)side) - R2);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (valid) gOut[id.xy] = float4(float2(best), bestCost, 0.0);
 }
 
 // Pass 2: propagation - adopt a 4-neighbour vector if it matches this block better,
@@ -450,6 +534,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float invTau2 = 1.0 / (gInterp.w * gInterp.w);
     float wA = t1 / (1.0 + cA * cA * invTau2);
     float wB = t  / (1.0 + cB * cB * invTau2);
+    // Disocclusion at the frame border (Phase 6): a side sampled outside its frame is unknown.
+    {
+        float2 hi = float2(gSizes.zw) - 0.5;
+        bool outA = any(pa < -0.5) || any(pa > hi);
+        bool outB = any(pb < -0.5) || any(pb > hi);
+        if (outA && !outB) { wA = 0.0; wB = max(wB, 1e-3); }
+        if (outB && !outA) { wB = 0.0; wA = max(wA, 1e-3); }
+    }
     if (wA + wB < 1e-3) { wA = t1; wB = t; }
     // Performance preset: bilinear; otherwise bicubic (keeps thin lines sharp).
     float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColCubic(gColA, pa);

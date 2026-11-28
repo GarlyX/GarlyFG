@@ -313,6 +313,16 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
                         for (int dy = -r; dy <= r; ++dy)
                             for (int dx = -r; dx <= r; ++dx)
                                 if (dx != 0 || dy != 0) tryV(cx + dx, cy + dy);
+                        // Fast-motion rescue: still a poor match -> exhaustive search around the best vector.
+                        // Not on the finest level: it holds ~3/4 of all blocks (GPU: one triggering block stalls
+                        // its whole wave) and the motion is already found one level up.
+                        const float sad = bestCost - P.lambda * (std::fabs(bestX - predX) + std::fabs(bestY - predY));
+                        if (P.rescueRadius > 0 && !finest && sad > P.rescueThreshold) {
+                            const int R2 = P.rescueRadius;
+                            const int wx = bestX, wy = bestY;
+                            for (int dy = -R2; dy <= R2; ++dy)
+                                for (int dx = -R2; dx <= R2; ++dx) tryV(wx + dx, wy + dy);
+                        }
                     } else {
                         const int R = P.coarseRadius;
                         for (int dy = -R; dy <= R; ++dy)
@@ -534,6 +544,15 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 const float cB = len(-sampleFlow(bwdH_, pb, cell, scale) - v);
                 float wA = t1 / (1.0f + cA * cA * invTau2);
                 float wB = t / (1.0f + cB * cB * invTau2);
+                // Disocclusion at the frame border: a side whose source position lies outside its frame
+                // (content entering / leaving the view) is unknown, the other side is used alone.
+                {
+                    const float W = static_cast<float>(width_ - 1) + 0.5f, H = static_cast<float>(height_ - 1) + 0.5f;
+                    const bool outA = pa.x < -0.5f || pa.y < -0.5f || pa.x > W || pa.y > H;
+                    const bool outB = pb.x < -0.5f || pb.y < -0.5f || pb.x > W || pb.y > H;
+                    if (outA && !outB) { wA = 0.0f; wB = std::max(wB, 1e-3f); }
+                    if (outB && !outA) { wB = 0.0f; wA = std::max(wA, 1e-3f); }
+                }
                 if (wA + wB < 1e-3f) { wA = t1; wB = t; }
                 const float inv = 1.0f / (wA + wB);
 

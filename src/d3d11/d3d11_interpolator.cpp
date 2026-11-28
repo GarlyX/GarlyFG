@@ -455,6 +455,8 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, T
         c.motionF[0] = P.lambda;
         c.motionF[1] = (l == P.finestLevel) ? 1.0f : 0.0f;
         c.motionF[2] = P.neighborLambda;  // propagation: neighbour-median penalty
+        c.motion2[0] = P.rescueThreshold;
+        c.motion2[1] = static_cast<float>(P.rescueRadius);
         c.motionF[3] = (temporal && l == P.finestLevel) ? 1.0f : 0.0f;
         setConstants(c);
         ID3D11ShaderResourceView* parent = hasParent ? flowLevels_[l + 1].srv.Get() : nullptr;

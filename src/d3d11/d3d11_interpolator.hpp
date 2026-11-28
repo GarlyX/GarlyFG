@@ -59,6 +59,7 @@ private:
         float motionF[4];
         float interp[4];
         float scene[4];
+        float motion2[4];  // x: rescue threshold, y: rescue radius
     };
 
     bool createDevice(std::string* error);

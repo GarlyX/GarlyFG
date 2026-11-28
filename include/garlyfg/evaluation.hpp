@@ -60,6 +60,8 @@ struct BenchResult {
 };
 
 // Measures the steady-state cost (no readback) of frame generation.
-BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, ThreadPool* pool);
+// scene: content to time (Objects by default; SceneCut = worst case for the motion search).
+BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, ThreadPool* pool,
+                      SceneType scene = SceneType::Objects);
 
 }  // namespace gfg

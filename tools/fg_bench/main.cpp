@@ -14,12 +14,18 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
         std::printf("fg_bench [--backend all|cpu|d3d11] [--adapter N|warp] [--res 720p,1080p,...]\n"
-                    "         [--multiplier 2,3,4] [--quality balanced|all|...] [--iters N] [--csv dosya.csv]\n");
+                    "         [--multiplier 2,3,4] [--quality balanced|all|...] [--iters N] [--csv dosya.csv]\n"
+                    "         [--scene objects|pan|rotate|fast|scenecut]\n");
         return 0;
     }
     const auto backends = tools::parseBackends(args.get("backend", "all"));
     const auto resList = tools::parseResList(args.get("res"), {{1280, 720}, {1920, 1080}, {2560, 1440}});
     const auto mults = tools::parseIntList(args.get("multiplier"), {2, 3, 4});
+    SceneType benchScene = SceneType::Objects;
+    if (args.has("scene") && !parseScene(args.get("scene"), benchScene)) {
+        std::fprintf(stderr, "geçersiz sahne: %s\n", args.get("scene").c_str());
+        return 1;
+    }
     std::vector<QualityPreset> qualities;
     const std::string qs = args.get("quality", "balanced");
     if (qs == "all") qualities = {QualityPreset::Performance, QualityPreset::Balanced, QualityPreset::Quality};
@@ -61,7 +67,7 @@ int main(int argc, char** argv) {
                 }
                 const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
                 for (int m : mults) {
-                    const BenchResult br = benchmark(*fg, m, iters, &pool);
+                    const BenchResult br = benchmark(*fg, m, iters, &pool, benchScene);
                     if (args.has("stages")) {
                         const InterpStats& st = fg->stats();
                         std::printf("  aşamalar %dx%d %s: piramit %.3f | ileri akış %.3f | geri akış %.3f | "

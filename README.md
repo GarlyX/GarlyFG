@@ -142,7 +142,7 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 
 | Araç         | Ne yapar |
 |--------------|----------|
-| `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı, `--machine` (fg_ab için) |
+| `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı, `--machine` (fg_ab için), `--scene` (ör. `scenecut` = hareket aramasının en kötü durumu) |
 | `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM, **kenar PSNR** (gradyan ağırlıklı, hale ölçer) ve **titreme** (ardışık ara karelerde hata değişimi); naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme, `--corpus` kayıttan değerlendirme |
 | `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
 | `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
@@ -157,12 +157,12 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 Kalite (960x540, `fg_quality`, dengeli, D3D11): GarlyFG'nin naif karışıma göre PSNR kazancı — kaydırma +18 dB,
 hızlı hareket +10 dB, dönme +7.5 dB, nesneler +5 dB; sahne kesmeleri 5/5 algılandı. CPU ve D3D11 sonuçları 52–61 dB eş.
 
-| Sahne | v0.3 PSNR | **Hareket v2 (Faz 4)** | Kenar PSNR | Titreme |
-|---|---|---|---|---|
-| objects | 34.91 dB | **35.94 dB** | 30.16 → 30.79 dB | 2.56 → 2.26 |
-| pan | 40.91 dB | **42.97 dB** | 36.78 → 38.65 dB | 1.27 → 0.89 |
-| rotate | 29.84 dB | **35.06 dB** | 26.00 → 29.25 dB | 2.36 → 1.22 |
-| fast | 30.28 dB | **30.29 dB** | 25.49 → 25.42 dB | 1.87 → 1.85 |
+| Sahne | v0.3 PSNR | Hareket v2 (Faz 4) | **+ Hızlı hareket / kenar (Faz 6)** | Kenar PSNR | Titreme |
+|---|---|---|---|---|---|
+| objects | 34.91 dB | 35.94 dB | **36.03 dB** | 30.16 → 30.81 dB | 2.56 → 2.26 |
+| pan | 40.91 dB | 42.97 dB | **43.08 dB** | 36.78 → 38.67 dB | 1.27 → 0.88 |
+| rotate | 29.84 dB | 35.06 dB | **35.10 dB** | 26.00 → 29.27 dB | 2.36 → 1.22 |
+| fast | 30.28 dB | 30.29 dB | **31.78 dB** | 25.49 → 26.48 dB | 1.87 → 1.34 |
 
 Kalite ön ayarında dönme 26.65 → 33.65 dB (tam çözünürlüklü akış periyodik dokuda en çok yanılıyordu).
 Maliyet: oyun açıkken dönüşümlü A/B (`fg_ab`, 1080p/4K 4x) — fark ölçüm gürültüsünün içinde.
@@ -217,13 +217,19 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
      iyileştirme de denendi ve hafifçe kötüleştirdiği için eklenmedi.
    - en ince seviyede **zamansal aday**: önceki kare çiftinin vektörü de denenir (daha kararlı, daha az titreme;
      sahne kesmesinden sonra atlanır).
+   - **hızlı hareket kurtarma**: aday + yerel aramadan sonra hâlâ kötü eşleşen blok (ortalama luma farkı > 0.04)
+     ±8 (Kalite: ±12) içinde tam aranır; küçük hızlı nesneler kaba seviyelerde kaybolduğu için hareketleri ince
+     seviyede yeniden bulunur. En ince seviyede yapılmaz (blokların ~3/4'ü). GPU'da **işbirlikli**: grubun kötü
+     blokları groupshared kuyruğa alınır, her birinin adayları 64 iş parçacığına bölünür (tek blok tüm dalgayı
+     bekletmez): 1080p maliyeti +1.17 ms → +0.04..0.4 ms, sahne kesmesinde en fazla +0.9 ms. fast +1.5 dB.
    - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**.
 3. **Tutarlılık**: ileri vektörün işaret ettiği bloktaki geri vektör ile karşılaştırılır; tutarsız blok oranı
    ve ortalama eşleşme maliyeti **sahne kesmesi** kararını verir.
 4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de
    p + (1−t)·v) en iyi eşleşen seçilir; renkler örtüşme farkındalıklı ağırlıklarla karıştırılır:
    `wA = (1−t)/(1+(cA/τ)²)`, `wB = t/(1+(cB/τ)²)` (cA, cB: o taraftaki akışın v ile uyumsuzluğu).
-   Renkler Catmull-Rom ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
+   Kaynak konumu karenin dışına düşen taraf (kaydırmada içeri giren / çıkan içerik) bilinmez sayılır ve ağırlığı
+   sıfırlanır. Renkler Catmull-Rom ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
    adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.
 
 Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte, kaba seviyelerde yayılım yok, ara karede 3 aday),
