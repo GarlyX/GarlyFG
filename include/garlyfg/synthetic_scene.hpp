@@ -21,6 +21,7 @@ enum class SceneType {
     SceneCut,  // every real frame is a different scene (tests cut detection)
     VeryFast,  // very large motion (objects 140-200 px/frame at 1280 width, background 48 px/frame)
     HudAlpha,  // panning world under a semi-transparent HUD panel (alpha-blended box and text)
+    Fade,      // objects scene fading to black (-12 % brightness per frame), HUD unaffected
     Count
 };
 

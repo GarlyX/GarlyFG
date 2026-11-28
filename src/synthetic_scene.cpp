@@ -74,6 +74,7 @@ const char* toString(SceneType s) {
         case SceneType::SceneCut: return "scenecut";
         case SceneType::VeryFast: return "veryfast";
         case SceneType::HudAlpha: return "hudalpha";
+        case SceneType::Fade: return "fade";
         default: return "?";
     }
 }
@@ -161,6 +162,10 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
             L.panX = 24.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
             break;
+        case SceneType::Fade:
+            L.panX = 1.5f * s; L.panY = 0.5f * s;
+            for (int i = 0; i < 6; ++i) addObj(i & 1, 3.0f, 10.0f, 30.0f, 90.0f, 0.02f);
+            break;
         case SceneType::HudAlpha:
             L.panX = 6.0f * s; L.panY = 2.5f * s;
             for (int i = 0; i < 2; ++i) addObj(i & 1, 3.0f, 8.0f, 40.0f, 80.0f, 0.0f);
@@ -236,6 +241,8 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
     const float subCellW = 12.0f * s, subCellH = static_cast<float>(sub.y1 - sub.y0);
     // Semi-transparent HUD panel (HudAlpha only): darkened box (alpha 0.45) with text at alpha 0.6.
     const bool translucent = type_ == SceneType::HudAlpha;
+    // Fade scene: the world (not the HUD) darkens linearly, 12 % of the full brightness per frame.
+    const float fade = type_ == SceneType::Fade ? std::max(0.05f, 1.0f - 0.12f * ft) : 1.0f;
     const Rect tp = translucentHudRect();
     const float tpCellW = 10.0f * s, tpCellH = 16.0f * s;
 
@@ -304,6 +311,9 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                 r *= invN;
                 g *= invN;
                 b *= invN;
+                r *= fade;
+                g *= fade;
+                b *= fade;
 
                 // --- static HUD ---
                 if (x >= hudX0 && x < hudX1 && y >= hudY0 && y < hudY1) {
