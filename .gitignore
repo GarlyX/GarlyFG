@@ -21,3 +21,5 @@ ai/
 *.bmp
 *.csv
 fg_imgtool_selftest.bmp
+dist/
+build-release/

@@ -373,6 +373,16 @@ Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame
 - Ara kare kernel optimizasyonu (groupshared luma), shader önbelleği, HUD maskesi
 - Vulkan compute backend (Linux / Steam Deck)
 
+## Sürüm, CI ve paket
+
+- Sürüm: **1.0.0-rc1** — değişiklikler `CHANGELOG.md`'de.
+- GitHub Actions (`.github/workflows/ci.yml`): her push'ta Windows (MSVC; CPU + WARP üzerinde D3D11 testleri) ve
+  Linux (GCC, CPU backend) derlenip ctest çalıştırılır.
+- Paket: `powershell -ExecutionPolicy Bypass -File scripts\package.ps1` → Release derleme + testler +
+  `dist\GarlyFG-<sürüm>-win64.zip` (garlyfg.exe, tools\, README, CHANGELOG).
+- Üçüncü taraf kod kullanılmadı (FSR3 / Lossless Scaling kodu alınmadı); nöral ağırlıklar bu projenin kendi
+  eğitim betiğiyle sentetik sahnelerde üretildi. PyTorch yalnızca çevrimdışı eğitimde kullanılır.
+
 ## Lisans
 
 Henüz bir lisans seçilmedi.
