@@ -44,8 +44,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Visual Studio Developer PowerShell'de çalıştırın (veya `vcvars64.bat` sonrası). Windows dışı platformlarda
-D3D11 backend otomatik kapanır; CPU backend, araçlar ve terminal arayüzü taşınabilir C++'tır.
+Visual Studio Developer PowerShell'de çalıştırın (veya `vcvars64.bat` sonrası).
 
 | CMake seçeneği         | Varsayılan | Açıklama                         |
 |------------------------|------------|----------------------------------|
@@ -167,17 +166,27 @@ Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame
 
 ## Yol haritası
 
+Tamamlanan (ayrıntı: `CHANGELOG.md`):
 - ✅ Oyun penceresi yakalama + overlay sunum + FramePacer (oyun modu)
-- ✅ Shader önbelleği, HUD / altyazı koruması, hedef FPS, ekstrapolasyon, HDR, çift GPU (ayrıntı: CHANGELOG)
+- ✅ Shader önbelleği, HUD / altyazı koruması, hedef FPS, ekstrapolasyon, HDR, çift GPU
+- ✅ 1.1: GatherRed ile hızlı hareket araması, seçim histerezisi, kenar arıtması, güç tasarrufu, overlay sayacı v2,
+  VRR algılama, profil ekranı, kullanıcı kılavuzu, `fg_livecheck`, korpus araçları, gecikme ölçümü v2
+
+Açık / araştırma:
+- Titremeyi −%40 düşürmek (bugün −%23…−%35), çok hızlı hareket ve oklüzyon (katman ayrıştırma), yarı saydam HUD
+- Nöral iyileştirmenin her sahnede kazandırması (şimdilik kapalı), ivmeli ekstrapolasyon
+- Gerçek HDR / VRR monitör ve ikinci GPU ile canlı doğrulama (kullanıcı testi)
+
+Planlanmıyor: Linux / Vulkan (yalnız Windows 10/11), sürücü profili yazma (NVAPI), özel tam ekran.
 
 ## Sürüm, CI ve paket
 
-- Sürüm: **1.0.0-rc1** — değişiklikler `CHANGELOG.md`'de.
+- Sürüm: **1.1.0-rc1** — değişiklikler `CHANGELOG.md`'de.
 - GitHub Actions (`.github/workflows/ci.yml`): her push'ta Windows'ta (MSVC) derlenip ctest çalıştırılır; GPU'suz
   sunucuda D3D11 testleri WARP yazılım işleyicisinde koşar.
 - Sürüm henüz yayınlanmadı (etiket / GitHub Release yok).
 - Paket: `powershell -ExecutionPolicy Bypass -File scripts\package.ps1` → Release derleme + testler +
-  `dist\GarlyFG-<sürüm>-win64.zip` (garlyfg.exe, tools\, README, CHANGELOG).
+  `dist\GarlyFG-<sürüm>-win64.zip` (garlyfg.exe, tools\, README, CHANGELOG, docs\).
 - Üçüncü taraf kod kullanılmadı (FSR3 / Lossless Scaling kodu alınmadı); nöral ağırlıklar bu projenin kendi
   eğitim betiğiyle sentetik sahnelerde üretildi. PyTorch yalnızca çevrimdışı eğitimde kullanılır.
 

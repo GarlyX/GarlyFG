@@ -2,9 +2,9 @@
 // GarlyFG umbrella header.
 
 #define GARLYFG_VERSION_MAJOR 1
-#define GARLYFG_VERSION_MINOR 0
+#define GARLYFG_VERSION_MINOR 1
 #define GARLYFG_VERSION_PATCH 0
-#define GARLYFG_VERSION_STRING "1.0.0-rc1"
+#define GARLYFG_VERSION_STRING "1.1.0-rc1"
 
 #include "garlyfg/evaluation.hpp"
 #include "garlyfg/frame_generator.hpp"

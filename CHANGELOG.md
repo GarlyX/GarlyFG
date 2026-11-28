@@ -1,5 +1,50 @@
 # Değişiklik günlüğü
 
+## 1.1.0-rc1 — 2026-11-28 (yayınlanmadı)
+
+30 fazlık planın devamı. Ölçümler RTX 3080 Ti + 200 Hz ekranda, sentetik sahneler 960x540, 2x2 kenar yumuşatmalı.
+
+### Kalite
+- **Aday seçiminde zamansal histerezis**: her piksel önceki üretilen karede kullandığı vektöre küçük bir bonus verir;
+  hiçbir sahne kaybetmeden pan 2x 43.64 → 43.94, pan 4x 40.40 → 41.12 dB.
+- **Hareket kenarında yarım piksel arıtma**: dönme 2x 39.91 → 40.12 dB (kenar +0.21); 1080p maliyeti +0.008 ms.
+- Yeni test sahneleri: `veryfast` (100+ px/kare), `hudalpha` (yarı saydam HUD paneli), `fade` (karartma).
+- Güncel referans (D3D11, 2x): objects 40.73, pan 43.96, rotate 40.12, fast 32.87, veryfast 26.53, fade 39.11 dB.
+
+### Hız
+- **Hareket aramasında GatherRed**: SAD blokları 64 yerine 16 dokuda okunur, hareket tahmini %27–50 hızlı (çıktı aynı).
+- Ara kare gölgelendiricisinde ortak gövdeler, daha ucuz Lanczos ağırlıkları.
+- Ayrıntılı GPU aşama profili (`fg_bench --stages`), aşama toplamı = toplam süre.
+
+### Oyun modu
+- **Güç tasarrufu** (dizüstü / pil): tümleşik GPU'da Performans, daha erken akış düşürme, en çok 120 FPS.
+- **Overlay sayacı**: 4 köşe, ölçek, ikinci satır (gecikme ve oran), oyunda **Ctrl+Alt+H** ile göster / gizle.
+- **VRR algılama**: `--diag` ve kurulum önerilerinde G-SYNC / FreeSync desteği ve Windows pencereli VRR ayarı.
+- Yakalama aktarım maliyeti oturum özetinde ve canlı panelde.
+- **Düzeltme**: aynı süreçte oyun modu ikinci kez başlatılınca (kapat / aç) çökme giderildi.
+
+### Arayüz ve belgeler
+- Ayar açıklama satırları, oyun profilleri ekranı (`L`: yükle, yaz, oto başlatma, sil).
+- `docs/kilavuz.md` kullanıcı kılavuzu; README sadeleşti (ayrıntılar `docs/`); paket kılavuzu içerir.
+
+### Araçlar
+- `fg_livecheck`: canlı oyun modunu 9 senaryoda (WGC/DXGI, 2x/3x, ekrana uyarla, Ultra, HDR, kilitli, güç
+  tasarrufu, WARP çapraz GPU) otomatik çalıştırıp tablo verir.
+- `fg_quality --corpus-dir` toplu korpus raporu ve `--stride 2,3,4` çok adımlı değerlendirme.
+- `fg_testwindow --flash-patch`: gecikme modlarını ayırt eden harici ölçüm (60 FPS'te Ultra, Düşük'ten 8–15 ms hızlı).
+- `fg_imgtool nndata --scenes all --times`.
+
+### Denenip vazgeçilenler (ölçüldü, kazandırmadı)
+- LDS döşemeli ara kare geçişi (%33 yavaş), aday tekilleştirme, renk kılavuzlu seçim penceresi, sert / keskin
+  oklüzyon ağırlıkları, ekstrapolasyonda arka plan doldurma, nöral ağın yeniden eğitimi (seed 7'de kazanç yok),
+  ayrı sunum iş parçacığı (tek iş parçacıklı döngü zaten ideal çıkışın %99'unda).
+
+### Bilinen eksikler
+- Titreme −%40 hedefi yalnız dönmede tuttu (objects −%23, pan −%34, fast −%35, v0.3'e göre).
+- Çok hızlı hareket ve yarı saydam HUD'da kazanç sınırlı (oklüzyon / katman ayrıştırma gerekir).
+- Gerçek HDR monitör, gerçek ikinci GPU ve gerçek VRR monitörle canlı deneme yapılmadı.
+- Lisans henüz seçilmedi.
+
 ## 1.0.0-rc1 — 2026-11-28 (yayınlanmadı)
 
 20 fazlık geliştirme planının sonucu. Ölçümler RTX 3080 Ti + 200 Hz ekranda, sentetik sahneler 960x540,

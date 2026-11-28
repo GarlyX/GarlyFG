@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(GarlyFG
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "GarlyFG - GPU-agnostic frame generation (2x-4x) with a terminal UI"
     LANGUAGES CXX)
 
