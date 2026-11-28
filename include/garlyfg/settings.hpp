@@ -32,6 +32,9 @@ inline constexpr int kMaxMultiplier = 4;
 struct FGSettings {
     int multiplier = 2;  // 2x .. 4x  (1 real + N-1 generated frames per real frame)
     QualityPreset quality = QualityPreset::Balanced;
+    // Flow scale (resolution of the motion field), independent of the preset's algorithm effort:
+    // -1 = preset default (and automatic adaptation in live mode), 0 = 100 %, 1 = 50 %, 2 = 25 %, 3 = 12.5 %.
+    int flowLevel = -1;
     BackendType backend = BackendType::Auto;
     int adapterIndex = kAdapterAuto;
     unsigned cpuThreads = 0;  // 0 = all hardware threads
@@ -65,6 +68,7 @@ struct MotionParams {
     int coarseRadius = 4;  // exhaustive search radius at the coarsest level
     int refineRadius = 1;  // local refinement radius on finer levels
     float lambda = 0.004f; // smoothness penalty per pixel of deviation from the parent vector
+    bool light = false;    // Performance preset: no propagation above the finest level, 5 interp candidates
 
     int coarsestLevel() const { return levels - 1; }
     float flowScale() const { return static_cast<float>(1 << finestLevel); }       // level px -> full px
@@ -72,6 +76,8 @@ struct MotionParams {
 };
 
 MotionParams resolveMotionParams(const FGSettings& s, int width, int height);
+int presetFlowLevel(QualityPreset q);  // default flow level of a preset
+const char* flowLevelName(int level);  // "%100" ... "%12.5"
 
 inline bool isSceneCut(const FGSettings& s, float meanCost, float inconsistentFraction) {
     if (!s.sceneChangeDetection) return false;

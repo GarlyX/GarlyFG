@@ -64,8 +64,10 @@ Arayüz tuşları: **`Enter` oyun modu** (pencere seç → Enter; oyun otomatik 
 `↑↓` seç · `←→` değiştir · `A` gelişmiş ayarlar · `Q` çıkış. Gelişmiş modda ayrıca `D` demo, `F` FPS sayacı,
 `B` benchmark, `K` kalite testi, `S` ağır çekim, `P` duraklat. Pencere en az 90x28 karakter olmalı.
 
-Temel ayarlar: **Çarpan** (2x/3x/4x), **Kalite**, **Gecikme** (Düşük / Dengeli / Pürüzsüz), **FPS sayacı**,
-**Kesme algılama**, **Ekran kartı**. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına kaydedilir; günlük
+Temel ayarlar: **Çarpan** (2x/3x/4x), **Kalite** (Performans / Dengeli / Kalite), **Akış ölçeği** (Otomatik /
+%100 / %50 / %25 / %12.5), **Gecikme** (Düşük / Dengeli / Pürüzsüz), **FPS sayacı**, **Kesme algılama**, **Ekran kartı**.
+Akış ölçeği "Otomatik"te oyun modu GarlyFG'nin GPU süresini oyunun kare süresinin %80'i altında tutmak için
+hareket çözünürlüğünü kendiliğinden düşürür / yükseltir. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına kaydedilir; günlük
 `%LOCALAPPDATA%\GarlyFG\garlyfg.log` dosyasına yazılır (sorun bildirirken ekleyin). Yazılım rasterleştiriciler
 (Microsoft Basic Render Driver / WARP) gerçek GPU olmadığı için listede gösterilmez.
 
@@ -186,7 +188,10 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
    **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
    adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.
 
-Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte), **Dengeli** (1/2), **Kalite** (tam çözünürlük, ±2 arama).
+Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte, kaba seviyelerde yayılım yok, ara karede 3 aday),
+**Dengeli** (1/2), **Kalite** (tam çözünürlük, ±2 arama). Akış ölçeği ön ayardan bağımsız seçilebilir.
+4x iş yükü (RTX 3080 Ti): 1080p Performans 1.83 / Dengeli 2.46 / Kalite 3.92 ms; 4K 4.63 / 7.35 / 12.94 ms.
+Performans modu kaliteden 2–6 dB verir (yine de karışımın belirgin üstünde).
 
 ## Kütüphane API
 

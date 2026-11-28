@@ -293,6 +293,8 @@ bool D3D11Interpolator::createResources(std::string* error) {
     const Tex& fin = flowLevels_[P.finestLevel];
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, search_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medF16_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medB16_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevB_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medB_, error)) return false;
@@ -433,7 +435,8 @@ void D3D11Interpolator::buildPyramid(int slot) {
     }
 }
 
-void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, ID3D11ShaderResourceView* temporal) {
+void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, Tex& medianHalf,
+                                     ID3D11ShaderResourceView* temporal) {
     const MotionParams& P = params_;
     for (int l = P.coarsestLevel(); l >= P.finestLevel; --l) {
         const Tex& la = luma_[srcSlot][l];
@@ -456,6 +459,12 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, I
         ID3D11ShaderResourceView* parent = hasParent ? flowLevels_[l + 1].srv.Get() : nullptr;
         dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent, nullptr, temporal}, {search_.uav.Get()},
                  divUp(f.w, 8), divUp(f.h, 8));
+        if (P.light && l != P.finestLevel) {
+            // Performance preset: no propagation above the finest level (same as the CPU reference).
+            const D3D11_BOX box{0, 0, 0, static_cast<UINT>(f.w), static_cast<UINT>(f.h), 1};
+            ctx_->CopySubresourceRegion(f.tex.Get(), 0, 0, 0, 0, search_.tex.Get(), 0, &box);
+            continue;
+        }
         dispatch(csPropagate_.Get(), {la.srv.Get(), lb.srv.Get(), parent, search_.srv.Get()}, {f.uav.Get()},
                  divUp(f.w, 8), divUp(f.h, 8));
     }
@@ -464,7 +473,8 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, I
     c.grid[0] = fin.w;
     c.grid[1] = fin.h;
     setConstants(c);
-    dispatch(csMedian_.Get(), {fin.srv.Get()}, {medianOut.uav.Get()}, divUp(fin.w, 8), divUp(fin.h, 8));
+    dispatch(csMedian_.Get(), {fin.srv.Get()}, {medianOut.uav.Get(), medianHalf.uav.Get()}, divUp(fin.w, 8),
+             divUp(fin.h, 8));
 }
 
 void D3D11Interpolator::waitIdle() {
@@ -551,9 +561,9 @@ bool D3D11Interpolator::afterUpload() {
         ctx_->CopyResource(prevF_.tex.Get(), medF_.tex.Get());
         ctx_->CopyResource(prevB_.tex.Get(), medB_.tex.Get());
     }
-    estimateFlow(prev, newest_, medF_, temporal ? prevF_.srv.Get() : nullptr);
+    estimateFlow(prev, newest_, medF_, medF16_, temporal ? prevF_.srv.Get() : nullptr);
     lap(stats_.stageFlowFwdMs);
-    estimateFlow(newest_, prev, medB_, temporal ? prevB_.srv.Get() : nullptr);
+    estimateFlow(newest_, prev, medB_, medB16_, temporal ? prevB_.srv.Get() : nullptr);
     lap(stats_.stageFlowBwdMs);
     hasTemporal_ = true;
 
@@ -590,6 +600,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     c.grid[0] = medF_.w;
     c.grid[1] = medF_.h;
     c.motion[0] = params_.blockSize;
+    c.motion[1] = params_.light ? 1 : 0;  // interp: Performance preset uses 5 candidates
     c.interp[0] = t;
     c.interp[1] = params_.flowScale();
     c.interp[2] = params_.cellSize();
@@ -602,7 +613,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     setConstants(c);
     dispatch(csInterp_.Get(),
              {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-              luma_[newest_][0].srv.Get(), medF_.srv.Get(), medB_.srv.Get()},
+              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get()},
              {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
     if (settings_.gpuTiming) {
         waitIdle();

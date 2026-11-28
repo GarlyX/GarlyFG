@@ -67,6 +67,7 @@ private:
     FlowField fwd_, bwd_;  // median filtered, finest level
     FlowField tmp_;        // search result before propagation
     FlowField prevFwd_, prevBwd_;  // previous pair's flow (temporal predictor)
+    FlowField fwdH_, bwdH_;        // float16-rounded copies used by interpolate() (GPU parity)
     bool hasTemporal_ = false;
     ImageRGBA8 scratch_;
     InterpStats stats_{};

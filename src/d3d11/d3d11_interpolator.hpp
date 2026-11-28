@@ -69,7 +69,7 @@ private:
     void dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
                   std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY);
     void buildPyramid(int slot);
-    void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, ID3D11ShaderResourceView* temporal);
+    void estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, Tex& medianHalf, ID3D11ShaderResourceView* temporal);
     void waitIdle();
     bool afterUpload();
     void resolveStats(bool wait = true);
@@ -88,6 +88,7 @@ private:
     Tex medF_, medB_, out_;
     Tex search_;  // pass-1 search result, sized for the finest grid
     Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
+    Tex medF16_, medB16_;  // R16G16_FLOAT copies of the median flow, read by the interpolation pass
     bool hasTemporal_ = false;
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
     ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;

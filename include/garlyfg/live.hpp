@@ -65,6 +65,8 @@ struct LiveStats {
     double presentMs = 0;       // average time spent inside Present()
     double acquireMs = 0;       // average wait for a captured frame
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
+    int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
+    bool autoFlow = false;      // flow scale adapts to the GPU budget
     bool overlayVisible = false;
     bool sceneChange = false;
     uint64_t realFrames = 0;

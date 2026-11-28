@@ -215,6 +215,15 @@ bool CpuInterpolator::pushFrame(const ImageRGBA8& frame) {
     estimateFlow(pyramids_[newest_], pyramids_[prev], bwdLevels_, bwd_, temporal ? &prevBwd_ : nullptr);
     hasTemporal_ = true;
     consistency();
+    // The GPU interpolation pass reads the vectors from R16G16_FLOAT textures: mirror that rounding.
+    for (FlowField* src : {&fwd_, &bwd_}) {
+        FlowField& dst = (src == &fwd_) ? fwdH_ : bwdH_;
+        dst = *src;
+        for (FlowVec& v : dst.v) {
+            v.x = toHalfPrecision(v.x);
+            v.y = toHalfPrecision(v.y);
+        }
+    }
     stats_.motionMs = timer.ms();
     stats_.gpuTimes = false;
     return true;
@@ -285,6 +294,12 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
                 }
             }
         });
+
+        // Performance preset: above the finest level the search result is used as is (no propagation).
+        if (P.light && !finest) {
+            f.v = tmp_.v;
+            continue;
+        }
 
         // Pass 2: propagation - adopt a 4-neighbour vector if it matches this block better.
         // Fixes outliers caused by periodic textures / aliasing on coarse levels.
@@ -415,8 +430,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
             uint8_t* d = dst.row(y);
             for (int x = 0; x < width_; ++x, d += 4) {
                 const V2 p{static_cast<float>(x), static_cast<float>(y)};
-                const FlowCorners fc = flowCorners(fwd_, p, cell, scale);
-                const FlowCorners bc = flowCorners(bwd_, p, cell, scale);
+                const FlowCorners fc = flowCorners(fwdH_, p, cell, scale);
+                const FlowCorners bc = flowCorners(bwdH_, p, cell, scale);
                 const V2 F = fc.bilinear();
                 const V2 Bk = bc.bilinear();
                 // Candidates: smooth (bilinear) vectors, fixed-point re-samples, zero, and the pure
@@ -424,8 +439,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 V2 cands[kNumCands];
                 cands[0] = F;
                 cands[1] = -Bk;
-                cands[2] = sampleFlow(fwd_, p - F * t, cell, scale);
-                cands[3] = -sampleFlow(bwd_, p + (-Bk) * t1, cell, scale);
+                cands[2] = sampleFlow(fwdH_, p - F * t, cell, scale);
+                cands[3] = -sampleFlow(bwdH_, p + (-Bk) * t1, cell, scale);
                 cands[4] = {0, 0};
                 float cornerDev = 0.0f;
                 for (int k = 0; k < 4; ++k) {
@@ -435,7 +450,11 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 }
                 // Candidate pruning: where the 4 grid vectors agree (smooth motion, most of the frame)
                 // the corner candidates equal the bilinear one, so only motion edges pay for all 13.
-                const int numCands = cornerDev > kCornerDevThreshold ? kNumCands : 5;
+                int numCands = cornerDev > kCornerDevThreshold ? kNumCands : 5;
+                if (params_.light) {  // Performance preset: F, -Bk and zero only
+                    cands[2] = {0, 0};
+                    numCands = 3;
+                }
 
                 // Pick the candidate whose two endpoints match best (bidirectional matching).
                 int best = 0;
@@ -453,8 +472,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 const V2 pb = p + v * t1;
 
                 // Occlusion aware weights: a side is trusted if its own flow agrees with v.
-                const float cA = len(sampleFlow(fwd_, pa, cell, scale) - v);
-                const float cB = len(-sampleFlow(bwd_, pb, cell, scale) - v);
+                const float cA = len(sampleFlow(fwdH_, pa, cell, scale) - v);
+                const float cB = len(-sampleFlow(bwdH_, pb, cell, scale) - v);
                 float wA = t1 / (1.0f + cA * cA * invTau2);
                 float wB = t / (1.0f + cB * cB * invTau2);
                 if (wA + wB < 1e-3f) { wA = t1; wB = t; }

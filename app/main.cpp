@@ -97,6 +97,14 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             o.alwaysShow = true;
         } else if (a == "--no-counter") {
             o.noCounter = true;
+        } else if (a == "--flow") {
+            const std::string v = next();
+            if (v == "auto") o.settings.flowLevel = -1;
+            else if (v == "100") o.settings.flowLevel = 0;
+            else if (v == "50") o.settings.flowLevel = 1;
+            else if (v == "25") o.settings.flowLevel = 2;
+            else if (v == "12" || v == "12.5") o.settings.flowLevel = 3;
+            else err = "--flow auto|100|50|25|12 bekliyor";
         } else if (a == "--sync-gpu") {
             o.syncGpu = true;
 #if defined(GARLYFG_HAS_LIVE)
@@ -142,6 +150,7 @@ void printHelp() {
         "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar)\n"
         "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
         "  --latency M              low (varsayılan) | balanced | smooth  (gecikme / pürüzsüzlük dengesi)\n"
+        "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
         "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir.\n"
@@ -191,9 +200,9 @@ int runCapture(const CliOptions& o) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms | present %.2f ms | bekleme %.2f ms | %s\n",
+                    " | gecikme %5.1f ms | present %.2f ms | akış %s | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.presentMs, s.acquireMs, s.status.c_str());
+                    s.presentMs, flowLevelName(s.flowLevel), s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning))
             std::printf("  UYARI: %s\n", s.warning.c_str());
         lastWarning = s.warning;
@@ -267,13 +276,13 @@ int runHeadless(const CliOptions& o) {
 
 // The first kBasicOptCount options are what a player needs; the rest (demo / developer) appear with A.
 enum Opt {
-    kMultiplier, kQuality, kLatency, kCounter, kSceneDetect, kAdapter,      // basic
-    kBackend, kScene, kFps, kRes, kSlowmo,                                  // advanced
+    kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,  // basic
+    kBackend, kScene, kFps, kRes, kSlowmo,                                     // advanced
     kOptCount
 };
-constexpr int kBasicOptCount = 6;
+constexpr int kBasicOptCount = 7;
 // Stable keys for the settings file (one per Opt, same order).
-const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "gecikme", "sayac", "kesme", "gpu",
+const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
                                          "backend", "sahne", "fps", "cozunurluk", "agircekim"};
 
 #if defined(_WIN32)
@@ -683,6 +692,8 @@ private:
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
         }
         options_[kLatency] = {"Gecikme", {"Düşük", "Dengeli", "Pürüzsüz"}, 0};
+        options_[kFlow] = {"Akış ölçeği", {"Otomatik", "%100", "%50", "%25", "%12.5"},
+                           cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
         options_[kCounter] = {"FPS sayacı", {"Açık", "Kapalı"}, cli.noCounter ? 1 : 0};
 
         options_[kMultiplier] = {"Çarpan", {"2x", "3x", "4x"}, cli.settings.multiplier - 2};
@@ -716,6 +727,7 @@ private:
         const int a = options_[kAdapter].index;
         s.adapterIndex = (a == 0 || a > static_cast<int>(adapters_.size())) ? kAdapterAuto : adapters_[a - 1].index;
         s.sceneChangeDetection = options_[kSceneDetect].index == 0;
+        s.flowLevel = options_[kFlow].index - 1;  // 0 = automatic (-1)
         return s;
     }
 
@@ -1119,6 +1131,7 @@ private:
         row("Ara kare", fmt("%.2f ms (GPU) / kare", s.interpMs));
         row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * (m - 1)));
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
+        row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
         row("GPU önceliği", s.gpuPriority > 0 ? "+" + std::to_string(s.gpuPriority) + " (yükseltildi)" : "varsayılan",
             s.gpuPriority > 0 ? theme::kGood : theme::kDim);
         row("Gecikme", fmt("%.1f ms (gerçek kare → ekran)", s.latencyMs));

@@ -208,6 +208,7 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
 const char* const kMedian = R"HLSL(
 Texture2D<float4>   gIn  : register(t0);
 RWTexture2D<float4> gOut : register(u0);
+RWTexture2D<float2> gOutH : register(u1);  // R16G16_FLOAT copy of the vectors for the interpolation pass
 
 #define S2(a, b) { float lo = min(a, b); b = max(a, b); a = lo; }
 
@@ -242,7 +243,9 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     float cost = gIn.Load(int3(id.xy, 0)).z;
-    gOut[id.xy] = float4(Med9(xs), Med9(ys), cost, 0.0);
+    const float2 mv = float2(Med9(xs), Med9(ys));
+    gOut[id.xy] = float4(mv, cost, 0.0);
+    gOutH[id.xy] = mv;
 }
 )HLSL";
 
@@ -272,14 +275,14 @@ Texture2D<float4> gColA : register(t0);
 Texture2D<float4> gColB : register(t1);
 Texture2D<float>  gLumA : register(t2);
 Texture2D<float>  gLumB : register(t3);
-Texture2D<float4> gFwd  : register(t4);
-Texture2D<float4> gBwd  : register(t5);
+Texture2D<float2> gFwd  : register(t4);  // R16G16_FLOAT flow (1/4 of the RGBA32F bandwidth)
+Texture2D<float2> gBwd  : register(t5);
 SamplerState      gLinear : register(s0);
 RWTexture2D<unorm float4> gOut   : register(u0);
 RWByteAddressBuffer       gStats : register(u1);
 
 // The 4 grid vectors around p (full-res pixels) and the bilinear weights.
-void FlowCorners(Texture2D<float4> f, float2 p, out float2 c[4], out float2 fr)
+void FlowCorners(Texture2D<float2> f, float2 p, out float2 c[4], out float2 fr)
 {
     float2 g  = p / gInterp.z - 0.5;
     float2 g0 = floor(g);
@@ -287,10 +290,10 @@ void FlowCorners(Texture2D<float4> f, float2 p, out float2 c[4], out float2 fr)
     int2   i0 = int2(g0);
     int2   m  = gGrid.xy - 1;
     float  s  = gInterp.y;
-    c[0] = f.Load(int3(clamp(i0,               int2(0, 0), m), 0)).xy * s;
-    c[1] = f.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), m), 0)).xy * s;
-    c[2] = f.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), m), 0)).xy * s;
-    c[3] = f.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), m), 0)).xy * s;
+    c[0] = f.Load(int3(clamp(i0,               int2(0, 0), m), 0)) * s;
+    c[1] = f.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), m), 0)) * s;
+    c[2] = f.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), m), 0)) * s;
+    c[3] = f.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), m), 0)) * s;
 }
 
 float2 Bilerp(float2 c[4], float2 fr)
@@ -298,7 +301,7 @@ float2 Bilerp(float2 c[4], float2 fr)
     return lerp(lerp(c[0], c[1], fr.x), lerp(c[2], c[3], fr.x), fr.y);
 }
 
-float2 FlowAt(Texture2D<float4> f, float2 p)
+float2 FlowAt(Texture2D<float2> f, float2 p)
 {
     float2 c[4];
     float2 fr;
@@ -360,7 +363,9 @@ void main(uint3 id : SV_DispatchThreadID)
         cornerDev = max(cornerDev, max(length(fc[k] - F), length(bc[k] - Bk)));
     }
     // Candidate pruning (same threshold as the CPU reference): corners only matter at motion edges.
-    const int numCands = cornerDev > 0.75 ? 13 : 5;
+    // gMotion.y = Performance preset (light): only F, -Bk and zero (cands[2] replaced by zero).
+    int numCands = cornerDev > 0.75 ? 13 : 5;
+    if (gMotion.y != 0) { cands[2] = float2(0.0, 0.0); numCands = 3; }
 
     const float2 st[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };
     float2 v = cands[0];

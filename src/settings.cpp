@@ -30,6 +30,25 @@ const char* toString(QualityPreset q) {
     return "?";
 }
 
+int presetFlowLevel(QualityPreset q) {
+    switch (q) {
+        case QualityPreset::Performance: return 2;
+        case QualityPreset::Balanced: return 1;
+        case QualityPreset::Quality: return 0;
+    }
+    return 1;
+}
+
+const char* flowLevelName(int level) {
+    switch (level) {
+        case 0: return "%100";
+        case 1: return "%50";
+        case 2: return "%25";
+        case 3: return "%12.5";
+        default: return "otomatik";
+    }
+}
+
 bool parseBackend(const std::string& s, BackendType& out) {
     const auto v = lower(s);
     if (v == "auto") out = BackendType::Auto;
@@ -69,7 +88,9 @@ MotionParams resolveMotionParams(const FGSettings& s, int width, int height) {
             p.refineRadius = 2;
             break;
     }
+    if (s.flowLevel >= 0) p.finestLevel = std::min(s.flowLevel, 3);
     p.finestLevel = std::min(p.finestLevel, p.levels - 1);
+    p.light = s.quality == QualityPreset::Performance;
     p.coarseRadius = 4;
     p.lambda = 0.004f;
     return p;

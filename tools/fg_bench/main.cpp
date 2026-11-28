@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
                 s.quality = q;
                 s.adapterIndex = adapter;
                 s.profileStages = args.has("stages");
+                s.flowLevel = args.getInt("flow-level", -1);  // 0 = 100 % ... 3 = 12.5 %, -1 = preset
                 std::string err;
                 auto fg = createAndInitialize(s, r.w, r.h, &err);
                 if (!fg) {

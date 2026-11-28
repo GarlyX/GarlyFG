@@ -161,6 +161,13 @@ void LiveSession::Impl::run() {
     s.gpuTiming = !cfg.asyncGpu;
     s.multiplier = std::clamp(s.multiplier, kMinMultiplier, kMaxMultiplier);
     const int m = s.multiplier;
+    // Flow scale: fixed, or (flowLevel < 0) start at the preset's level and adapt to the GPU budget.
+    const bool autoFlow = cfg.settings.flowLevel < 0;
+    const int finestAllowed = autoFlow ? presetFlowLevel(s.quality) : cfg.settings.flowLevel;
+    int flowLevel = finestAllowed;
+    int pendingFlow = -1;          // level to switch to at the top of the next iteration
+    double lastFlowChange = nowSeconds();
+    s.flowLevel = flowLevel;
 
     D3D11Interpolator fg;
     fg.setColorFormat(DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -210,6 +217,7 @@ void LiveSession::Impl::run() {
     FramePacer pacer(m, latencyBias(cfg.latency));
     uint64_t pairIndex = 0;
     double lastMotionMs = 0, lastInterpMs = 0;
+    double lastSampleTime = 0;
     std::vector<double> slots;
     bool haveFrame = false;
     double windowStart = nowSeconds();
@@ -226,6 +234,18 @@ void LiveSession::Impl::run() {
     };
 
     while (!stop) {
+        if (pendingFlow >= 0 && fgW > 0) {
+            // Auto flow scale step: rebuild resources (device and cached shaders are kept).
+            flowLevel = pendingFlow;
+            pendingFlow = -1;
+            s.flowLevel = flowLevel;
+            if (!fg.initialize(fgW, fgH, s, &err)) {
+                fail(err);
+                break;
+            }
+            pacer.reset(m);
+            lastFlowChange = nowSeconds();
+        }
         overlay.pumpMessages();
         if (!IsWindow(target) || capture.closed()) {
             setStatus("hedef pencere kapandı");
@@ -271,7 +291,9 @@ void LiveSession::Impl::run() {
         if (arrival <= 0.0 || std::abs(arrival - now) > 1.0) arrival = now;  // clock sanity
 
         // Sample exact GPU timings every 30th frame; run asynchronously otherwise.
-        const bool sample = !cfg.asyncGpu || (pairIndex++ % 30) == 0;
+        // ...and at least once per second, so auto flow scale reacts quickly even at low frame rates.
+        const bool sample = !cfg.asyncGpu || (pairIndex++ % 30) == 0 || nowSeconds() - lastSampleTime > 1.0;
+        if (sample) lastSampleTime = nowSeconds();
         fg.setGpuTiming(sample);
         Timer proc;
         fg.pushTexture(frame.texture.Get());
@@ -325,6 +347,16 @@ void LiveSession::Impl::run() {
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             stats.warning = diagnose(stats, m);
+            stats.flowLevel = flowLevel;
+            stats.autoFlow = autoFlow;
+            if (autoFlow && lastMotionMs > 0 && stats.captureFps > 1 && t - lastFlowChange > 3.0) {
+                // Keep GarlyFG's GPU work under ~80 % of the game's frame interval; climb back when there
+                // is plenty of room (hysteresis + 3 s cooldown avoid oscillation).
+                const double budget = 1000.0 / stats.captureFps;
+                const double work = lastMotionMs + lastInterpMs * (m - 1);
+                if (work > 0.8 * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
+                else if (work < 0.35 * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
+            }
             overlay.setHud(std::to_string(m) + "x " + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
                                std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
                            cfg.showCounter);
