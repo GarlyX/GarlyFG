@@ -296,6 +296,7 @@ bool D3D11Interpolator::createResources(std::string* error) {
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, search_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medF16_, error)) return false;
     if (!createTexture(width_, height_, DXGI_FORMAT_R8_UNORM, true, static_, error)) return false;
+    if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R8_UNORM, true, conf_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R16G16_FLOAT, true, medB16_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevB_, error)) return false;
@@ -593,9 +594,11 @@ bool D3D11Interpolator::afterUpload() {
     c.grid[0] = medF_.w;
     c.grid[1] = medF_.h;
     c.motion[0] = params_.blockSize;
+    c.motion2[2] = settings_.fallbackCost0;
+    c.motion2[3] = settings_.fallbackCost1;
     setConstants(c);
-    dispatch(csConsistency_.Get(), {medF_.srv.Get(), medB_.srv.Get()}, {statsUav_.Get()}, divUp(medF_.w, 8),
-             divUp(medF_.h, 8));
+    dispatch(csConsistency_.Get(), {medF_.srv.Get(), medB_.srv.Get()}, {statsUav_.Get(), conf_.uav.Get()},
+             divUp(medF_.w, 8), divUp(medF_.h, 8));
     ctx_->CopyResource(statsStaging_.Get(), statsBuf_.Get());
     statsPending_ = true;
 
@@ -641,11 +644,12 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     c.scene[2] = settings_.sceneFractionThreshold;
     c.scene[3] = settings_.sceneHardCostThreshold;
     c.motionF[2] = settings_.sceneHardFractionThreshold;
+    c.motion2[0] = settings_.fallbackStrength;
     fillHud(c);
     setConstants(c);
     dispatch(csInterp_.Get(),
              {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get()},
+              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
              {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
     if (settings_.gpuTiming) {
         waitIdle();

@@ -15,6 +15,7 @@ cbuffer Params : register(b0)
     float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
     float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
     float4 gMotion2;  // x: rescue SAD threshold, y: rescue radius (0 = off)
+                      // consistency / interp: z: fallback strength, w: fallback cost0; gHud... see below
     float4 gHud;      // x: static tau (0 = protection off), y: min unchanged neighbours, z: ratio, w: rect count
     float4 gHudRect[4];  // user static regions, normalized x0 y0 x1 y1
 };
@@ -372,6 +373,7 @@ const char* const kConsistency = R"HLSL(
 Texture2D<float4>   gFwd   : register(t0);
 Texture2D<float4>   gBwd   : register(t1);
 RWByteAddressBuffer gStats : register(u0);
+RWTexture2D<unorm float> gConf : register(u1);  // Phase 8: per block confidence
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -383,6 +385,10 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 tb = clamp(int2(floor(c / bs)), int2(0, 0), gGrid.xy - 1);
     float2 b = gBwd.Load(int3(tb, 0)).xy;
     bool bad = length(f.xy + b) > 1.0 + 0.1 * length(f.xy);
+    // gMotion2.z/w: fallback cost0 / cost1
+    float conf = saturate((gMotion2.w - f.z) / (gMotion2.w - gMotion2.z));
+    if (bad) conf *= 0.5;
+    gConf[id.xy] = conf;
     uint prev;
     gStats.InterlockedAdd(0, (uint)(saturate(f.z) * 1024.0 + 0.5), prev);
     if (bad) gStats.InterlockedAdd(4, 1u, prev);
@@ -398,6 +404,7 @@ Texture2D<float2> gFwd  : register(t4);  // R16G16_FLOAT flow (1/4 of the RGBA32
 Texture2D<float2> gBwd  : register(t5);
 SamplerState      gLinear : register(s0);
 Texture2D<float>  gStatic : register(t6);  // static overlay mask (StaticMain)
+Texture2D<float>  gConfT  : register(t7);  // per block confidence (Phase 8)
 RWTexture2D<unorm float4> gOut   : register(u0);
 RWByteAddressBuffer       gStats : register(u1);
 RWTexture2D<unorm float>  gStaticOut : register(u2);
@@ -568,6 +575,24 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColCubic(gColA, pa);
     float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColCubic(gColB, pb);
     float4 col = (ca * wA + cb * wB) / (wA + wB);
+    // Low-confidence fallback (Phase 8): move towards the nearest real frame. gMotion2.x = strength.
+    if (gMotion2.x > 0.0 && !isStatic)
+    {
+        float2 g  = p / gInterp.z - 0.5;
+        float2 g0 = floor(g);
+        float2 fr = g - g0;
+        int2 i0 = int2(g0);
+        int2 hiG = gGrid.xy - 1;
+        float c00 = gConfT.Load(int3(clamp(i0, int2(0, 0), hiG), 0));
+        float c10 = gConfT.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), hiG), 0));
+        float c01 = gConfT.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), hiG), 0));
+        float c11 = gConfT.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), hiG), 0));
+        float top = c00 + (c10 - c00) * fr.x;
+        float bot = c01 + (c11 - c01) * fr.x;
+        float fbw = (1.0 - (top + (bot - top) * fr.y)) * gMotion2.x;
+        float4 nearC = t < 0.5 ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
+        col += (nearC - col) * fbw;
+    }
     gOut[id.xy] = col;
 }
 

@@ -68,6 +68,7 @@ private:
     FlowField fwd_, bwd_;  // median filtered, finest level
     FlowField tmp_;        // search result before propagation
     FlowField prevFwd_, prevBwd_;  // previous pair's flow (temporal predictor)
+    std::vector<float> conf_;     // Phase 8: per block confidence (8-bit quantized like the GPU texture)
     ImageF32 static_;              // Phase 7: 1 = static overlay pixel (kept in place)
     FlowField fwdH_, bwdH_;        // float16-rounded copies used by interpolate() (GPU parity)
     bool hasTemporal_ = false;

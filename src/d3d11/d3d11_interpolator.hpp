@@ -92,6 +92,7 @@ private:
     Tex medF_, medB_, out_;
     Tex search_;  // pass-1 search result, sized for the finest grid
     Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
+    Tex conf_;    // Phase 8: per block confidence (R8_UNORM, flow grid)
     Tex static_;  // Phase 7: static overlay mask (R8_UNORM, full resolution)
     Tex medF16_, medB16_;  // R16G16_FLOAT copies of the median flow, read by the interpolation pass
     bool hasTemporal_ = false;

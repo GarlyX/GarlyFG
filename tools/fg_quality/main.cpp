@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
     QualityPreset q;
     if (parseQuality(args.get("quality", "balanced"), q)) base.quality = q;
     if (args.has("hud-protect")) base.hudProtection = args.get("hud-protect") != "off";
+    if (args.has("fallback")) base.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
     if (args.has("hud")) {
         // One user static region in percent: x,y,w,h
         float x = 0, y = 0, w = 0, h = 0;

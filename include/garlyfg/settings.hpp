@@ -56,6 +56,14 @@ struct FGSettings {
     // frames while the scene around it moves, and that "no motion" explains clearly better than the local
     // motion vector, is kept in place; moving samples are not taken from such pixels.
     bool hudProtection = true;
+
+    // Phase 8: low-confidence fallback. Per block confidence = match cost (full below fallbackCost0, zero above
+    // fallbackCost1) x 0.5 if forward/backward inconsistent. Generated pixels move towards the nearest real
+    // frame by (1 - confidence) * fallbackStrength: judder instead of ghosting where motion is unreliable.
+    // 0 = off (default: lowers PSNR on every synthetic scene), 0.5 = normal, 1 = high.
+    float fallbackStrength = 0.0f;
+    float fallbackCost0 = 0.03f;
+    float fallbackCost1 = 0.08f;
     float hudStaticTau = 0.01f;  // max |luma difference| of an unchanged pixel
     int hudMinNeighbours = 6;    // unchanged pixels required in the 3x3 neighbourhood
     float hudRatio = 0.5f;       // zero-motion error < ratio * local-motion error

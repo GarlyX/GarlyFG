@@ -485,6 +485,7 @@ void CpuInterpolator::medianFilter(const FlowField& in, FlowField& out) {
 
 void CpuInterpolator::consistency() {
     const int bs = params_.blockSize;
+    conf_.assign(static_cast<size_t>(fwd_.gw) * fwd_.gh, 1.0f);
     double costSum = 0.0;
     int bad = 0;
     for (int by = 0; by < fwd_.gh; ++by) {
@@ -497,6 +498,10 @@ void CpuInterpolator::consistency() {
             const bool inconsistent = d > 1.0f + 0.1f * std::hypot(f.x, f.y);
             f.flag = inconsistent ? 1.0f : 0.0f;
             bad += inconsistent ? 1 : 0;
+            float c = std::clamp((settings_.fallbackCost1 - f.cost) / (settings_.fallbackCost1 - settings_.fallbackCost0),
+                                 0.0f, 1.0f);
+            if (inconsistent) c *= 0.5f;
+            conf_[static_cast<size_t>(by) * fwd_.gw + bx] = std::floor(c * 255.0f + 0.5f) / 255.0f;  // R8_UNORM
             costSum += f.cost;
         }
     }
@@ -621,8 +626,26 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     sampleColorCubic(A, pa.x, pa.y, ca);
                     sampleColorCubic(B, pb.x, pb.y, cb);
                 }
+                // Low-confidence fallback (Phase 8): move towards the nearest real frame.
+                float fbw = 0.0f;
+                const uint8_t* nearPx = (t < 0.5f ? A : B).row(y) + x * 4;
+                if (settings_.fallbackStrength > 0.0f && !isStatic) {
+                    const float gx = p.x / cell - 0.5f, gy = p.y / cell - 0.5f;
+                    const float fx0 = std::floor(gx), fy0 = std::floor(gy);
+                    const int x0 = static_cast<int>(fx0), y0b = static_cast<int>(fy0);
+                    const float fx = gx - fx0, fy = gy - fy0;
+                    auto cf = [&](int bx, int by) {
+                        bx = std::clamp(bx, 0, fwd_.gw - 1);
+                        by = std::clamp(by, 0, fwd_.gh - 1);
+                        return conf_[static_cast<size_t>(by) * fwd_.gw + bx];
+                    };
+                    const float top = cf(x0, y0b) + (cf(x0 + 1, y0b) - cf(x0, y0b)) * fx;
+                    const float bot = cf(x0, y0b + 1) + (cf(x0 + 1, y0b + 1) - cf(x0, y0b + 1)) * fx;
+                    fbw = (1.0f - (top + (bot - top) * fy)) * settings_.fallbackStrength;
+                }
                 for (int i = 0; i < 4; ++i) {
-                    const float val = (wA * ca[i] + wB * cb[i]) * inv;
+                    float val = (wA * ca[i] + wB * cb[i]) * inv;
+                    val += (static_cast<float>(nearPx[i]) - val) * fbw;
                     d[i] = static_cast<uint8_t>(std::clamp(val + 0.5f, 0.0f, 255.0f));
                 }
             }

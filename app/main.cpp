@@ -125,6 +125,12 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             o.vblankLock = v == "on" ? 1 : (v == "off" ? 0 : -1);
         } else if (a == "--sync-gpu") {
             o.syncGpu = true;
+        } else if (a == "--fallback") {
+            const std::string v = next();
+            if (v == "off") o.settings.fallbackStrength = 0.0f;
+            else if (v == "normal") o.settings.fallbackStrength = 0.5f;
+            else if (v == "high") o.settings.fallbackStrength = 1.0f;
+            else err = "--fallback off|normal|high bekliyor";
         } else if (a == "--hud-protect") {
             const std::string v = next();
             if (v == "on") o.settings.hudProtection = true;
@@ -186,6 +192,7 @@ void printHelp() {
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
+        "  --fallback F             off (varsayılan) | normal | high  hareketin güvenilmez olduğu yerde en yakın gerçek kareye yaklaş\n"
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
@@ -318,13 +325,13 @@ int runHeadless(const CliOptions& o) {
 // The first kBasicOptCount options are what a player needs; the rest (demo / developer) appear with A.
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,  // basic
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud,                               // advanced
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback,                    // advanced
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
 // Stable keys for the settings file (one per Opt, same order).
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback"};
 
 #if defined(_WIN32)
 // Global hotkeys (work while the game has focus): Ctrl+Alt+G toggles Frame Gen on the foreground
@@ -756,6 +763,8 @@ private:
         }
         options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
+        options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
+                               cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};
         options_[kSlowmo] = {"Ağır çekim", {"Yok", "2x yavaş", "4x yavaş", "8x yavaş"}, 0};
         baseSettings_ = cli.settings;
     }
@@ -776,6 +785,7 @@ private:
         s.adapterIndex = (a == 0 || a > static_cast<int>(adapters_.size())) ? kAdapterAuto : adapters_[a - 1].index;
         s.sceneChangeDetection = options_[kSceneDetect].index == 0;
         s.hudProtection = options_[kHud].index == 0;
+        s.fallbackStrength = options_[kFallback].index * 0.5f;
         s.flowLevel = options_[kFlow].index - 1;  // 0 = automatic (-1)
         return s;
     }

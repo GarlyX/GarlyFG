@@ -135,6 +135,11 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   bulaşması önlenir). Mini harita gibi opak bölgeler için `--hud x,y,g,y` (pencerenin yüzdesi, en fazla 4) o bölgeyi
   her zaman sabit tutar. Ölçüm (fast sahnesi, sabit HUD + altyazı benzeri metin): HUD PSNR 21.4 → 25.0 dB,
   sahne geneli +0.5 dB; kaydırmada −0.16 dB. Maliyet: 1080p'de ölçülemez, 4K'da ~0.45 ms.
+- **Hızlı hareket fallback'i** (gelişmiş ayar, `--fallback off|normal|high`, varsayılan kapalı): blok başına güven
+  (eşleşme maliyeti 0.03 → 0.08 arasında 1 → 0, ileri/geri tutarsız ise ×0.5); güvenin düşük olduğu yerde ara kare
+  en yakın gerçek kareye `(1 − güven) × güç` kadar yaklaşır — hareket kestirilemeyen bölgede hayalet yerine hafif
+  takılma. Sentetik ölçütte PSNR'ı düşürdüğü için (Normal: objects −0.5, fast −0.8 dB) varsayılan kapalıdır; çok hızlı
+  oyunlarda hayalet görülürse açın. Tüm kare çökerse (sahne kesmesi) FG zaten o çift için en yakın kareyi gösterir.
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
 Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
