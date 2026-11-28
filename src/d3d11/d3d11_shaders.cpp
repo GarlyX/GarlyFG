@@ -10,7 +10,8 @@ cbuffer Params : register(b0)
     int4   gSizes;    // xy: source size, zw: destination size
     int4   gGrid;     // xy: flow grid size, zw: parent grid size
     int4   gMotion;   // x: block size, y: has parent, z: coarse radius, w: refine radius
-    float4 gMotionF;  // x: lambda, y: is finest level, z: hard inconsistent fraction (scene cut), w: temporal
+    float4 gMotionF;  // x: lambda, y: is finest level, z: motion passes: neighbour-median lambda /
+                      //    scene pass: hard inconsistent fraction, w: temporal
     float4 gInterp;   // x: t, y: flow scale (level px -> full px), z: cell size (full px), w: occlusion tau
     float4 gScene;    // x: enabled, y: cost threshold, z: inconsistent fraction threshold, w: hard cost threshold
 };
@@ -167,6 +168,19 @@ void SearchMain(uint3 id : SV_DispatchThreadID)
 
 // Pass 2: propagation - adopt a 4-neighbour vector if it matches this block better,
 // then sub-pixel refinement on the finest level.
+#define S2(a, b) { float lo = min(a, b); b = max(a, b); a = lo; }
+float Med9(float p[9])
+{
+    S2(p[1], p[2]); S2(p[4], p[5]); S2(p[7], p[8]);
+    S2(p[0], p[1]); S2(p[3], p[4]); S2(p[6], p[7]);
+    S2(p[1], p[2]); S2(p[4], p[5]); S2(p[7], p[8]);
+    S2(p[0], p[3]); S2(p[5], p[8]); S2(p[4], p[7]);
+    S2(p[3], p[6]); S2(p[1], p[4]); S2(p[2], p[5]);
+    S2(p[4], p[7]); S2(p[4], p[2]); S2(p[6], p[4]);
+    S2(p[4], p[2]);
+    return p[4];
+}
+
 [numthreads(8, 8, 1)]
 void PropagateMain(uint3 id : SV_DispatchThreadID)
 {
@@ -175,15 +189,34 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
     int2 o = int2(id.xy) * bs;
     LoadBlockA(o);
     float2 pred = ParentPred(id.xy);
+    // Robust smoothness prior (Phase 4): 3x3 median of this level's search results.
+    float xs[9], ys[9];
+    [unroll] for (int j = 0; j < 9; ++j)
+    {
+        int2 q = clamp(int2(id.xy) + int2(j % 3 - 1, j / 3 - 1), int2(0, 0), gGrid.xy - 1);
+        float2 v = gSearch.Load(int3(q, 0)).xy;
+        xs[j] = v.x;
+        ys[j] = v.y;
+    }
+    float2 med = float2(Med9(xs), Med9(ys));
+    float  ln = gMotionF.z;
     float4 own = gSearch.Load(int3(id.xy, 0));
     int2  best = int2(own.xy);
-    float bestCost = own.z;
+    float bestCost = Cost(o, best, pred) + ln * (abs((float)best.x - med.x) + abs((float)best.y - med.y));
     const int2 nb[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-    [unroll] for (int i = 0; i < 4; ++i)
+    [unroll] for (int i = 0; i < 5; ++i)
     {
-        int2 q = clamp(int2(id.xy) + nb[i], int2(0, 0), gGrid.xy - 1);
-        int2 v = int2(gSearch.Load(int3(q, 0)).xy);
-        float c = Cost(o, v, pred);
+        int2 v;
+        if (i < 4)
+        {
+            int2 q = clamp(int2(id.xy) + nb[i], int2(0, 0), gGrid.xy - 1);
+            v = int2(gSearch.Load(int3(q, 0)).xy);
+        }
+        else
+        {
+            v = int2(floor(med + 0.5));
+        }
+        float c = Cost(o, v, pred) + ln * (abs((float)v.x - med.x) + abs((float)v.y - med.y));
         if (c < bestCost) { bestCost = c; best = v; }
     }
 
@@ -321,6 +354,36 @@ float4 ColAt(Texture2D<float4> C, float2 p)
     return C.SampleLevel(gLinear, (p + 0.5) / float2(gSizes.zw), 0);
 }
 
+// Catmull-Rom bicubic with 9 hardware-bilinear fetches (the two middle taps of each axis have positive
+// weights, so they merge into one bilinear fetch). Same clamp-to-edge semantics as the CPU reference.
+float4 ColCubic(Texture2D<float4> C, float2 p)
+{
+    float2 size = float2(gSizes.zw);
+    p = clamp(p, float2(0.0, 0.0), size - 1.0);
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 f2 = f * f, f3 = f2 * f;
+    float2 w0 = 0.5 * (-f3 + 2.0 * f2 - f);
+    float2 w1 = 0.5 * (3.0 * f3 - 5.0 * f2 + 2.0);
+    float2 w2 = 0.5 * (-3.0 * f3 + 4.0 * f2 + f);
+    float2 w3 = 0.5 * (f3 - f2);
+    float2 w12 = w1 + w2;
+    float2 t0 = (i - 1.0 + 0.5) / size;
+    float2 t12 = (i + w2 / w12 + 0.5) / size;
+    float2 t3 = (i + 2.0 + 0.5) / size;
+    float4 r = 0;
+    r += C.SampleLevel(gLinear, float2(t0.x,  t0.y), 0) * (w0.x  * w0.y);
+    r += C.SampleLevel(gLinear, float2(t12.x, t0.y), 0) * (w12.x * w0.y);
+    r += C.SampleLevel(gLinear, float2(t3.x,  t0.y), 0) * (w3.x  * w0.y);
+    r += C.SampleLevel(gLinear, float2(t0.x,  t12.y), 0) * (w0.x  * w12.y);
+    r += C.SampleLevel(gLinear, float2(t12.x, t12.y), 0) * (w12.x * w12.y);
+    r += C.SampleLevel(gLinear, float2(t3.x,  t12.y), 0) * (w3.x  * w12.y);
+    r += C.SampleLevel(gLinear, float2(t0.x,  t3.y), 0) * (w0.x  * w3.y);
+    r += C.SampleLevel(gLinear, float2(t12.x, t3.y), 0) * (w12.x * w3.y);
+    r += C.SampleLevel(gLinear, float2(t3.x,  t3.y), 0) * (w3.x  * w3.y);
+    return r;
+}
+
 [numthreads(16, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -388,7 +451,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float wA = t1 / (1.0 + cA * cA * invTau2);
     float wB = t  / (1.0 + cB * cB * invTau2);
     if (wA + wB < 1e-3) { wA = t1; wB = t; }
-    float4 col = (ColAt(gColA, pa) * wA + ColAt(gColB, pb) * wB) / (wA + wB);
+    // Performance preset: bilinear; otherwise bicubic (keeps thin lines sharp).
+    float4 ca = gMotion.y != 0 ? ColAt(gColA, pa) : ColCubic(gColA, pa);
+    float4 cb = gMotion.y != 0 ? ColAt(gColB, pb) : ColCubic(gColB, pb);
+    float4 col = (ca * wA + cb * wB) / (wA + wB);
     gOut[id.xy] = col;
 }
 )HLSL";

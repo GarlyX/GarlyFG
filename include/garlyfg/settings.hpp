@@ -68,6 +68,9 @@ struct MotionParams {
     int coarseRadius = 4;  // exhaustive search radius at the coarsest level
     int refineRadius = 1;  // local refinement radius on finer levels
     float lambda = 0.004f; // smoothness penalty per pixel of deviation from the parent vector
+    // Phase 4: penalty per pixel of deviation from the 3x3 median of the level's search results
+    // (propagation pass). Resolves periodic textures / aperture ambiguity (rotate +5.5 dB).
+    float neighborLambda = 0.01f;
     bool light = false;    // Performance preset: no propagation above the finest level, 5 interp candidates
 
     int coarsestLevel() const { return levels - 1; }

@@ -23,7 +23,9 @@ gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
 - **Vendor bağımsız GPU backend** (D3D11 compute, çalışma anında derlenen HLSL) + **CPU referans backend**.
   İki backend aynı algoritmayı uygular; çıktıları birbirine ~60 dB PSNR ile eşittir.
 - **Hiyerarşik blok eşleme**: luma piramidi, kaba seviyede tam arama, ince seviyelerde aday + yerel arama,
-  komşu yayılımı (propagation), alt piksel parabolik iyileştirme, 3x3 medyan filtre.
+  komşu yayılımı (propagation) + **komşu medyanı düzgünlük cezası**, alt piksel parabolik iyileştirme, 3x3 medyan filtre.
+- **Bikübik (Catmull-Rom) renk örnekleme**: ince çizgiler ve doku yarım piksel kaymada bulanıklaşmaz
+  (GPU'da 9 donanım bilinear okuması).
 - **Çift yönlü akış + tutarlılık kontrolü**: örtüşme (occlusion) bölgelerinde doğru taraftan örnekleme.
 - **Piksel başına aday seçimi** (13 aday): bilinear, sabit nokta yeniden örnekleme, sıfır ve köşe vektörleri;
   nesne kenarlarındaki hale (halo) etkisini azaltır.
@@ -152,8 +154,18 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 
 ## Ölçümler (RTX 3080 Ti, 0.1.0)
 
-Kalite (960x540, `fg_quality`, dengeli): GarlyFG'nin naif karışıma göre PSNR kazancı — kaydırma +10..16 dB,
-hızlı hareket +9 dB, nesneler +4 dB, dönme +2 dB; sahne kesmeleri 4/4 algılandı. CPU ve D3D11 sonuçları aynı.
+Kalite (960x540, `fg_quality`, dengeli, D3D11): GarlyFG'nin naif karışıma göre PSNR kazancı — kaydırma +18 dB,
+hızlı hareket +10 dB, dönme +7.5 dB, nesneler +5 dB; sahne kesmeleri 5/5 algılandı. CPU ve D3D11 sonuçları 52–61 dB eş.
+
+| Sahne | v0.3 PSNR | **Hareket v2 (Faz 4)** | Kenar PSNR | Titreme |
+|---|---|---|---|---|
+| objects | 34.91 dB | **35.94 dB** | 30.16 → 30.79 dB | 2.56 → 2.26 |
+| pan | 40.91 dB | **42.97 dB** | 36.78 → 38.65 dB | 1.27 → 0.89 |
+| rotate | 29.84 dB | **35.06 dB** | 26.00 → 29.25 dB | 2.36 → 1.22 |
+| fast | 30.28 dB | **30.29 dB** | 25.49 → 25.42 dB | 1.87 → 1.85 |
+
+Kalite ön ayarında dönme 26.65 → 33.65 dB (tam çözünürlüklü akış periyodik dokuda en çok yanılıyordu).
+Maliyet: oyun açıkken dönüşümlü A/B (`fg_ab`, 1080p/4K 4x) — fark ölçüm gürültüsünün içinde.
 
 Performans (`fg_bench`, dengeli, GPU senkronize ölçüm, yükleme hariç):
 
@@ -198,7 +210,11 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
 2. **Hareket tahmini** (ileri A→B ve geri B→A), en kaba seviyeden `finestLevel`'a kadar, 8x8 blok:
    - kaba seviyede ±4 tam arama; ince seviyelerde ebeveyn vektörü ×2, iki ebeveyn komşusu ve sıfır aday,
      ardından ±r yerel arama. Maliyet = SAD + λ·|v − ebeveyn|.
-   - **yayılım**: blok, 4 komşusunun vektörü daha iyi eşleşiyorsa onu alır (periyodik dokulara karşı).
+   - **yayılım**: blok, 4 komşusunun vektörü veya 3x3 komşu medyanı daha iyi eşleşiyorsa onu alır. Maliyete
+     `λn·|v − medyan|` (λn = 0.01) eklenir: periyodik doku / açıklık problemi yüzünden birden çok vektör eşit
+     eşleştiğinde komşularla uyumlu olan kazanır (dönme +5 dB). Ebeveyne göre daha büyük λ denendi: dönmeyi
+     iyileştiriyor ama ara seviyelerde tam sayı ebeveyn yüzünden kaydırmayı bozuyordu. Lucas–Kanade alt piksel
+     iyileştirme de denendi ve hafifçe kötüleştirdiği için eklenmedi.
    - en ince seviyede **zamansal aday**: önceki kare çiftinin vektörü de denenir (daha kararlı, daha az titreme;
      sahne kesmesinden sonra atlanır).
    - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**.
@@ -207,7 +223,7 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
 4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de
    p + (1−t)·v) en iyi eşleşen seçilir; renkler örtüşme farkındalıklı ağırlıklarla karıştırılır:
    `wA = (1−t)/(1+(cA/τ)²)`, `wB = t/(1+(cB/τ)²)` (cA, cB: o taraftaki akışın v ile uyumsuzluğu).
-   **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
+   Renkler Catmull-Rom ile örneklenir (Performans ön ayarında bilinear). **Aday budama:** çevredeki 4 grid vektörü 0.75 pikselden az ayrışıyorsa (düzgün hareket, karenin çoğu) köşe
    adayları atlanır ve 5 aday kullanılır; ara kare işi yaklaşık yarıya iner (WARP A/B: 370 → 194 ms), kalite aynı.
 
 Kalite ön ayarları: **Performans** (hareket 1/4 çözünürlükte, kaba seviyelerde yayılım yok, ara karede 3 aday),

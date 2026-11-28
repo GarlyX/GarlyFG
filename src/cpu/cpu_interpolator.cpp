@@ -92,6 +92,38 @@ inline void sampleColor(const ImageRGBA8& img, float x, float y, float out[4]) {
     }
 }
 
+// Catmull-Rom weights for the taps at -1, 0, +1, +2 (fraction t in [0, 1)).
+inline void catmullRom(float t, float w[4]) {
+    const float t2 = t * t, t3 = t2 * t;
+    w[0] = 0.5f * (-t3 + 2.0f * t2 - t);
+    w[1] = 0.5f * (3.0f * t3 - 5.0f * t2 + 2.0f);
+    w[2] = 0.5f * (-3.0f * t3 + 4.0f * t2 + t);
+    w[3] = 0.5f * (t3 - t2);
+}
+
+// Bicubic (Catmull-Rom) RGBA sample, clamp-to-edge. Keeps thin lines / fine texture sharp where
+// bilinear resampling at a half-pixel offset halves their contrast (Phase 4: pan +1.9 dB, objects +1.1 dB).
+inline void sampleColorCubic(const ImageRGBA8& img, float x, float y, float out[4]) {
+    x = std::clamp(x, 0.0f, static_cast<float>(img.width - 1));
+    y = std::clamp(y, 0.0f, static_cast<float>(img.height - 1));
+    const float fx0 = std::floor(x), fy0 = std::floor(y);
+    const int x0 = static_cast<int>(fx0), y0 = static_cast<int>(fy0);
+    float wx[4], wy[4];
+    catmullRom(x - fx0, wx);
+    catmullRom(y - fy0, wy);
+    float acc[4] = {0, 0, 0, 0};
+    for (int j = 0; j < 4; ++j) {
+        const int yy = std::clamp(y0 - 1 + j, 0, img.height - 1);
+        for (int i = 0; i < 4; ++i) {
+            const int xx = std::clamp(x0 - 1 + i, 0, img.width - 1);
+            const float w = wy[j] * wx[i];
+            const uint8_t* c = img.at(xx, yy);
+            for (int k = 0; k < 4; ++k) acc[k] += w * c[k];
+        }
+    }
+    for (int k = 0; k < 4; ++k) out[k] = acc[k];
+}
+
 // float32 -> float16 -> float32 with round-to-nearest-even (what a R16_FLOAT UAV store does).
 float toHalfPrecision(float f) {
     uint32_t x;
@@ -313,15 +345,41 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
                         predX = p0.x * 2.0f;
                         predY = p0.y * 2.0f;
                     }
+                    // Robust smoothness prior: 3x3 median of this level's search results. Where a periodic
+                    // texture or the aperture problem makes several vectors match equally well, the one that
+                    // agrees with the neighbourhood wins; at object edges the median keeps the majority side.
+                    float xs[9], ys[9];
+                    int n9 = 0;
+                    for (int j = -1; j <= 1; ++j)
+                        for (int i = -1; i <= 1; ++i) {
+                            const FlowVec& q = tmp_.clampedAt(bx + i, by + j);
+                            xs[n9] = q.x;
+                            ys[n9] = q.y;
+                            ++n9;
+                        }
+                    const float mx = median9(xs), my = median9(ys);
+                    const float ln = P.neighborLambda;
+                    auto cost = [&](int vx, int vy) {
+                        return blockSAD(A, B, ox, oy, vx, vy, bs) +
+                               P.lambda * (std::fabs(vx - predX) + std::fabs(vy - predY)) +
+                               ln * (std::fabs(vx - mx) + std::fabs(vy - my));
+                    };
                     const FlowVec& own = tmp_.at(bx, by);
                     int bestX = static_cast<int>(own.x), bestY = static_cast<int>(own.y);
-                    float bestCost = own.cost;
+                    float bestCost = cost(bestX, bestY);
+                    // Candidates: the 4 neighbours' search results and the (rounded) median itself.
                     const int nb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-                    for (const auto& d : nb) {
-                        const FlowVec& n = tmp_.clampedAt(bx + d[0], by + d[1]);
-                        const int vx = static_cast<int>(n.x), vy = static_cast<int>(n.y);
-                        const float c = blockSAD(A, B, ox, oy, vx, vy, bs) +
-                                        P.lambda * (std::fabs(vx - predX) + std::fabs(vy - predY));
+                    for (int k = 0; k < 5; ++k) {
+                        int vx, vy;
+                        if (k < 4) {
+                            const FlowVec& n = tmp_.clampedAt(bx + nb[k][0], by + nb[k][1]);
+                            vx = static_cast<int>(n.x);
+                            vy = static_cast<int>(n.y);
+                        } else {
+                            vx = static_cast<int>(std::floor(mx + 0.5f));
+                            vy = static_cast<int>(std::floor(my + 0.5f));
+                        }
+                        const float c = cost(vx, vy);
                         if (c < bestCost) { bestCost = c; bestX = vx; bestY = vy; }
                     }
                     FlowVec& o = f.at(bx, by);
@@ -480,8 +538,13 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 const float inv = 1.0f / (wA + wB);
 
                 float ca[4], cb[4];
-                sampleColor(A, pa.x, pa.y, ca);
-                sampleColor(B, pb.x, pb.y, cb);
+                if (params_.light) {  // Performance preset: bilinear colour fetches
+                    sampleColor(A, pa.x, pa.y, ca);
+                    sampleColor(B, pb.x, pb.y, cb);
+                } else {
+                    sampleColorCubic(A, pa.x, pa.y, ca);
+                    sampleColorCubic(B, pb.x, pb.y, cb);
+                }
                 for (int i = 0; i < 4; ++i) {
                     const float val = (wA * ca[i] + wB * cb[i]) * inv;
                     d[i] = static_cast<uint8_t>(std::clamp(val + 0.5f, 0.0f, 255.0f));
