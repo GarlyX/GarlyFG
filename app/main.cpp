@@ -63,6 +63,7 @@ struct CliOptions {
     bool noCounter = false;
     bool syncGpu = false;
     int vblankLock = -1;
+    double targetFps = 0.0;  // live: 0 = fixed multiplier, < 0 = display refresh, > 0 = rate
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
     LatencyMode latency = LatencyMode::Low;
@@ -82,7 +83,20 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
         else if (a == "--headless") o.headless = true;
         else if (a == "--ui-test") o.uiTest = true;
         else if (a == "--frames") o.frames = std::atoi(next().c_str());
-        else if (a == "-m" || a == "--multiplier") o.settings.multiplier = std::atoi(next().c_str());
+        else if (a == "-m" || a == "--multiplier") {
+            const std::string v = next();
+            if (v == "auto" || v == "ekran") {
+                o.targetFps = -1.0;  // adaptive: follow the display refresh rate
+                o.settings.multiplier = kMaxMultiplier;
+            } else {
+                o.settings.multiplier = std::atoi(v.c_str());
+            }
+        } else if (a == "--target") {
+            const std::string v = next();
+            o.targetFps = (v == "refresh" || v == "ekran") ? -1.0 : std::atof(v.c_str());
+            if (o.targetFps == 0.0 || o.targetFps > 1000.0) err = "--target refresh|FPS bekliyor";
+            o.settings.multiplier = kMaxMultiplier;
+        }
         else if (a == "-b" || a == "--backend") { if (!parseBackend(next(), o.settings.backend)) err = "geçersiz backend"; }
         else if (a == "-q" || a == "--quality") { if (!parseQuality(next(), o.settings.quality)) err = "geçersiz kalite"; }
         else if (a == "--scene") { if (!parseScene(next(), o.scene)) err = "geçersiz sahne"; }
@@ -143,7 +157,7 @@ void printHelp() {
         "  --frames N               headless modda gerçek kare sayısı (varsayılan 120)\n"
         "  -b, --backend B          auto | cpu | d3d11\n"
         "  --adapter N|warp         GPU adaptör indeksi (fg_gpuinfo ile listele)\n"
-        "  -m, --multiplier N       2 | 3 | 4\n"
+        "  -m, --multiplier N       2 | 3 | 4 | auto (oyun modu: ekran tazelemesine uyarla)\n"
         "  -q, --quality Q          performance | balanced | quality\n"
         "  --scene S                objects | pan | rotate | fast | scenecut\n"
         "  --fps F                  temel (gerçek) FPS, varsayılan 30\n"
@@ -155,6 +169,7 @@ void printHelp() {
         "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
         "  --latency M              low (varsayılan) | balanced | smooth  (gecikme / pürüzsüzlük dengesi)\n"
         "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
+        "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
@@ -188,6 +203,7 @@ int runCapture(const CliOptions& o) {
     cfg.latency = o.latency;
     cfg.asyncGpu = !o.syncGpu;
     cfg.vblankLock = o.vblankLock;
+    cfg.targetFps = o.targetFps;
     cfg.showCounter = !o.noCounter;
     LiveSession live;
     std::string err;
@@ -195,8 +211,11 @@ int runCapture(const CliOptions& o) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
         return 1;
     }
-    std::printf("Oyun modu: '%s' (%s, %dx%d) | %dx | Ctrl+C ile dur\n", win.title.c_str(), win.process.c_str(),
-                win.width, win.height, o.settings.multiplier);
+    const std::string modeText = o.targetFps < 0   ? std::string("ekrana uyarla")
+                                 : o.targetFps > 0 ? "hedef " + std::to_string(static_cast<int>(o.targetFps)) + " FPS"
+                                                   : std::to_string(o.settings.multiplier) + "x";
+    std::printf("Oyun modu: '%s' (%s, %dx%d) | %s | Ctrl+C ile dur\n", win.title.c_str(), win.process.c_str(),
+                win.width, win.height, modeText.c_str());
     SetConsoleCtrlHandler([](DWORD) -> BOOL { g_ctrlC = true; return TRUE; }, TRUE);
     const double start = nowSeconds();
     double sumCapture = 0, sumOutput = 0;
@@ -206,9 +225,9 @@ int runCapture(const CliOptions& o) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms | present %.2f ms | akış %s | %s\n",
+                    " | gecikme %5.1f ms | present %.2f ms | akış %s | oran %.2fx | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.presentMs, flowLevelName(s.flowLevel), s.status.c_str());
+                    s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning))
             std::printf("  UYARI: %s\n", s.warning.c_str());
         lastWarning = s.warning;
@@ -435,6 +454,7 @@ public:
         cfg.hwnd = hwnd;
         cfg.showCounter = options_[kCounter].index == 0;
         cfg.latency = static_cast<LatencyMode>(options_[kLatency].index);
+        cfg.targetFps = adaptiveMode() ? -1.0 : 0.0;
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
@@ -444,8 +464,9 @@ public:
         }
         liveHwnd_ = hwnd;
         liveTitle_ = title;
-        log("Oyun modu: '" + title + "' · " + std::to_string(cfg.settings.multiplier) +
-            "x. Oyun penceresine geçin; overlay oyun öndeyken görünür.");
+        log("Oyun modu: '" + title + "' · " +
+            (adaptiveMode() ? std::string("ekrana uyarla") : std::to_string(cfg.settings.multiplier) + "x") +
+            ". Oyun penceresine geçin; overlay oyun öndeyken görünür.");
     }
 
     void stopLive() {
@@ -590,7 +611,7 @@ public:
             }
             if (live_.running() && ls.realFrames != lastLiveReal_) {
                 lastLiveReal_ = ls.realFrames;
-                liveHistory_.push_back(static_cast<float>(ls.motionMs + ls.interpMs * (multiplier() - 1)));
+                liveHistory_.push_back(static_cast<float>(ls.motionMs + ls.interpMs * std::max(0.0, ls.ratio - 1.0)));
                 if (liveHistory_.size() > 200) liveHistory_.pop_front();
             }
         }
@@ -702,7 +723,9 @@ private:
                            cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
         options_[kCounter] = {"FPS sayacı", {"Açık", "Kapalı"}, cli.noCounter ? 1 : 0};
 
-        options_[kMultiplier] = {"Çarpan", {"2x", "3x", "4x"}, cli.settings.multiplier - 2};
+        // "Ekrana uyarla" (Phase 10): fractional multiplier that fills the display refresh (game mode).
+        options_[kMultiplier] = {"Çarpan", {"2x", "3x", "4x", "Ekrana uyarla"},
+                                 cli.targetFps != 0.0 ? 3 : cli.settings.multiplier - 2};
         options_[kQuality] = {"Kalite", {"Performans", "Dengeli", "Kalite"}, static_cast<int>(cli.settings.quality)};
         options_[kScene] = {"Sahne", {"Nesneler", "Kaydırma", "Dönme", "Hızlı hareket", "Sahne kesmesi"},
                             static_cast<int>(cli.scene)};
@@ -722,7 +745,9 @@ private:
 
     double slowmoFactor() const { return static_cast<double>(1 << options_[kSlowmo].index); }
     double baseFps() const { return std::atof(options_[kFps].values[options_[kFps].index].c_str()); }
-    int multiplier() const { return options_[kMultiplier].index + 2; }
+    // Adaptive mode previews as 4x in the offline demo.
+    int multiplier() const { return std::min(options_[kMultiplier].index + 2, kMaxMultiplier); }
+    bool adaptiveMode() const { return options_[kMultiplier].index == 3; }
 
     FGSettings currentSettings() const {
         FGSettings s = baseSettings_;
@@ -1100,7 +1125,7 @@ private:
         line("Durum         : " + s.status, s.overlayVisible ? theme::kGood : theme::kAccent2, true);
         line("Yakalama      : " + std::to_string(s.width) + "x" + std::to_string(s.height) + " · " + s.device, theme::kText);
         ++yy;
-        const double target = s.captureFps * multiplier();
+        const double target = s.targetFps > 0 ? std::min(s.targetFps, s.captureFps * 8.0) : s.captureFps * multiplier();
         line(fmt("Gerçek  %6.1f FPS", s.captureFps) + "   →   " + fmt("Çıkış  %6.1f FPS", s.outputFps) +
                  fmt("   (hedef %.0f", target) + fmt(", ekran %.0f Hz)", s.refreshHz),
              theme::kAccent, true);
@@ -1131,11 +1156,12 @@ private:
             c.text(vx, yy, value, col, false, w - 19);
             ++yy;
         };
-        const int m = multiplier();
+        const double ratio = s.ratio > 0 ? s.ratio : multiplier();
         row("Cihaz", s.device.empty() ? "-" : s.device, theme::kAccent);
+        row("Kare oranı", fmt("%.2fx", ratio) + (s.targetFps > 0 ? fmt(" (hedef %.0f FPS, kesirli)", s.targetFps) : " (sabit)"));
         row("Hareket", fmt("%.2f ms (GPU)", s.motionMs));
         row("Ara kare", fmt("%.2f ms (GPU) / kare", s.interpMs));
-        row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * (m - 1)));
+        row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * std::max(0.0, ratio - 1.0)));
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
         row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
         row("Vblank kilidi", s.vblankLocked ? "açık (" + std::to_string(s.displayDrops) + " çakışan kare atlandı)" : "kapalı");
@@ -1148,7 +1174,7 @@ private:
         if (yy < y + h - 1 && s.captureFps > 0) {
             const double budget = 1000.0 / s.captureFps;
             c.text(lx, yy, "Bütçe", theme::kDim);
-            const float frac = static_cast<float>((s.motionMs + s.interpMs * (m - 1)) / budget);
+            const float frac = static_cast<float>((s.motionMs + s.interpMs * std::max(0.0, ratio - 1.0)) / budget);
             const int gw = std::max(8, w - 32);
             c.gauge(vx, yy, gw, frac, frac < 0.8f ? theme::kGood : (frac < 1.0f ? theme::kAccent2 : theme::kBad), theme::kBorder);
             c.text(vx + gw + 1, yy, fmt("%.0f%%", frac * 100.0) + " / " + fmt("%.1f", budget) + " ms", theme::kDim);

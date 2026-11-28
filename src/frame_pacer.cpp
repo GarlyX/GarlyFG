@@ -17,6 +17,49 @@ void FramePacer::reset(int multiplier) {
     lastLatency_ = 0.0;
     lastVblank_ = -1.0;
     droppedByDisplay_ = 0;
+    gridNext_ = -1.0;
+    procInterval_ = 1.0 / 60.0;
+}
+
+void FramePacer::setTarget(double targetFps, double maxRatio) {
+    if (targetFps != targetFps_) gridNext_ = -1.0;
+    targetFps_ = std::max(0.0, targetFps);
+    maxRatio_ = std::max(1.0, maxRatio);
+}
+
+double FramePacer::effectiveRatio() const {
+    if (!adaptive()) return multiplier_;
+    return std::clamp(procInterval_ * targetFps_, 1.0, maxRatio_);
+}
+
+void FramePacer::emitFixed(double start, std::vector<PresentSlot>& slots) const {
+    const double step = interval_ / multiplier_;
+    for (int k = 0; k < multiplier_; ++k) {
+        PresentSlot s;
+        s.time = start + k * step;
+        s.t = static_cast<float>(k + 1) / static_cast<float>(multiplier_);
+        slots.push_back(s);
+    }
+}
+
+void FramePacer::emitTarget(double start, double /*ready*/, std::vector<PresentSlot>& slots) {
+    // Fractional multiplier: output frames are `step` apart (1 / target, at most maxRatio per real frame).
+    // u is the content offset inside this real interval (0 = previous real frame, interval = this one);
+    // the slot that shows u is presented at start + u - step, like the fixed multiplier
+    // (u = step .. interval). The phase carries over to the next real frame, so the output stays an even
+    // `step` cadence whatever the source rate, and a late real frame shifts slots instead of losing them.
+    const double span = procInterval_;
+    const double step = std::max(1.0 / targetFps_, span / maxRatio_);
+    if (gridNext_ <= 0.0 || gridNext_ > step + 1e-9) gridNext_ = step;  // (re)start: first slot one step in
+    double u = gridNext_;
+    while (u <= span + 1e-9) {
+        PresentSlot s;
+        s.time = start + u - step;
+        s.t = static_cast<float>(std::clamp(u / span, 1.0 / 64.0, 1.0));
+        slots.push_back(s);
+        u += step;
+    }
+    gridNext_ = u - span;  // in (0, step]
 }
 
 void FramePacer::setDisplay(double period, double vblankTime, bool snap, double margin) {
@@ -34,6 +77,9 @@ double FramePacer::vblankAtOrAfter(double t) const {
 void FramePacer::onRealFrame(double arrival, double processing, std::vector<PresentSlot>& slots, int framesSincePrev) {
     slots.clear();
     if (hasPrev_) {
+        const double raw = std::max(0.0, arrival - lastArrival_);
+        if (samples_ == 0) procInterval_ = raw > 0.0 ? raw : procInterval_;
+        else procInterval_ += (std::min(raw, procInterval_ * 3.0) - procInterval_) * 0.1;
         const double dt = (arrival - lastArrival_) / std::max(1, framesSincePrev);
         if (dt > 0.0 && samples_++ == 0) {
             interval_ = dt;  // first measurement: adopt directly instead of easing from the default
@@ -52,17 +98,13 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
     // Latency control: drift the cadence towards the earliest possible slot by a fraction
     // of the queueing lag per frame, and hard-resync if the queue grew beyond 1.5 intervals.
     if (start > ready) start -= (start - ready) * latencyBias_;
-    if (start - ready > 1.5 * interval_) start = ready + interval_;
-    const double step = interval_ / multiplier_;
-    for (int k = 0; k < multiplier_; ++k) {
-        PresentSlot s;
-        s.time = start + k * step;
-        s.t = static_cast<float>(k + 1) / static_cast<float>(multiplier_);
-        slots.push_back(s);
-    }
-    nextSlot_ = start + interval_;
+    const double span = adaptive() ? procInterval_ : interval_;
+    if (start - ready > 1.5 * span) start = ready + span;
+    if (adaptive()) emitTarget(start, ready, slots);
+    else emitFixed(start, slots);
+    nextSlot_ = start + (adaptive() ? procInterval_ : interval_);
 
-    if (snap_) {
+    if (snap_ && !adaptive()) {
         // Aim each frame at a refresh: present `margin` before the first vblank the slot can make.
         // A generated frame that would land on the same refresh as the previous one is dropped
         // (it would never be visible); the real frame is always kept, one refresh later if needed.

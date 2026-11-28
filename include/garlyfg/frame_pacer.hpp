@@ -7,6 +7,11 @@
 // setDisplay() the pacer aims every frame at a specific refresh (presenting just before it) and
 // drops generated frames that would collide on the same refresh (output > refresh rate).
 
+//
+// Phase 10: target-FPS (adaptive) mode. Instead of a fixed multiplier the output runs on a fixed
+// grid of 1 / targetFps (e.g. the display refresh rate) and every slot gets its own content position
+// t, so 47 FPS -> 200 Hz works as a fractional ~4.26x multiplier with perfectly even output.
+
 #include <vector>
 
 namespace gfg {
@@ -29,6 +34,15 @@ public:
     void setDisplay(double period, double vblankTime, bool snap, double margin = 0.0015);
     double displayPeriod() const { return period_; }
 
+    // Target-FPS mode: targetFps > 0 replaces the fixed multiplier with an output grid of 1 / targetFps.
+    // The generated-frame count per real frame is capped at maxRatio - 1 (GPU budget / quality).
+    // 0 returns to the fixed multiplier.
+    void setTarget(double targetFps, double maxRatio = 8.0);
+    double targetFps() const { return targetFps_; }
+    bool adaptive() const { return targetFps_ > 0.0; }
+    // Output frames per real frame currently produced (multiplier, or interval * target).
+    double effectiveRatio() const;
+
     // A real frame arrived at `arrival` (seconds) and its generated frames are ready
     // `processing` seconds later. Fills `slots` in presentation order; the last slot is the real
     // frame (t = 1). With display snapping, colliding generated frames are omitted.
@@ -44,6 +58,8 @@ public:
 
 private:
     double vblankAtOrAfter(double t) const;
+    void emitFixed(double start, std::vector<PresentSlot>& slots) const;
+    void emitTarget(double start, double ready, std::vector<PresentSlot>& slots);
 
     int multiplier_ = 2;
     double latencyBias_ = 0.03;
@@ -58,6 +74,13 @@ private:
     bool snap_ = false;
     double lastVblank_ = -1.0;
     int droppedByDisplay_ = 0;
+    // target mode
+    double targetFps_ = 0.0, maxRatio_ = 8.0;
+    // Interval between the frames the consumer actually processed (no division by skipped frames, zero
+    // deltas included: WGC timestamps are quantized and two captures can share one). Target mode covers
+    // exactly this span per real frame, so the output rate equals the target however many frames are skipped.
+    double procInterval_ = 1.0 / 60.0;
+    double gridNext_ = -1.0;  // content offset of the next output frame (<= 0: not started)
 };
 
 // Statistics of a presented frame sequence (used by tools / UI).

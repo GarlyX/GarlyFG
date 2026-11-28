@@ -28,6 +28,8 @@ add_test(NAME quality_cpu
          COMMAND fg_quality --backend cpu --ci --res 640x360 --pairs 3)
 add_test(NAME pacing
          COMMAND fg_pacing --ci --seconds 10)
+add_test(NAME pacing_target
+         COMMAND fg_pacing --ci --seconds 10 --refresh 200 --target 200)
 add_test(NAME bench_smoke_cpu
          COMMAND fg_bench --backend cpu --res 640x360 --multiplier 2,4 --iters 2)
 add_test(NAME imgtool_roundtrip

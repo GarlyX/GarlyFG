@@ -58,14 +58,14 @@ std::string windowTitle(HWND w) {
     return s;
 }
 
-// Explains the most common reasons why the output rate falls short of capture rate x multiplier.
-std::string diagnose(const LiveStats& s, int multiplier) {
+// Explains the most common reasons why the output rate falls short of the expected rate.
+std::string diagnose(const LiveStats& s, double expectedOut) {
     if (s.outputFps <= 1.0 || s.captureFps <= 1.0) return {};
     const double frameMs = 1000.0 / s.outputFps;
     // Present() itself eats most of each output frame: the driver throttles our (background) window.
     // Measured on NVIDIA: "Background Application Max Frame Rate" pins Present to its limit while the
     // game, not the overlay, owns the foreground.
-    if (s.presentMs > 0.6 * frameMs && s.outputFps < s.captureFps * multiplier * 0.9) {
+    if (s.presentMs > 0.6 * frameMs && s.outputFps < expectedOut * 0.9) {
         char b[256];
         std::snprintf(b, sizeof(b),
                       "Sunum sürücü tarafından ~%.0f FPS'e kısılıyor. NVIDIA: Denetim Masası > 3B ayarlarını yönet > "
@@ -73,10 +73,12 @@ std::string diagnose(const LiveStats& s, int multiplier) {
                       s.outputFps);
         return b;
     }
-    if (s.refreshHz > 1.0 && s.captureFps * multiplier > s.refreshHz * 1.05) {
-        char b[160];
-        std::snprintf(b, sizeof(b), "Hedef çıkış (%.0f FPS) ekran yenilemesinden (%.0f Hz) yüksek: çarpanı düşürün",
-                      s.captureFps * multiplier, s.refreshHz);
+    if (s.refreshHz > 1.0 && expectedOut > s.refreshHz * 1.05) {
+        char b[192];
+        std::snprintf(b, sizeof(b),
+                      "Hedef çıkış (%.0f FPS) ekran yenilemesinden (%.0f Hz) yüksek: çarpanı düşürün veya "
+                      "'Ekrana uyarla' seçin",
+                      expectedOut, s.refreshHz);
         return b;
     }
     return {};
@@ -213,9 +215,17 @@ void LiveSession::Impl::run() {
         return;
     }
     setStatus("ilk kare bekleniyor");
-    overlay.setHud(std::to_string(m) + "x", cfg.showCounter);
+    const bool adaptive = cfg.targetFps != 0.0;
+    overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", cfg.showCounter);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
+    // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
+    auto targetRate = [&](double refreshHz) {
+        if (cfg.targetFps > 0) return cfg.targetFps;
+        return refreshHz > 1.0 ? refreshHz : 60.0;
+    };
+    double refreshNow = stats.refreshHz;
+    if (adaptive) pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
     // Refresh-locked pacing: costs ~one margin of latency, removes present-jitter judder; automatic mode
     // keeps it off for the Low latency mode.
     // Measured (Oturum 4): waiting for the refresh boundary delays the loop and costs capture frames
@@ -359,9 +369,17 @@ void LiveSession::Impl::run() {
             stats.captureFps = windowCaptures / (t - windowStart);
             stats.outputFps = windowPresents / (t - windowStart);
             stats.refreshHz = displayRefreshHz(target);
+            if (adaptive && stats.refreshHz != refreshNow) {
+                refreshNow = stats.refreshHz;  // monitor / refresh rate changed
+                pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
+            }
+            stats.targetFps = adaptive ? pacer.targetFps() : 0.0;
+            stats.ratio = pacer.effectiveRatio();
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
-            stats.warning = diagnose(stats, m);
+            const double expectedOut =
+                adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
+            stats.warning = diagnose(stats, expectedOut);
             stats.flowLevel = flowLevel;
             stats.autoFlow = autoFlow;
             stats.vblankLocked = vblankOk && pacer.displayPeriod() > 0;
@@ -370,11 +388,11 @@ void LiveSession::Impl::run() {
                 // Keep GarlyFG's GPU work under ~80 % of the game's frame interval; climb back when there
                 // is plenty of room (hysteresis + 3 s cooldown avoid oscillation).
                 const double budget = 1000.0 / stats.captureFps;
-                const double work = lastMotionMs + lastInterpMs * (m - 1);
+                const double work = lastMotionMs + lastInterpMs * std::max(0.0, stats.ratio - 1.0);
                 if (work > 0.8 * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
                 else if (work < 0.35 * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
             }
-            overlay.setHud(std::to_string(m) + "x " + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
+            overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
                                std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
                            cfg.showCounter);
             presentSum = acquireSum = 0;

@@ -7,6 +7,9 @@
 //
 //   fg_pacing [--fps 30,45,60] [--multiplier 2,3,4] [--jitter 0.10] [--spikes 0.02]
 //             [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--csv out.csv] [--ci]
+//
+// --target HZ (with --refresh): Phase 10 target-FPS mode against the best fixed multiplier, measured as
+// content judder: how evenly the shown game time advances from one refresh to the next.
 
 #include <cmath>
 #include <random>
@@ -87,6 +90,128 @@ Sim simulate(double fps, int m, double jitter, double spikes, double procMs, dou
     return s;
 }
 
+// --- Phase 10: content judder of fixed multiplier vs target-FPS output --------------------------------
+struct Shown {
+    double present;  // Present call time
+    double content;  // game time the frame depicts
+};
+
+struct JudderResult {
+    double outFps = 0;      // distinct frames shown per second
+    double judderMs = 0;    // std of the content advance per refresh
+    double repeats = 0;     // % of refreshes that repeat the previous frame
+    double latencyMs = 0;
+    double ratio = 0;       // output frames per real frame
+};
+
+JudderResult judder(std::vector<Shown> v, double period, double seconds) {
+    JudderResult r;
+    if (v.size() < 10) return r;
+    for (size_t i = 1; i < v.size(); ++i) v[i].present = std::max(v[i].present, v[i - 1].present + 1e-5);
+    // Refresh at which each frame becomes visible; the newest frame per refresh wins.
+    std::vector<std::pair<double, double>> perRefresh;  // (vblank, content)
+    for (const Shown& s : v) {
+        const double vb = std::ceil((s.present + 0.0015) / period - 1e-9) * period;
+        if (!perRefresh.empty() && vb <= perRefresh.back().first + 1e-9) perRefresh.back().second = s.content;
+        else perRefresh.push_back({vb, s.content});
+    }
+    // Walk every refresh: a refresh without a new frame shows the previous one again (content advance 0).
+    std::vector<double> adv;
+    size_t j = 0;
+    double shown = perRefresh[0].second;
+    int repeats = 0;
+    const double first = perRefresh.front().first + 0.5;  // skip warm-up
+    for (double vb = perRefresh.front().first; vb <= perRefresh.back().first + 1e-9; vb += period) {
+        double c = shown;
+        bool fresh = false;
+        while (j < perRefresh.size() && perRefresh[j].first <= vb + 1e-9) {
+            c = perRefresh[j++].second;
+            fresh = true;
+        }
+        if (vb > first) {
+            adv.push_back((c - shown) * 1000.0);
+            if (!fresh) ++repeats;
+        }
+        shown = c;
+    }
+    double sum = 0, sq = 0;
+    for (double a : adv) { sum += a; sq += a * a; }
+    const double mean = adv.empty() ? 0 : sum / adv.size();
+    r.judderMs = adv.empty() ? 0 : std::sqrt(std::max(0.0, sq / adv.size() - mean * mean));
+    r.repeats = adv.empty() ? 0 : 100.0 * repeats / adv.size();
+    r.outFps = static_cast<double>(perRefresh.size()) / seconds;
+    return r;
+}
+
+JudderResult simulateTarget(double fps, double targetHz, double refreshHz, int fixedM, double jitter, double procMs,
+                            double seconds, uint32_t seed, double bias, double presentJitterMs) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    std::uniform_real_distribution<double> wake(0.0, presentJitterMs / 1000.0);
+    const double nominal = 1.0 / fps;
+    FramePacer pacer(std::max(1, fixedM), bias);
+    if (fixedM <= 0) {
+        pacer.setTarget(targetHz);
+        pacer.setDisplay(1.0 / refreshHz, 0.0, false);
+    }
+    std::vector<PresentSlot> slots;
+    std::vector<Shown> shown;
+    double t = 0.0, prev = 0.0, latSum = 0.0;
+    int n = 0;
+    size_t generated = 0;
+    while (t < seconds) {
+        prev = t;
+        t += std::max(nominal * (1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5)), nominal * 0.25);
+        const double proc = procMs / 1000.0 * (0.8 + 0.4 * uni(rng));
+        pacer.onRealFrame(t, proc, slots);
+        for (const PresentSlot& s : slots) shown.push_back({s.time + wake(rng), prev + s.t * (t - prev)});
+        generated += slots.size();
+        latSum += pacer.queueLatency();
+        ++n;
+    }
+    JudderResult r = judder(shown, 1.0 / refreshHz, seconds);
+    r.latencyMs = n ? latSum / n * 1000.0 : 0.0;
+    r.ratio = n ? static_cast<double>(generated) / n : 0.0;
+    return r;
+}
+
+int runTargetMode(const tools::Args& args, double refresh, double presentJitter) {
+    const double target = args.getDouble("target", refresh);
+    const auto fpsList = tools::parseIntList(args.get("fps"), {37, 47, 55, 60, 71});
+    const double jitter = args.getDouble("jitter", 0.05);
+    const double proc = args.getDouble("proc", 3.0);
+    const double seconds = args.getDouble("seconds", 20.0);
+    const uint32_t seed = static_cast<uint32_t>(args.getInt("seed", 1));
+    const double bias = args.getDouble("latency-bias", 0.12);
+    std::printf("Hedef FPS modu (Faz 10) | ekran %.0f Hz | hedef %.0f FPS | jitter %.0f%% | present sapması 0-%.1f ms\n"
+                "İçerik titremesi = ekrandaki oyun zamanının tazeleme başına ilerleyişinin std'si (0 = kusursuz akıcı)\n\n",
+                refresh, target, jitter * 100, presentJitter);
+    tools::Table table({"Temel FPS", "Mod", "Kare/gerçek", "Görünen FPS", "İçerik titremesi ms", "Tekrar %", "Gecikme ms"});
+    int failures = 0;
+    for (int fps : fpsList) {
+        // Best fixed multiplier: the largest that does not exceed the target (at least 2x).
+        const int bestM = std::clamp(static_cast<int>(target / fps), 2, 4);
+        for (int m : {bestM, 0}) {
+            const JudderResult r = simulateTarget(fps, target, refresh, m, jitter, proc, seconds, seed, bias, presentJitter);
+            table.add({std::to_string(fps), m > 0 ? "sabit " + std::to_string(m) + "x" : "hedef " + tools::f2(target, "%.0f"),
+                       tools::f2(r.ratio), tools::f2(r.outFps, "%.1f"), tools::f2(r.judderMs), tools::f2(r.repeats, "%.1f"),
+                       tools::f2(r.latencyMs)});
+            static JudderResult fixedR;
+            if (m > 0) {
+                fixedR = r;
+            } else {
+                // Target mode must reach the refresh rate (within 5 %: present jitter makes a few frames share a refresh) and judder no more than the fixed multiplier.
+                if (target <= refresh * 1.001 && r.outFps < std::min(target, fps * 8.0) * 0.95) ++failures;
+                if (r.judderMs > fixedR.judderMs * 1.05 + 0.05) ++failures;
+            }
+        }
+    }
+    table.print();
+    std::printf("\nSONUÇ: %s\n", failures ? "hedef FPS modu bazı senaryolarda daha kötü" : "hedef FPS modu tüm senaryolarda daha akıcı");
+    return (args.has("ci") && failures) ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -97,8 +222,13 @@ int main(int argc, char** argv) {
                     "          [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--refresh 200]\n"
                     "          [--csv out.csv] [--ci]\n"
                     "  --present-jitter ms: Present çağrısının işletim sistemi uyanma sapması (--refresh ile varsayılan 0.8)\n"
-                    "  --refresh Hz: ekran modeli (kareler bir sonraki tazelemede görünür) + vblank kilitli strateji\n");
+                    "  --refresh Hz: ekran modeli (kareler bir sonraki tazelemede görünür) + vblank kilitli strateji\n"
+                    "  --target Hz: (--refresh ile) hedef FPS modu ile sabit çarpanın içerik titremesi karşılaştırması\n");
         return 0;
+    }
+    if (args.has("target")) {
+        const double refresh = args.getDouble("refresh", 200.0);
+        return runTargetMode(args, refresh, args.getDouble("present-jitter", 0.8));
     }
     const auto fpsList = tools::parseIntList(args.get("fps"), {30, 45, 60});
     const auto mults = tools::parseIntList(args.get("multiplier"), {2, 3, 4});

@@ -45,6 +45,10 @@ struct LiveConfig {
     LatencyMode latency = LatencyMode::Low;
     // Refresh-locked pacing (Phase 11, experimental): 1 = on, otherwise off (measured to cost frames today).
     int vblankLock = -1;
+    // Target-FPS (adaptive) frame generation (Phase 10): 0 = fixed multiplier, < 0 = display refresh rate,
+    // > 0 = that output rate. The multiplier then becomes fractional (e.g. 47 -> 200 FPS = 4.26x).
+    double targetFps = 0.0;
+    double maxRatio = 8.0;      // adaptive mode: at most this many output frames per real frame
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
@@ -61,6 +65,8 @@ struct LiveStats {
     double captureFps = 0;      // real frames per second delivered by the game
     double outputFps = 0;       // presents per second
     double refreshHz = 0;       // display refresh rate (DWM)
+    double targetFps = 0;       // adaptive mode output target (0 = fixed multiplier)
+    double ratio = 0;           // output frames per real frame (multiplier or fractional)
     double motionMs = 0;        // GPU motion estimation per real frame
     double interpMs = 0;        // GPU interpolation per generated frame
     double latencyMs = 0;       // arrival of a real frame -> its presentation

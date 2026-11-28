@@ -18,6 +18,8 @@ gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
 
 - **Frame Gen 2x** ve **Multi Frame Gen 3x / 4x** — hareket tahmini gerçek kare çifti başına bir kez yapılır,
   her ek kare sadece ucuz bir ara kare geçişidir.
+- **Ekrana uyarla (kesirli çarpan)** — çıkış, oyunun FPS'inden bağımsız olarak ekran tazelemesine (veya seçilen
+  hedefe) sabitlenir: 47 FPS → 200 Hz = 4.26x. Her çıkış karesi kendi içerik zamanını (t) alır.
 - **Vendor bağımsız GPU backend** (D3D11 compute, çalışma anında derlenen HLSL) + **CPU referans backend**.
   İki backend aynı algoritmayı uygular; çıktıları birbirine ~60 dB PSNR ile eşittir.
 - **Hiyerarşik blok eşleme**: luma piramidi, kaba seviyede tam arama, ince seviyelerde aday + yerel arama,
@@ -81,7 +83,23 @@ zamanlamasıyla sunar. Yakalama, üretim ve sunum aynı D3D11 cihazında çalı�
 build\bin\garlyfg.exe                                   # arayüzde Enter → pencere seç → Enter
 build\bin\garlyfg.exe --list-windows                    # yakalanabilir pencereler
 build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu (Ctrl+C ile dur)
+build\bin\garlyfg.exe --capture "oyun adı" -m auto      # ekrana uyarla: çıkış = ekran tazelemesi
+build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkış (kesirli çarpan)
 ```
+
+- **Ekrana uyarla** (arayüzde Çarpan = "Ekrana uyarla", `-m auto`): oyun FPS'i dalgalansa da çıkış ekran
+  tazelemesinde kalır; çarpan kesirlidir (en fazla 8x). Ölçüm (`fg_testwindow`, 200 Hz ekran, RTX 3080 Ti):
+
+  | Oyun FPS | Mod | Çıkış | Oran | Gecikme |
+  |---|---|---|---|---|
+  | 30 | ekrana uyarla | 198.5 FPS | 6.93x | 27 ms |
+  | 47 | ekrana uyarla | 200–201 FPS | 4.20x | 18 ms |
+  | 60 | ekrana uyarla | 199.7 FPS | 3.30x | 13 ms |
+  | 60 | sabit 3x | 163–172 FPS | 3x | 13–15 ms |
+  | 40 | `--target 120` | 119.9 FPS | 3.02x | 17.5 ms |
+
+  Simülasyonda (`fg_pacing --refresh 200 --target 200`) içerik titremesi sabit çarpana göre 1.5–3.2 ms'den
+  ~1.2 ms'ye, tekrar eden tazeleme oranı %7–29'dan ~%3'e iner.
 
 - Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı (özel/exclusive tam ekran yakalanamaz).
 - Overlay yalnızca oyun penceresi ön plandayken görünür; Alt+Tab ile çıkınca gizlenir.
@@ -127,7 +145,7 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 | `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
 | `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
 | `fg_ab`      | İki komutu dönüşümlü çalıştırıp `result anahtar=değer` çıktılarının medyan/min/maks karşılaştırması (arka planda oyun açıkken bile adil A/B) |
-| `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme). `--refresh HZ` ekran modelini (kareler tazeleme anında görünür) ve vblank hizalamasını, `--present-jitter MS` Present zamanlama titreşimini ekler |
+| `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme). `--refresh HZ` ekran modelini (kareler tazeleme anında görünür) ve vblank hizalamasını, `--present-jitter MS` Present zamanlama titreşimini ekler; `--target HZ` hedef FPS modunu en iyi sabit çarpanla içerik titremesi (tazeleme başına oyun zamanı ilerleyişinin std'si) ve tekrar eden tazeleme oranıyla karşılaştırır |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
 | `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
 | `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için; `--flash N` gecikme ölçümü için |
