@@ -48,6 +48,7 @@ struct WgcCapture::Impl {
     SizeInt32 poolSize{0, 0};
     HANDLE event = nullptr;
     int bufferCount = 2;
+    DirectXPixelFormat format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
     std::atomic<bool> closed{false};
 
     ~Impl() {
@@ -58,8 +59,8 @@ struct WgcCapture::Impl {
 WgcCapture::WgcCapture() = default;
 WgcCapture::~WgcCapture() { stop(); }
 
-bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error, int bufferCount) {
-    return startItem(device, window, nullptr, error, bufferCount);
+bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error, int bufferCount, bool hdr) {
+    return startItem(device, window, nullptr, error, bufferCount, hdr);
 }
 
 bool WgcCapture::startMonitor(ID3D11Device* device, HMONITOR monitor, std::string* error, int bufferCount) {
@@ -67,7 +68,7 @@ bool WgcCapture::startMonitor(ID3D11Device* device, HMONITOR monitor, std::strin
 }
 
 bool WgcCapture::startItem(ID3D11Device* device, HWND window, HMONITOR monitor, std::string* error,
-                           int bufferCount) {
+                           int bufferCount, bool hdr) {
     stop();
     try {
         try {
@@ -82,6 +83,7 @@ bool WgcCapture::startItem(ID3D11Device* device, HWND window, HMONITOR monitor, 
         auto impl = std::make_unique<Impl>();
         impl->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         impl->bufferCount = std::max(1, bufferCount);
+        impl->format = hdr ? DirectXPixelFormat::R16G16B16A16Float : DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
         Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
         winrt::check_hresult(device->QueryInterface(IID_PPV_ARGS(&dxgi)));
@@ -98,7 +100,7 @@ bool WgcCapture::startItem(ID3D11Device* device, HWND window, HMONITOR monitor, 
                                                           winrt::put_abi(impl->item)));
         impl->poolSize = impl->item.Size();
         impl->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            impl->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, impl->bufferCount, impl->poolSize);
+            impl->device, impl->format, impl->bufferCount, impl->poolSize);
 
         Impl* raw = impl.get();
         impl->arrivedRevoker = impl->pool.FrameArrived(winrt::auto_revoke, [raw](auto&&, auto&&) { SetEvent(raw->event); });
@@ -169,7 +171,7 @@ bool WgcCapture::acquire(Frame& out, int timeoutMs, bool newestOnly) {
         if (size.Width != impl_->poolSize.Width || size.Height != impl_->poolSize.Height) {
             // Window resized: future frames use the new size (this frame stays valid).
             impl_->poolSize = size;
-            impl_->pool.Recreate(impl_->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, impl_->bufferCount, size);
+            impl_->pool.Recreate(impl_->device, impl_->format, impl_->bufferCount, size);
         }
         auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         out.texture.Reset();

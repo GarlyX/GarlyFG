@@ -301,7 +301,9 @@ bool D3D11Interpolator::createResources(std::string* error) {
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevF_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, false, prevB_, error)) return false;
     if (!createTexture(fin.w, fin.h, DXGI_FORMAT_R32G32B32A32_FLOAT, true, medB_, error)) return false;
-    if (!createTexture(width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, true, out_, error)) return false;
+    if (!createTexture(width_, height_, hdr() ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, true, out_,
+                       error))
+        return false;
 
     D3D11_TEXTURE2D_DESC sd{};
     out_.tex->GetDesc(&sd);
@@ -441,6 +443,7 @@ void D3D11Interpolator::buildPyramid(int slot) {
     Constants c{};
     c.sizes[0] = width_;
     c.sizes[1] = height_;
+    c.motion2[0] = hdr() ? 1.0f : 0.0f;  // luma pass: PQ
     setConstants(c);
     dispatch(csLuma_.Get(), {color_[slot].srv.Get()}, {luma_[slot][0].uav.Get()}, divUp(width_, 16), divUp(height_, 16));
     for (int l = 1; l < params_.levels; ++l) {
@@ -649,6 +652,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     c.scene[3] = settings_.sceneHardCostThreshold;
     c.motionF[2] = settings_.sceneHardFractionThreshold;
     c.motion2[0] = settings_.fallbackStrength;
+    c.motion2[1] = hdr() ? 1.0f : 0.0f;
     fillHud(c);
     setConstants(c);
     dispatch(csInterp_.Get(),

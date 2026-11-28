@@ -52,6 +52,8 @@ struct LiveConfig {
     // Capture backend (Phase 12): 0 = automatic (Windows.Graphics.Capture, DXGI if WGC fails), 1 = WGC,
     // 2 = DXGI Desktop Duplication (overlay is excluded from capture; WGC fallback if unavailable).
     int captureApi = 0;
+    // HDR (Phase 13): -1 = follow the monitor (HDR on -> scRGB capture / processing / overlay), 0 = SDR, 1 = HDR.
+    int hdr = -1;
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
@@ -80,6 +82,7 @@ struct LiveStats {
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget
     std::string captureApi;     // "WGC" / "DXGI" (what is actually used)
+    bool hdr = false;           // pipeline runs in scRGB (FP16)
     int hags = -1;              // hardware-accelerated GPU scheduling: -1 unknown, 0 off, 1 on
     bool vblankLocked = false;  // pacing aims at the monitor's refreshes
     int displayDrops = 0;       // generated frames skipped because they would share a refresh

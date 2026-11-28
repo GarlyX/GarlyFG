@@ -56,7 +56,7 @@ float3 DrawHud(float3 c, float2 px)
     if (gx >= 3 || ci >= count) return c;
     const uint code = (gText[ci / 4] >> ((ci % 4) * 8)) & 0xFF;
     const uint bit = 14 - ((uint)lp.y * 3 + gx);
-    if ((kGlyphs[code & 15] >> bit) & 1) c = float3(0.25, 1.0, 0.8);
+    if ((kGlyphs[code & 15] >> bit) & 1) c = float3(0.25, 1.0, 0.8) * gHud.w;  // w: 1 (SDR) or ~2.5 (HDR, 200 nits)
     return c;
 }
 
@@ -109,8 +109,9 @@ RECT visibleWindowBounds(HWND window) {
     return r;
 }
 
-bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
+bool OverlayPresenter::create(ID3D11Device* device, std::string* error, bool hdr) {
     destroy();
+    hdr_ = hdr;
     device_ = device;
     device_->GetImmediateContext(&ctx_);
 
@@ -154,7 +155,7 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.Width = static_cast<UINT>(width_);
     sd.Height = static_cast<UINT>(height_);
-    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.Format = hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.BufferCount = 2;
@@ -188,6 +189,14 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
         if (error) *error = "DirectComposition kurulamadı";
         return false;
     }
+    }
+    if (hdr_) {
+        // scRGB: the captured HDR frames (linear Rec.709 primaries, 1.0 = 80 nits) are shown as is.
+        ComPtr<IDXGISwapChain3> sc3;
+        if (FAILED(swapChain_.As(&sc3)) || FAILED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709))) {
+            if (error) *error = "HDR (scRGB) swap chain renk uzayı ayarlanamadı";
+            return false;
+        }
     }
     {
         ComPtr<IDXGISwapChain2> sc2;
@@ -319,6 +328,7 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
             hc.hud[0] = (hudEnabled_ && n > 0) ? 1.0f : 0.0f;
             hc.hud[1] = static_cast<float>(n);
             hc.hud[2] = static_cast<float>(std::max(3, height_ / 160));  // ~34 px tall text at 1080p
+            hc.hud[3] = hdr_ ? 2.5f : 1.0f;
             std::memcpy(m.pData, &hc, sizeof(hc));
             ctx_->Unmap(hudCb_.Get(), 0);
             hudDirty_ = false;

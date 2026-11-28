@@ -31,7 +31,9 @@ public:
 
     // Zero-copy integration (capture -> generate -> present on the same device).
     // Call setColorFormat(DXGI_FORMAT_B8G8R8A8_UNORM) before initialize() for capture input.
+    // DXGI_FORMAT_R16G16B16A16_FLOAT = HDR (scRGB, linear): luma becomes PQ, the output texture RGBA16F.
     void setColorFormat(DXGI_FORMAT f) { colorFormat_ = f; }
+    bool hdr() const { return colorFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT; }
     bool pushTexture(ID3D11Texture2D* src);  // GPU frame in colorFormat, at least width x height
     ID3D11Device* device() const { return device_.Get(); }
     ID3D11DeviceContext* context() const { return ctx_.Get(); }

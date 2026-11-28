@@ -1,5 +1,7 @@
 #include "live/dxgi_capture.hpp"
 
+#include <dxgi1_6.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -98,8 +100,9 @@ bool DxgiCapture::changed(int cand) {
     return diff;
 }
 
-bool DxgiCapture::start(ID3D11Device* device, HWND window, std::string* error) {
+bool DxgiCapture::start(ID3D11Device* device, HWND window, std::string* error, bool hdr) {
     stop();
+    hdr_ = hdr;
     window_ = window;
     device_ = device;
     device_->GetImmediateContext(&ctx_);
@@ -136,7 +139,15 @@ bool DxgiCapture::start(ID3D11Device* device, HWND window, std::string* error) {
 
 bool DxgiCapture::duplicate(std::string* error) {
     dupl_.Reset();
-    const HRESULT hr = output_->DuplicateOutput(device_.Get(), &dupl_);
+    HRESULT hr = E_FAIL;
+    if (hdr_) {
+        // HDR desktop: duplicate in scRGB so highlights are not tone mapped to SDR.
+        Microsoft::WRL::ComPtr<IDXGIOutput5> o5;
+        const DXGI_FORMAT fmts[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
+        if (SUCCEEDED(output_.As(&o5))) hr = o5->DuplicateOutput1(device_.Get(), 0, 1, fmts, &dupl_);
+    } else {
+        hr = output_->DuplicateOutput(device_.Get(), &dupl_);
+    }
     if (FAILED(hr)) {
         if (error) {
             char b[160];

@@ -23,7 +23,8 @@ public:
     ~WgcCapture();
 
     // bufferCount: frame pool size (2 for live mode, more when every frame must be kept).
-    bool start(ID3D11Device* device, HWND window, std::string* error, int bufferCount = 2);
+    // hdr: frames in R16G16B16A16_FLOAT (scRGB) instead of B8G8R8A8_UNORM.
+    bool start(ID3D11Device* device, HWND window, std::string* error, int bufferCount = 2, bool hdr = false);
     // Captures a whole monitor (what DWM really composed, overlays included).
     bool startMonitor(ID3D11Device* device, HMONITOR monitor, std::string* error, int bufferCount = 2);
     void stop();
@@ -34,7 +35,8 @@ public:
     bool closed() const;
 
 private:
-    bool startItem(ID3D11Device* device, HWND window, HMONITOR monitor, std::string* error, int bufferCount);
+    bool startItem(ID3D11Device* device, HWND window, HMONITOR monitor, std::string* error, int bufferCount,
+                   bool hdr = false);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

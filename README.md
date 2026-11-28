@@ -141,6 +141,14 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   arayüz ve komut satırı bunu uyarır, kayıt için WGC kullanın. Yakalama arka ucu arayüzde gelişmiş ayar "Yakalama". Monitör başka bir GPU'ya
   bağlıysa otomatik olarak WGC'ye düşer. Panel ve özet **HAGS** (donanım hızlandırmalı GPU zamanlama) durumunu da
   sürücüden okuyup gösterir.
+- **HDR** (`--hdr auto|on|off`, varsayılan: monitörde Windows HDR açıksa): yakalama (WGC / DXGI
+  `DuplicateOutput1`), iç kare dokuları, ara kare ve overlay swap chain scRGB'de (FP16, doğrusal, 1.0 = 80 nit)
+  çalışır; parlak noktalar SDR'ye sıkıştırılmaz. Hareket araması için luma PQ (ST 2084) eğrisiyle algısal alana
+  çevrilir, böylece tüm eşikler SDR'deki gibi çalışır. `fg_quality --hdr` sentetik sahneleri parlak noktaları
+  640 nit'e kadar genişletilmiş HDR'a çevirip FP16 yolundan geçirir ve PQ alanında ölçer (D3D11, dengeli, 2x):
+  objects 38.89 dB (karışım 36.40), pan 46.68 (30.33), rotate 38.97 (32.16), fast 34.41 (24.69), kesmeler 5/5.
+  Canlı (`--hdr on`, SDR monitörde zorlanarak): WGC 3x/60 → 178.4 FPS, DXGI 2x/30 → 60 FPS. Gerçek bir HDR
+  monitör + HDR oyunla deneme henüz yapılmadı.
 - **Ekrana çıkış gecikmesi:** panel ve komut satırı, gerçek karenin hangi tazelemede ekrana çıktığını overlay
   swap chain'inin DXGI kare istatistiklerinden (`GetFrameStatistics`, SyncQPCTime) okuyup "ekran" gecikmesi olarak
   gösterir — DXGI kipinde de ölçülebilir (harici `fg_latency` orada hariç tutulan overlay'i göremez). Ölçüm (2x/60,

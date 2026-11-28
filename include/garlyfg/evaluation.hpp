@@ -48,6 +48,17 @@ struct CorpusResult {
 };
 CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride);
 
+// HDR (Phase 13, Windows / D3D11 only): the scene expanded to scRGB (highlights up to 640 nits) through the FP16
+// path; PSNR in PQ code values (0..1). Returns false if the D3D11 backend is not available.
+struct HdrQualityResult {
+    SceneType scene = SceneType::Objects;
+    double psnrFG = 0, psnrBlend = 0;
+    double peakNits = 0;  // brightest generated pixel
+    int samples = 0, pairs = 0, sceneCuts = 0;
+};
+bool evaluateHdrQuality(SceneType scene, int width, int height, int multiplier, int pairs, const FGSettings& settings,
+                        HdrQualityResult& out, std::string* error);
+
 struct BenchResult {
     int width = 0, height = 0, multiplier = 2;
     double uploadMs = 0;       // per real frame (CPU -> GPU copy; 0 when frames are already on the GPU)

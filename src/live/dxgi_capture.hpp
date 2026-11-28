@@ -25,7 +25,8 @@ public:
     DxgiCapture() = default;
     ~DxgiCapture() { stop(); }
 
-    bool start(ID3D11Device* device, HWND window, std::string* error);
+    // hdr: duplicate in R16G16B16A16_FLOAT (scRGB, IDXGIOutput5::DuplicateOutput1).
+    bool start(ID3D11Device* device, HWND window, std::string* error, bool hdr = false);
     void stop();
     // Waits up to timeoutMs for a desktop frame whose dirty region touches the window.
     bool acquire(Frame& out, int timeoutMs);
@@ -64,6 +65,7 @@ public:
 
 private:
     bool lost_ = false;
+    bool hdr_ = false;
     double qpcToSeconds_ = 0.0;
 };
 

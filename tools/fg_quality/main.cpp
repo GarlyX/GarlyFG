@@ -147,6 +147,36 @@ int main(int argc, char** argv) {
     }
     base.adapterIndex = tools::parseAdapter(args);
 
+#if defined(GARLYFG_HAS_D3D11)
+    if (args.has("hdr")) {
+        // HDR (scRGB FP16) path of the D3D11 backend, PSNR in PQ.
+        std::printf("GarlyFG HDR kalite testi | %dx%d | %d kare çifti | scRGB, parlak noktalar 640 nit | PSNR PQ alanında\n\n",
+                    res.w, res.h, pairs);
+        tools::Table ht({"Sahne", "Çarpan", "GarlyFG PSNR (PQ)", "Karışım PSNR (PQ)", "Kazanç", "Tepe nit", "Kesme", "Durum"});
+        int hf = 0;
+        FGSettings hs = base;
+        hs.adapterIndex = tools::parseAdapter(args);
+        for (SceneType sc : scenes) {
+            for (int m : mults) {
+                HdrQualityResult r;
+                std::string err;
+                if (!evaluateHdrQuality(sc, res.w, res.h, m, pairs, hs, r, &err)) {
+                    std::fprintf(stderr, "HDR testi başlatılamadı: %s\n", err.c_str());
+                    return 1;
+                }
+                const bool pass = sc == SceneType::SceneCut ? r.sceneCuts == r.pairs * (m - 1) || r.sceneCuts >= r.pairs
+                                                            : (r.sceneCuts == 0 && r.psnrFG >= r.psnrBlend + 1.0);
+                hf += pass ? 0 : 1;
+                ht.add({toString(sc), std::to_string(m) + "x", tools::f2(r.psnrFG) + " dB", tools::f2(r.psnrBlend) + " dB",
+                        tools::f2(r.psnrFG - r.psnrBlend, "%+.2f dB"), tools::f2(r.peakNits, "%.0f"),
+                        std::to_string(r.sceneCuts) + "/" + std::to_string(r.samples), pass ? "OK" : "BAŞARISIZ"});
+            }
+        }
+        ht.print();
+        std::printf(hf ? "SONUÇ: %d HDR testi başarısız.\n" : "SONUÇ: tüm HDR testleri geçti.\n", hf);
+        return (args.has("ci") && hf) ? 1 : 0;
+    }
+#endif
     std::printf("GarlyFG kalite testi | %dx%d | %d kare çifti | kalite %s\n\n", res.w, res.h, pairs, toString(base.quality));
     tools::Table table({"Backend", "Sahne", "Çarpan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "HUD",
                         "Karışım PSNR", "Kenar", "Titreme", "HUD", "Kopya PSNR", "Kazanç", "Kesme", "Durum"});

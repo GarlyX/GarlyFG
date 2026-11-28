@@ -47,6 +47,8 @@ if(GARLYFG_ENABLE_D3D11)
              COMMAND fg_quality --backend d3d11 --adapter warp --ci --res 640x360 --pairs 3)
     add_test(NAME cpu_vs_d3d11_warp
              COMMAND fg_quality --compare --adapter warp --res 640x360)
+    add_test(NAME quality_hdr_warp
+             COMMAND fg_quality --hdr --adapter warp --ci --res 640x360 --pairs 2 --multiplier 2 --scene objects,pan,scenecut)
     add_test(NAME gpuinfo
              COMMAND fg_gpuinfo --selftest)
 endif()

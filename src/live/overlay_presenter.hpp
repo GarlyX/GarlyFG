@@ -5,7 +5,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dcomp.h>
-#include <dxgi1_3.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <string>
@@ -18,7 +18,8 @@ public:
     ~OverlayPresenter() { destroy(); }
 
     // Must be called on the thread that will pump messages / present.
-    bool create(ID3D11Device* device, std::string* error);
+    // hdr: RGBA16F swap chain in scRGB (linear, 1.0 = 80 nits) for HDR monitors.
+    bool create(ID3D11Device* device, std::string* error, bool hdr = false);
     void destroy();
 
     // Places the overlay over the visible bounds of `target` (what WGC captures) and shows/hides it.
@@ -73,6 +74,7 @@ private:
     RECT rect_{0, 0, 0, 0};
     int width_ = 0, height_ = 0;
     bool visible_ = false;
+    bool hdr_ = false;
     HANDLE waitable_ = nullptr;  // frame latency waitable object
     struct PresentTag {
         UINT count = 0;

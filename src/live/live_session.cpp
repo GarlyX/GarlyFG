@@ -1,6 +1,7 @@
 #include "garlyfg/live.hpp"
 
 #include <windows.h>
+#include <dxgi1_6.h>
 #include <dwmapi.h>
 
 #include <algorithm>
@@ -90,6 +91,23 @@ int queryHags(ID3D11Device* device) {
     close(&c);
     if (st < 0) return -1;
     return (caps & 2u) ? 1 : 0;  // bit 1: HwSchEnabled
+}
+
+// Is the monitor in HDR mode (Windows "Use HDR": ST 2084 / BT.2020 output)?
+bool monitorIsHdr(HMONITOR mon) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> out;
+        for (UINT o = 0; adapter->EnumOutputs(o, &out) != DXGI_ERROR_NOT_FOUND; ++o) {
+            Microsoft::WRL::ComPtr<IDXGIOutput6> o6;
+            DXGI_OUTPUT_DESC1 d{};
+            if (SUCCEEDED(out.As(&o6)) && SUCCEEDED(o6->GetDesc1(&d)) && d.Monitor == mon)
+                return d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+    }
+    return false;
 }
 
 // One of the two capture backends (Phase 12).
@@ -218,7 +236,8 @@ void LiveSession::Impl::run() {
     s.flowLevel = flowLevel;
 
     D3D11Interpolator fg;
-    fg.setColorFormat(DXGI_FORMAT_B8G8R8A8_UNORM);
+    const bool hdr = cfg.hdr > 0 || (cfg.hdr < 0 && monitorIsHdr(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)));
+    fg.setColorFormat(hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM);
     const RECT bounds = live::visibleWindowBounds(target);
     int fgW = std::max(16, static_cast<int>(bounds.right - bounds.left));
     int fgH = std::max(16, static_cast<int>(bounds.bottom - bounds.top));
@@ -254,11 +273,11 @@ void LiveSession::Impl::run() {
         std::string werr, derr;
         bool ok = false;
         if (cfg.captureApi == 2) {
-            ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr);
-            if (!ok) ok = capture.wgc.start(fg.device(), target, &werr);  // fallback
+            ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr, hdr);
+            if (!ok) ok = capture.wgc.start(fg.device(), target, &werr, 2, hdr);  // fallback
         } else {
-            ok = capture.wgc.start(fg.device(), target, &werr);
-            if (!ok && cfg.captureApi == 0) ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr);
+            ok = capture.wgc.start(fg.device(), target, &werr, 2, hdr);
+            if (!ok && cfg.captureApi == 0) ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr, hdr);
         }
         if (!ok) {
             fail(!werr.empty() ? werr : derr);
@@ -267,10 +286,11 @@ void LiveSession::Impl::run() {
         std::lock_guard<std::mutex> lk(mutex);
         stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
         stats.hags = queryHags(fg.device());
+        stats.hdr = hdr;
         if (cfg.captureApi == 2 && !capture.useDxgi) stats.warning = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
     }
     live::OverlayPresenter overlay;
-    if (!overlay.create(fg.device(), &err)) {
+    if (!overlay.create(fg.device(), &err, hdr)) {
         fail(err);
         return;
     }

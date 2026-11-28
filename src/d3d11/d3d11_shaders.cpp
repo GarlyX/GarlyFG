@@ -25,12 +25,23 @@ const char* const kLuma = R"HLSL(
 Texture2D<float4>  gColor : register(t0);
 RWTexture2D<float> gOut   : register(u0);
 
+// SMPTE ST 2084 (PQ) of a luminance normalized to 10000 nits.
+float PQ(float y)
+{
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    float p = pow(saturate(y), m1);
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
+}
+
 [numthreads(16, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= (uint)gSizes.x || id.y >= (uint)gSizes.y) return;
     float3 c = gColor.Load(int3(id.xy, 0)).rgb;
-    gOut[id.xy] = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float  y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    // HDR (Phase 13): scRGB is linear (1.0 = 80 nits) -> perceptual PQ code value, so motion search, scene-cut
+    // and static thresholds see the same kind of signal as with gamma encoded SDR.
+    gOut[id.xy] = gMotion2.x > 0.5 ? PQ(max(y, 0.0) * (80.0 / 10000.0)) : y;
 }
 )HLSL";
 
@@ -413,7 +424,7 @@ Texture2D<float2> gBwd  : register(t5);
 SamplerState      gLinear : register(s0);
 Texture2D<float>  gStatic : register(t6);  // static overlay mask (StaticMain)
 Texture2D<float>  gConfT  : register(t7);  // per block confidence (Phase 8)
-RWTexture2D<unorm float4> gOut   : register(u0);
+RWTexture2D<float4>       gOut   : register(u0);  // RGBA8 UNORM (SDR) or RGBA16F (HDR)
 RWByteAddressBuffer       gStats : register(u1);
 RWTexture2D<unorm float>  gStaticOut : register(u2);
 
@@ -602,6 +613,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float4 nearC = t < 0.5 ? gColA.Load(int3(id.xy, 0)) : gColB.Load(int3(id.xy, 0));
         col += (nearC - col) * fbw;
     }
+    if (gMotion2.y > 0.5) col = max(col, 0.0);  // HDR: Lanczos lobes must not create negative light
     gOut[id.xy] = col;
 }
 
