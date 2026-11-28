@@ -28,6 +28,8 @@ add_test(NAME quality_cpu
          COMMAND fg_quality --backend cpu --ci --res 640x360 --pairs 3)
 add_test(NAME pacing
          COMMAND fg_pacing --ci --seconds 10)
+add_test(NAME quality_extrapolate_cpu
+         COMMAND fg_quality --backend cpu --ci --extrapolate --res 640x360 --pairs 2 --multiplier 2)
 add_test(NAME pacing_target
          COMMAND fg_pacing --ci --seconds 10 --refresh 200 --target 200)
 add_test(NAME bench_smoke_cpu

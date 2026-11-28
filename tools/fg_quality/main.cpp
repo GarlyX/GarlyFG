@@ -201,7 +201,8 @@ int main(int argc, char** argv) {
                 if (sc == SceneType::SceneCut) {
                     // A cut must be detected every time and the output must be the nearest
                     // real frame (no ghosted cross-fade of two unrelated images).
-                    pass = r.sceneCutsDetected == r.pairs && r.psnrFG >= r.psnrDup - 0.05 && r.psnrFG > r.psnrBlend;
+                    pass = r.sceneCutsDetected == r.pairs && r.psnrFG >= r.psnrDup - 0.05 &&
+                           (args.has("extrapolate") || r.psnrFG > r.psnrBlend);  // extrapolation: blend == newest frame
                 } else {
                     // Extrapolation: must beat holding the newest frame (blend == dup there).
                     pass = r.sceneCutsDetected == 0 && r.psnrFG >= r.psnrBlend + 1.0 && r.psnrFG >= r.psnrDup + 1.0 &&
