@@ -68,7 +68,8 @@ if(GARLYFG_ENABLE_D3D11)
         src/live/wgc_capture.cpp
         src/live/overlay_presenter.cpp
         src/live/window_list.cpp
-        src/live/live_session.cpp)
+        src/live/live_session.cpp
+        src/live/measure.cpp)
     target_compile_definitions(garlyfg_core PUBLIC GARLYFG_HAS_D3D11=1 GARLYFG_HAS_LIVE=1)
     target_link_libraries(garlyfg_core PUBLIC d3d11 dxgi d3dcompiler winmm dcomp dwmapi windowsapp)
 endif()

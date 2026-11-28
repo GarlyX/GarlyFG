@@ -116,12 +116,15 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 
 | Araç         | Ne yapar |
 |--------------|----------|
-| `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı |
-| `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM; naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme |
+| `fg_bench`   | Backend × çözünürlük × kalite × çarpan performans tablosu (yükleme / hareket / ara kare / maks FPS), CSV çıktısı, `--machine` (fg_ab için) |
+| `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM, **kenar PSNR** (gradyan ağırlıklı, hale ölçer) ve **titreme** (ardışık ara karelerde hata değişimi); naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme, `--corpus` kayıttan değerlendirme |
+| `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
+| `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
+| `fg_ab`      | İki komutu dönüşümlü çalıştırıp `result anahtar=değer` çıktılarının medyan/min/maks karşılaştırması (arka planda oyun açıkken bile adil A/B) |
 | `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme) |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
 | `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
-| `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için |
+| `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için; `--flash N` gecikme ölçümü için |
 
 ## Ölçümler (RTX 3080 Ti, 0.1.0)
 

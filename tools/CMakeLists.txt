@@ -15,7 +15,11 @@ garlyfg_tool(fg_imgtool)
 if(WIN32)
     # Animated synthetic test "game" window for live mode (capture + overlay) testing.
     garlyfg_tool(fg_testwindow)
+    # Phase 1 measurement tools (window recording, end-to-end latency)
+    garlyfg_tool(fg_record)
+    garlyfg_tool(fg_latency)
 endif()
+garlyfg_tool(fg_ab)
 
 # ---------------------------------------------------------------------------
 # ctest: run with `ctest --test-dir build --output-on-failure`
@@ -28,6 +32,13 @@ add_test(NAME bench_smoke_cpu
          COMMAND fg_bench --backend cpu --res 640x360 --multiplier 2,4 --iters 2)
 add_test(NAME imgtool_roundtrip
          COMMAND fg_imgtool selftest)
+# Corpus pipeline (fg_record format): synthetic corpus -> fg_quality --corpus
+add_test(NAME corpus_make
+         COMMAND fg_imgtool corpus objects 320x180 ${CMAKE_BINARY_DIR}/test_corpus --frames 21 --stride 2)
+set_tests_properties(corpus_make PROPERTIES FIXTURES_SETUP corpus)
+add_test(NAME corpus_eval
+         COMMAND fg_quality --corpus ${CMAKE_BINARY_DIR}/test_corpus --stride 2 --backend cpu)
+set_tests_properties(corpus_eval PROPERTIES FIXTURES_REQUIRED corpus)
 if(GARLYFG_ENABLE_D3D11)
     # WARP = Microsoft software rasterizer: runs on any Windows machine, even without a GPU.
     add_test(NAME quality_d3d11_warp

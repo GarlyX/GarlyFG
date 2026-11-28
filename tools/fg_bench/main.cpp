@@ -60,6 +60,11 @@ int main(int argc, char** argv) {
                 const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
                 for (int m : mults) {
                     const BenchResult br = benchmark(*fg, m, iters, &pool);
+                    if (args.has("machine"))  // one line per result, parsed by fg_ab
+                        std::printf("result backend=%s width=%d height=%d mult=%d motion_ms=%.4f interp_ms=%.4f "
+                                    "work_ms=%.4f wall_ms=%.4f\n",
+                                    toString(fg->type()), r.w, r.h, m, br.motionMs, br.interpMs, br.perRealFrameMs,
+                                    br.wallPerRealMs);
                     table.add({fg->name(), fg->deviceName(), std::to_string(r.w) + "x" + std::to_string(r.h),
                                toString(q), std::to_string(m) + "x", tools::f2(br.uploadMs, "%.3f"),
                                tools::f2(br.motionMs, "%.3f"), tools::f2(br.interpMs, "%.3f"),
@@ -74,7 +79,7 @@ int main(int argc, char** argv) {
             }
         }
     }
-    table.print();
+    if (!args.has("machine")) table.print();
     std::printf("\nNot: GPU süreleri her aşamadan sonra GPU senkronize edilerek ölçülür (geri okuma hariç).\n"
                 "     'Yükleme' = karenin CPU'dan GPU'ya kopyası; oyun yakalamada kare zaten GPU'dadır.\n"
                 "     'Maks temel FPS' = 1000 / (hareket + (çarpan-1) * ara kare).\n");

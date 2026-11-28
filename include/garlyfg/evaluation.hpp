@@ -17,6 +17,8 @@ struct QualityResult {
     double psnrFG = 0, ssimFG = 0;        // GarlyFG output vs ground truth
     double psnrBlend = 0, ssimBlend = 0;  // naive cross-fade baseline
     double psnrDup = 0, ssimDup = 0;      // frame duplication baseline (nearest real frame)
+    double edgeFG = 0, edgeBlend = 0;     // gradient weighted PSNR (halo / edge errors)
+    double flickerFG = 0, flickerBlend = 0;  // temporal flicker of the error (lower is better)
     int sceneCutsDetected = 0;
     int pairs = 0;
 };
@@ -25,6 +27,25 @@ struct QualityResult {
 // multiplier-1 in-between frames and compares them against the analytic ground truth.
 QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType scene, int multiplier, int pairs,
                               ThreadPool* pool, uint32_t seed = 7, bool verbose = false);
+
+// --- recorded corpus ------------------------------------------------------------------------
+// A corpus is a directory with frame_00000.bmp ... and times.txt (one timestamp in seconds per
+// line), recorded at `stride` times the frame rate the generator will see. Every stride-th frame
+// is fed as a "real" frame; the frames in between are the ground truth for t = k / stride.
+struct Corpus {
+    std::vector<ImageRGBA8> frames;
+    std::vector<double> times;
+};
+bool loadCorpus(const std::string& dir, Corpus& out, std::string* error, int maxFrames = 0);
+bool saveCorpus(const std::string& dir, const Corpus& c, std::string* error);
+
+struct CorpusResult {
+    int samples = 0;
+    int skipped = 0;  // groups rejected because the recording timing was not evenly spaced
+    double psnrFG = 0, ssimFG = 0, edgeFG = 0, flickerFG = 0;
+    double psnrBlend = 0, psnrDup = 0, edgeBlend = 0, flickerBlend = 0;
+};
+CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride);
 
 struct BenchResult {
     int width = 0, height = 0, multiplier = 2;

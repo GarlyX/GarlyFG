@@ -55,4 +55,51 @@ double ssim(const ImageRGBA8& a, const ImageRGBA8& b) {
     return windows ? total / windows : 0.0;
 }
 
+double edgePsnr(const ImageRGBA8& out, const ImageRGBA8& ref) {
+    if (out.width != ref.width || out.height != ref.height || ref.width < 3 || ref.height < 3) return 0.0;
+    auto luma = [&](int x, int y) {
+        const uint8_t* p = ref.at(x, y);
+        return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    };
+    double wse = 0.0, wsum = 0.0;
+    for (int y = 1; y < ref.height - 1; ++y) {
+        for (int x = 1; x < ref.width - 1; ++x) {
+            const double gx = luma(x + 1, y) - luma(x - 1, y);
+            const double gy = luma(x, y + 1) - luma(x, y - 1);
+            const double w = std::sqrt(gx * gx + gy * gy);
+            if (w < 4.0) continue;  // flat area: not an edge
+            const uint8_t* a = out.at(x, y);
+            const uint8_t* b = ref.at(x, y);
+            double se = 0.0;
+            for (int c = 0; c < 3; ++c) {
+                const double d = static_cast<double>(a[c]) - b[c];
+                se += d * d;
+            }
+            wse += w * se / 3.0;
+            wsum += w;
+        }
+    }
+    if (wsum <= 0.0) return 99.0;
+    const double mse = wse / wsum;
+    if (mse <= 1e-10) return 99.0;
+    return std::min(99.0, 10.0 * std::log10(255.0 * 255.0 / mse));
+}
+
+double errorFlicker(const ImageRGBA8& out0, const ImageRGBA8& ref0, const ImageRGBA8& out1, const ImageRGBA8& ref1) {
+    if (out0.pixels.size() != ref0.pixels.size() || out1.pixels.size() != ref1.pixels.size() ||
+        out0.pixels.size() != out1.pixels.size() || out0.empty())
+        return 0.0;
+    double s = 0.0;
+    const size_t n = static_cast<size_t>(out0.width) * out0.height;
+    for (size_t i = 0; i < n; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            const size_t k = i * 4 + c;
+            const int e0 = static_cast<int>(out0.pixels[k]) - ref0.pixels[k];
+            const int e1 = static_cast<int>(out1.pixels[k]) - ref1.pixels[k];
+            s += std::abs(e1 - e0);
+        }
+    }
+    return s / (static_cast<double>(n) * 3.0);
+}
+
 }  // namespace gfg

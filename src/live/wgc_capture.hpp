@@ -22,14 +22,19 @@ public:
     WgcCapture();
     ~WgcCapture();
 
-    bool start(ID3D11Device* device, HWND window, std::string* error);
+    // bufferCount: frame pool size (2 for live mode, more when every frame must be kept).
+    bool start(ID3D11Device* device, HWND window, std::string* error, int bufferCount = 2);
+    // Captures a whole monitor (what DWM really composed, overlays included).
+    bool startMonitor(ID3D11Device* device, HMONITOR monitor, std::string* error, int bufferCount = 2);
     void stop();
     // Waits up to timeoutMs for a frame and returns the newest one.
-    bool acquire(Frame& out, int timeoutMs);
+    // newestOnly = true: drop older queued frames (live mode). false: oldest first (recording).
+    bool acquire(Frame& out, int timeoutMs, bool newestOnly = true);
     void release();  // return the current frame to the pool
     bool closed() const;
 
 private:
+    bool startItem(ID3D11Device* device, HWND window, HMONITOR monitor, std::string* error, int bufferCount);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

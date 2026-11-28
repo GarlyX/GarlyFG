@@ -59,18 +59,60 @@ int runCompare(const tools::Args& args) {
 #endif
 }
 
+// Evaluates a recorded corpus (fg_record) against its own in-between frames.
+int runCorpus(const tools::Args& args) {
+    const std::string dir = args.get("corpus");
+    const int stride = std::max(2, args.getInt("stride", 2));
+    Corpus corpus;
+    std::string err;
+    if (!loadCorpus(dir, corpus, &err, args.getInt("max-frames", 0))) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    const int w = corpus.frames.front().width, h = corpus.frames.front().height;
+    std::printf("Korpus: %s | %zu kare | %dx%d | adım %d (= %dx Frame Gen değerlendirmesi)\n\n", dir.c_str(),
+                corpus.frames.size(), w, h, stride, stride);
+    tools::Table table({"Backend", "Örnek", "Atlanan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "Karışım PSNR",
+                        "Kenar", "Titreme", "Kopya PSNR", "Kazanç"});
+    int failures = 0;
+    for (BackendType b : tools::parseBackends(args.get("backend", "all"))) {
+        FGSettings s;
+        s.backend = b;
+        QualityPreset q;
+        if (parseQuality(args.get("quality", "balanced"), q)) s.quality = q;
+        s.adapterIndex = tools::parseAdapter(args);
+        auto fg = createAndInitialize(s, w, h, &err);
+        if (!fg) {
+            std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
+            ++failures;
+            continue;
+        }
+        const CorpusResult r = evaluateCorpus(*fg, corpus, stride);
+        table.add({fg->name(), std::to_string(r.samples), std::to_string(r.skipped), tools::f2(r.psnrFG) + " dB",
+                   tools::f2(r.ssimFG, "%.4f"), tools::f2(r.edgeFG) + " dB", tools::f2(r.flickerFG),
+                   tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB", tools::f2(r.flickerBlend),
+                   tools::f2(r.psnrDup) + " dB", tools::f2(r.psnrFG - std::max(r.psnrBlend, r.psnrDup), "%+.2f dB")});
+        if (r.samples == 0) ++failures;
+    }
+    table.print();
+    std::printf("\nKenar = gradyan ağırlıklı PSNR (hale/kenar hatası). Titreme = ardışık ara karelerdeki hata değişimi (düşük iyi).\n");
+    return failures ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     tools::initConsole();
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
-        std::printf("fg_quality [--backend all|cpu|d3d11] [--adapter N|warp] [--scene all|objects,...]\n"
+        std::printf("fg_quality --corpus KLASÖR [--stride 2] [--backend ...] [--quality Q]   (fg_record kaydı)\n"
+                    "fg_quality [--backend all|cpu|d3d11] [--adapter N|warp] [--scene all|objects,...]\n"
                     "           [--multiplier 2,3,4] [--res WxH] [--pairs N] [--quality Q] [--ci] [--dump DIR]\n"
                     "fg_quality --compare [--adapter N|warp] [--res WxH]\n");
         return 0;
     }
     if (args.has("compare")) return runCompare(args);
+    if (args.has("corpus")) return runCorpus(args);
 
     const auto backends = tools::parseBackends(args.get("backend", "all"));
     std::vector<SceneType> scenes;
@@ -93,8 +135,8 @@ int main(int argc, char** argv) {
     base.adapterIndex = tools::parseAdapter(args);
 
     std::printf("GarlyFG kalite testi | %dx%d | %d kare çifti | kalite %s\n\n", res.w, res.h, pairs, toString(base.quality));
-    tools::Table table({"Backend", "Sahne", "Çarpan", "GarlyFG PSNR", "SSIM", "Karışım PSNR", "SSIM", "Kopya PSNR",
-                        "SSIM", "Kazanç", "Kesme", "Durum"});
+    tools::Table table({"Backend", "Sahne", "Çarpan", "GarlyFG PSNR", "SSIM", "Kenar", "Titreme", "Karışım PSNR",
+                        "Kenar", "Titreme", "Kopya PSNR", "Kazanç", "Kesme", "Durum"});
     ThreadPool pool;
     int failures = 0;
     for (BackendType b : backends) {
@@ -123,8 +165,9 @@ int main(int argc, char** argv) {
                 }
                 failures += pass ? 0 : 1;
                 table.add({fg->name(), toString(sc), std::to_string(m) + "x", tools::f2(r.psnrFG) + " dB",
-                           tools::f2(r.ssimFG, "%.4f"), tools::f2(r.psnrBlend) + " dB", tools::f2(r.ssimBlend, "%.4f"),
-                           tools::f2(r.psnrDup) + " dB", tools::f2(r.ssimDup, "%.4f"), tools::f2(gain, "%+.2f dB"),
+                           tools::f2(r.ssimFG, "%.4f"), tools::f2(r.edgeFG) + " dB", tools::f2(r.flickerFG),
+                           tools::f2(r.psnrBlend) + " dB", tools::f2(r.edgeBlend) + " dB", tools::f2(r.flickerBlend),
+                           tools::f2(r.psnrDup) + " dB", tools::f2(gain, "%+.2f dB"),
                            std::to_string(r.sceneCutsDetected) + "/" + std::to_string(r.pairs), pass ? "OK" : "BAŞARISIZ"});
             }
         }

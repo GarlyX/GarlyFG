@@ -73,6 +73,25 @@ struct LiveStats {
     uint64_t sceneCuts = 0;
 };
 
+// --- measurement helpers (Phase 1) ------------------------------------------------------------
+struct Corpus;  // garlyfg/evaluation.hpp
+
+// Records `frames` consecutive captured frames of a window, oldest first (no frames are skipped on
+// purpose; gaps show up in the timestamps). Used by fg_record to build fg_quality --corpus data.
+bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs = 15000);
+
+struct LatencyReport {
+    int samples = 0;
+    int unmatched = 0;  // bright frames seen on screen without a matching flash timestamp
+    double meanMs = 0, medianMs = 0, p95Ms = 0, minMs = 0, maxMs = 0;
+};
+// Watches what is really composed on the monitor (monitor capture, so GarlyFG's overlay is included)
+// in the centre of `hwnd` and detects white flashes produced by `fg_testwindow --flash`. Each detection
+// is matched with the flash timestamps that fg_testwindow writes to `flashLog`, giving the
+// game-present -> on-screen latency of whatever pipeline is active.
+bool measureFlashLatency(uintptr_t hwnd, const std::string& flashLog, double seconds, LatencyReport& out,
+                         std::string* error);
+
 class LiveSession {
 public:
     LiveSession();

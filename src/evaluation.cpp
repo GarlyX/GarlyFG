@@ -1,8 +1,11 @@
 #include "garlyfg/evaluation.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <fstream>
 
+#include "garlyfg/image_io.hpp"
 #include "garlyfg/metrics.hpp"
 #include "garlyfg/timer.hpp"
 
@@ -16,6 +19,8 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
     r.pairs = pairs;
     SyntheticScene scene(sceneType, fg.width(), fg.height(), seed);
     ImageRGBA8 A, B, gt, out, blend;
+    ImageRGBA8 prevOut, prevGt, prevBlend;  // previous generated frame (flicker metric)
+    int flickerSamples = 0;
     fg.reset();
     scene.render(0.0, A, pool);
     fg.pushFrame(A);
@@ -44,6 +49,16 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
             r.ssimBlend += ssim(blend, gt);
             r.psnrDup += psnr(dup, gt);
             r.ssimDup += ssim(dup, gt);
+            r.edgeFG += edgePsnr(out, gt);
+            r.edgeBlend += edgePsnr(blend, gt);
+            if (!prevOut.empty()) {
+                r.flickerFG += errorFlicker(prevOut, prevGt, out, gt);
+                r.flickerBlend += errorFlicker(prevBlend, prevGt, blend, gt);
+                ++flickerSamples;
+            }
+            prevOut = out;
+            prevGt = gt;
+            prevBlend = blend;
             ++r.samples;
         }
         std::swap(A, B);
@@ -51,6 +66,121 @@ QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType sceneType, int m
     if (r.samples > 0) {
         const double n = r.samples;
         r.psnrFG /= n; r.ssimFG /= n; r.psnrBlend /= n; r.ssimBlend /= n; r.psnrDup /= n; r.ssimDup /= n;
+        r.edgeFG /= n; r.edgeBlend /= n;
+    }
+    if (flickerSamples > 0) {
+        r.flickerFG /= flickerSamples;
+        r.flickerBlend /= flickerSamples;
+    }
+    return r;
+}
+
+// --- corpus -----------------------------------------------------------------------------------
+
+bool loadCorpus(const std::string& dir, Corpus& out, std::string* error, int maxFrames) {
+    out = Corpus{};
+    std::ifstream tf(dir + "/times.txt");
+    if (!tf) {
+        if (error) *error = "times.txt bulunamadı: " + dir;
+        return false;
+    }
+    double t = 0;
+    while (tf >> t) out.times.push_back(t);
+    const int n = maxFrames > 0 ? std::min<int>(maxFrames, static_cast<int>(out.times.size()))
+                                : static_cast<int>(out.times.size());
+    out.times.resize(static_cast<size_t>(n));
+    out.frames.resize(static_cast<size_t>(n));
+    char name[64];
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(name, sizeof(name), "/frame_%05d.bmp", i);
+        if (!loadBMP(dir + name, out.frames[static_cast<size_t>(i)], error)) return false;
+    }
+    return n > 0;
+}
+
+bool saveCorpus(const std::string& dir, const Corpus& c, std::string* error) {
+    std::ofstream tf(dir + "/times.txt");
+    if (!tf) {
+        if (error) *error = "yazılamadı: " + dir + "/times.txt";
+        return false;
+    }
+    char name[64];
+    for (size_t i = 0; i < c.frames.size(); ++i) {
+        std::snprintf(name, sizeof(name), "/frame_%05d.bmp", static_cast<int>(i));
+        if (!saveBMP(dir + name, c.frames[i], error)) return false;
+        char line[64];
+        std::snprintf(line, sizeof(line), "%.7f\n", i < c.times.size() ? c.times[i] : 0.0);
+        tf << line;
+    }
+    return true;
+}
+
+CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride) {
+    CorpusResult r;
+    stride = std::max(2, stride);
+    const int n = static_cast<int>(corpus.frames.size());
+    if (n < stride + 1) return r;
+    ImageRGBA8 out, blend, prevOut, prevGt, prevBlend;
+    int flickerSamples = 0;
+    fg.reset();
+    bool primed = false;
+    for (int i = 0; i + stride < n; i += stride) {
+        const ImageRGBA8& A = corpus.frames[static_cast<size_t>(i)];
+        const ImageRGBA8& B = corpus.frames[static_cast<size_t>(i + stride)];
+        if (A.width != fg.width() || A.height != fg.height()) {
+            ++r.skipped;
+            continue;
+        }
+        // Reject groups whose capture timing is uneven (a dropped or duplicated recording frame
+        // would make the "ground truth" sit at the wrong t).
+        bool even = corpus.times.size() == corpus.frames.size();
+        if (even) {
+            const double span = corpus.times[static_cast<size_t>(i + stride)] - corpus.times[static_cast<size_t>(i)];
+            for (int k = 1; k < stride && even; ++k) {
+                const double expect = span * k / stride;
+                const double got = corpus.times[static_cast<size_t>(i + k)] - corpus.times[static_cast<size_t>(i)];
+                even = span > 0 && std::fabs(got - expect) < 0.25 * span / stride;
+            }
+        }
+        if (!primed) {
+            fg.pushFrame(A);
+            primed = true;
+        }
+        fg.pushFrame(B);
+        if (!even) {
+            ++r.skipped;
+            prevOut = ImageRGBA8{};
+            continue;
+        }
+        for (int k = 1; k < stride; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(stride);
+            const ImageRGBA8& gt = corpus.frames[static_cast<size_t>(i + k)];
+            fg.interpolate(t, &out);
+            blendImages(A, B, t, blend);
+            r.psnrFG += psnr(out, gt);
+            r.ssimFG += ssim(out, gt);
+            r.edgeFG += edgePsnr(out, gt);
+            r.psnrBlend += psnr(blend, gt);
+            r.edgeBlend += edgePsnr(blend, gt);
+            r.psnrDup += psnr(t < 0.5f ? A : B, gt);
+            if (!prevOut.empty()) {
+                r.flickerFG += errorFlicker(prevOut, prevGt, out, gt);
+                r.flickerBlend += errorFlicker(prevBlend, prevGt, blend, gt);
+                ++flickerSamples;
+            }
+            prevOut = out;
+            prevGt = gt;
+            prevBlend = blend;
+            ++r.samples;
+        }
+    }
+    if (r.samples > 0) {
+        const double s = r.samples;
+        r.psnrFG /= s; r.ssimFG /= s; r.edgeFG /= s; r.psnrBlend /= s; r.edgeBlend /= s; r.psnrDup /= s;
+    }
+    if (flickerSamples > 0) {
+        r.flickerFG /= flickerSamples;
+        r.flickerBlend /= flickerSamples;
     }
     return r;
 }

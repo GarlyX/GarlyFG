@@ -3,9 +3,14 @@
 //   fg_imgtool interp A.bmp B.bmp [--multiplier 4] [--out prefix] [--backend cpu|d3d11] [--quality Q] [--flow flow.bmp]
 //   fg_imgtool make <scene> <WxH> <outdir> [--multiplier 4]   write a synthetic pair + ground truth frames
 //   fg_imgtool diff X.bmp Y.bmp                                 PSNR / SSIM / mean abs diff
+//   fg_imgtool corpus <scene> <WxH> <dir> [--frames N] [--stride 2]  synthetic corpus (fg_quality --corpus)
 //   fg_imgtool selftest                                         BMP round trip + interpolation sanity check
 
 #include <cstdio>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include "tool_common.hpp"
 
@@ -17,6 +22,7 @@ int usage() {
     std::printf("fg_imgtool interp A.bmp B.bmp [--multiplier 4] [--out önek] [--backend cpu|d3d11] [--quality Q] [--flow f.bmp]\n"
                 "fg_imgtool make <sahne> <GENxYÜK> <klasör> [--multiplier 4]\n"
                 "fg_imgtool diff X.bmp Y.bmp\n"
+                "fg_imgtool corpus <sahne> <GENxYÜK> <klasör> [--frames 33] [--stride 2]   (sentetik korpus)\n"
                 "fg_imgtool selftest\n");
     return 2;
 }
@@ -102,6 +108,34 @@ int cmdDiff(const tools::Args& args) {
     return 0;
 }
 
+// Synthetic corpus in fg_record's format: frame j shows scene time j / stride, so every stride-th
+// frame is a "real" frame and the frames in between are exact ground truth.
+int cmdCorpus(const tools::Args& args) {
+    const auto& pos = args.positional();
+    if (pos.size() < 4) return usage();
+    SceneType sc;
+    int w = 0, h = 0;
+    if (!parseScene(pos[1], sc) || std::sscanf(pos[2].c_str(), "%dx%d", &w, &h) != 2) return usage();
+    const int frames = std::max(3, args.getInt("frames", 33));
+    const int stride = std::max(2, args.getInt("stride", 2));
+    ThreadPool pool;
+    SyntheticScene scene(sc, w, h, 7);
+    Corpus c;
+    c.frames.resize(static_cast<size_t>(frames));
+    for (int j = 0; j < frames; ++j) {
+        scene.render(static_cast<double>(j) / stride, c.frames[static_cast<size_t>(j)], &pool);
+        c.times.push_back(j / 60.0);
+    }
+    CreateDirectoryA(pos[3].c_str(), nullptr);
+    std::string err;
+    if (!saveCorpus(pos[3], c, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("korpus yazıldı: %s (%d kare, adım %d)\n", pos[3].c_str(), frames, stride);
+    return 0;
+}
+
 int cmdSelftest() {
     ThreadPool pool;
     SyntheticScene scene(SceneType::Objects, 321, 179, 9);  // odd sizes exercise BMP row padding
@@ -142,5 +176,6 @@ int main(int argc, char** argv) {
     if (pos[0] == "make") return cmdMake(args);
     if (pos[0] == "diff") return cmdDiff(args);
     if (pos[0] == "selftest") return cmdSelftest();
+    if (pos[0] == "corpus") return cmdCorpus(args);
     return usage();
 }

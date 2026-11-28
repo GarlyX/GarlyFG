@@ -2,7 +2,9 @@
 // (optionally jittery) frame rate. Use it to test live mode without a real game:
 //
 //   fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]
-//                 [--jitter 0.0] [--seconds 0]
+//                 [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE]
+//   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
+//              fg_latency matches these with what appears on screen (end-to-end latency).
 //   garlyfg --capture "GarlyFG Test" -m 2
 
 #include <windows.h>
@@ -45,11 +47,20 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
         std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]\n"
-                    "              [--jitter 0.0] [--seconds 0]\n");
+                    "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE]\n");
         return 0;
     }
     const double fps = args.getDouble("fps", 30.0);
     const double jitter = args.getDouble("jitter", 0.0);
+    const int flashEvery = args.getInt("flash", 0);
+    std::FILE* flashLog = nullptr;
+    if (flashEvery > 0) {
+        flashLog = std::fopen(args.get("flash-log", "fg_flash.txt").c_str(), "w");
+        if (!flashLog) {
+            std::fprintf(stderr, "HATA: flaş günlüğü açılamadı\n");
+            return 1;
+        }
+    }
     const double seconds = args.getDouble("seconds", 0.0);
     SceneType scene = SceneType::Objects;
     if (args.has("scene")) parseScene(args.get("scene"), scene);
@@ -100,7 +111,9 @@ int main(int argc, char** argv) {
         if (g_quit) break;
         if (seconds > 0 && nowSeconds() - start > seconds) break;
 
+        const bool flash = flashEvery > 0 && frame > 0 && frame % flashEvery == 0;
         sc.render(static_cast<double>(frame), img, &pool);
+        if (flash) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
         for (size_t i = 0; i < bgra.size(); i += 4) {
             bgra[i] = img.pixels[i + 2];
             bgra[i + 1] = img.pixels[i + 1];
@@ -110,8 +123,13 @@ int main(int argc, char** argv) {
         RECT cr;
         GetClientRect(hwnd, &cr);
         HDC dc = GetDC(hwnd);
+        const double presentTime = nowSeconds();
         StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, res.w, res.h, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
         ReleaseDC(hwnd, dc);
+        if (flash && flashLog) {
+            std::fprintf(flashLog, "%.7f\n", presentTime);
+            std::fflush(flashLog);
+        }
         ++frame;
 
         double dt = 1.0 / fps;
@@ -122,6 +140,7 @@ int main(int argc, char** argv) {
     }
     const double elapsed = nowSeconds() - start;
     std::printf("fg_testwindow: %lld kare, %.1f sn, ort. %.1f FPS\n", frame, elapsed, frame / std::max(elapsed, 1e-3));
+    if (flashLog) std::fclose(flashLog);
     timeEndPeriod(1);
     return 0;
 }

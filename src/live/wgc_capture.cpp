@@ -47,6 +47,7 @@ struct WgcCapture::Impl {
     wgc::Direct3D11CaptureFrame current{nullptr};
     SizeInt32 poolSize{0, 0};
     HANDLE event = nullptr;
+    int bufferCount = 2;
     std::atomic<bool> closed{false};
 
     ~Impl() {
@@ -57,7 +58,16 @@ struct WgcCapture::Impl {
 WgcCapture::WgcCapture() = default;
 WgcCapture::~WgcCapture() { stop(); }
 
-bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error) {
+bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error, int bufferCount) {
+    return startItem(device, window, nullptr, error, bufferCount);
+}
+
+bool WgcCapture::startMonitor(ID3D11Device* device, HMONITOR monitor, std::string* error, int bufferCount) {
+    return startItem(device, nullptr, monitor, error, bufferCount);
+}
+
+bool WgcCapture::startItem(ID3D11Device* device, HWND window, HMONITOR monitor, std::string* error,
+                           int bufferCount) {
     stop();
     try {
         try {
@@ -71,6 +81,7 @@ bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error) {
         }
         auto impl = std::make_unique<Impl>();
         impl->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        impl->bufferCount = std::max(1, bufferCount);
 
         Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
         winrt::check_hresult(device->QueryInterface(IID_PPV_ARGS(&dxgi)));
@@ -79,11 +90,15 @@ bool WgcCapture::start(ID3D11Device* device, HWND window, std::string* error) {
         impl->device = inspectable.as<wd3d::IDirect3DDevice>();
 
         auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-        winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<wgc::GraphicsCaptureItem>(),
-                                                      winrt::put_abi(impl->item)));
+        if (monitor)
+            winrt::check_hresult(interop->CreateForMonitor(monitor, winrt::guid_of<wgc::GraphicsCaptureItem>(),
+                                                           winrt::put_abi(impl->item)));
+        else
+            winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<wgc::GraphicsCaptureItem>(),
+                                                          winrt::put_abi(impl->item)));
         impl->poolSize = impl->item.Size();
         impl->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            impl->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, impl->poolSize);
+            impl->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, impl->bufferCount, impl->poolSize);
 
         Impl* raw = impl.get();
         impl->arrivedRevoker = impl->pool.FrameArrived(winrt::auto_revoke, [raw](auto&&, auto&&) { SetEvent(raw->event); });
@@ -133,7 +148,7 @@ void WgcCapture::release() {
 
 bool WgcCapture::closed() const { return !impl_ || impl_->closed.load(); }
 
-bool WgcCapture::acquire(Frame& out, int timeoutMs) {
+bool WgcCapture::acquire(Frame& out, int timeoutMs, bool newestOnly) {
     if (!impl_) return false;
     release();
     try {
@@ -144,7 +159,8 @@ bool WgcCapture::acquire(Frame& out, int timeoutMs) {
             if (!frame) return false;
         }
         out.dropped = 0;
-        for (auto next = impl_->pool.TryGetNextFrame(); next; next = impl_->pool.TryGetNextFrame()) {
+        for (auto next = newestOnly ? impl_->pool.TryGetNextFrame() : wgc::Direct3D11CaptureFrame{nullptr}; next;
+             next = impl_->pool.TryGetNextFrame()) {
             frame.Close();
             frame = next;
             ++out.dropped;
@@ -153,7 +169,7 @@ bool WgcCapture::acquire(Frame& out, int timeoutMs) {
         if (size.Width != impl_->poolSize.Width || size.Height != impl_->poolSize.Height) {
             // Window resized: future frames use the new size (this frame stays valid).
             impl_->poolSize = size;
-            impl_->pool.Recreate(impl_->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+            impl_->pool.Recreate(impl_->device, DirectXPixelFormat::B8G8R8A8UIntNormalized, impl_->bufferCount, size);
         }
         auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         out.texture.Reset();
