@@ -5,8 +5,11 @@
 //                 [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE]
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
+//   --flash-patch: only a 64x64 white square in the centre flashes (the frame is not a scene cut, so
+//              GarlyFG keeps interpolating / extrapolating and the latency of each mode is measured).
 //   garlyfg --capture "GarlyFG Test" -m 2
 
+#include <algorithm>
 #include <cstring>
 #include <windows.h>
 #include <timeapi.h>
@@ -48,13 +51,15 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
         std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut|veryfast|hudalpha|fade] [--res 1280x720]\n"
-                    "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE] [--tiny]\n"
+                    "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE [--flash-patch]] [--tiny]\n"
+                    "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
         return 0;
     }
     const double fps = args.getDouble("fps", 30.0);
     const double jitter = args.getDouble("jitter", 0.0);
     const int flashEvery = args.getInt("flash", 0);
+    const bool flashPatch = args.has("flash-patch");
     std::FILE* flashLog = nullptr;
     if (flashEvery > 0) {
         flashLog = std::fopen(args.get("flash-log", "fg_flash.txt").c_str(), "w");
@@ -134,7 +139,12 @@ int main(int argc, char** argv) {
             py = img.height / 3;
             square(px, py, true);
         }
-        if (flash) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
+        if (flash && !flashPatch) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
+        if (flash && flashPatch) {
+            const int x0 = img.width / 2 - 32, y0 = img.height / 2 - 32;
+            for (int y = std::max(0, y0); y < std::min(img.height, y0 + 64); ++y)
+                std::memset(img.at(std::max(0, x0), y), 255, static_cast<size_t>(std::min(64, img.width - std::max(0, x0))) * 4);
+        }
         for (size_t i = 0; i < bgra.size(); i += 4) {
             bgra[i] = img.pixels[i + 2];
             bgra[i + 1] = img.pixels[i + 1];

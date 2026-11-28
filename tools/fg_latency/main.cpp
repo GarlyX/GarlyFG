@@ -1,7 +1,9 @@
 // fg_latency - end-to-end latency: from the moment a (test) game presents a frame to the moment it is
 // visible on the monitor, through whatever pipeline is active (no GarlyFG / GarlyFG game mode).
 //
-//   1) fg_testwindow --fps 60 --flash 30 --flash-log flash.txt
+//   1) fg_testwindow --fps 60 --flash 30 --flash-log flash.txt --flash-patch
+//      (--flash-patch: a centre square instead of a white frame - a full white frame is a scene cut, which
+//       GarlyFG shows at once in every latency mode; the patch keeps interpolation / extrapolation running)
 //   2) (optional) garlyfg --capture "GarlyFG Test" -m 2
 //   3) fg_latency --window "GarlyFG Test" --flash-log flash.txt --seconds 10
 //
