@@ -87,11 +87,15 @@ endif()
 if(GARLYFG_BUILD_APP)
     add_executable(garlyfg
         app/main.cpp
+        app/diagnostics.cpp
         app/demo_runner.cpp
         app/tui/terminal.cpp
         app/tui/canvas.cpp)
     target_include_directories(garlyfg PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app)
     target_link_libraries(garlyfg PRIVATE garlyfg_core)
+    if(WIN32)
+        target_link_libraries(garlyfg PRIVATE dbghelp)  # crash minidumps (Phase 19)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

@@ -21,6 +21,7 @@
 #if defined(GARLYFG_HAS_LIVE)
 #include "garlyfg/live.hpp"
 #endif
+#include "diagnostics.hpp"
 #include "tui/canvas.hpp"
 #include "tui/terminal.hpp"
 
@@ -50,6 +51,8 @@ std::string formatBytes(uint64_t b) {
 
 struct CliOptions {
     bool help = false;
+    bool diag = false;        // --diag: write a diagnostic report
+    bool crashTest = false;   // --crash-test: crash on purpose (tests the minidump)
     bool headless = false;
     bool uiTest = false;
     int frames = 120;
@@ -83,6 +86,8 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             return argv[++i];
         };
         if (a == "-h" || a == "--help") o.help = true;
+        else if (a == "--diag") o.diag = true;
+        else if (a == "--crash-test") o.crashTest = true;
         else if (a == "--headless") o.headless = true;
         else if (a == "--ui-test") o.uiTest = true;
         else if (a == "--frames") o.frames = std::atoi(next().c_str());
@@ -194,6 +199,7 @@ void printHelp() {
         "Kullanım: garlyfg [seçenekler]\n"
         "  (seçenek yok)            interaktif terminal arayüzü\n"
         "  --headless               arayüzsüz çalıştır, istatistikleri yazdır\n"
+        "  --diag                   tanı raporu yaz (sürüm, GPU, HAGS/HDR, ayarlar, profiller, log, çökme dökümleri)\n"
         "  --ui-test                arayüzü ekransız ~2 sn çalıştırıp metin olarak dök\n"
         "  --frames N               headless modda gerçek kare sayısı (varsayılan 120)\n"
         "  -b, --backend B          auto | cpu | d3d11\n"
@@ -299,13 +305,13 @@ int runCapture(const CliOptions& o) {
     }
     std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | "
                 "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d | vblank %s (%d çakışma) | "
-                "yakalama %s%s | HAGS %s%s\n",
+                "yakalama %s%s | HAGS %s%s | yeniden kurulum %d\n",
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 samples ? sumCapture / samples : 0.0, samples ? sumOutput / samples : 0.0,
                 static_cast<unsigned long long>(s.droppedCaptures), static_cast<unsigned long long>(s.sceneCuts),
                 s.device.c_str(), s.gpuPriority, s.vblankLocked ? "kilitli" : "serbest", s.displayDrops,
                 s.captureApi.c_str(), s.hdr ? " HDR" : "", s.hags < 0 ? "?" : (s.hags ? "açık" : "kapalı"),
-                s.crossAdapter ? (" | çift GPU (ekran: " + s.displayGpu + ")").c_str() : "");
+                s.crossAdapter ? (" | çift GPU (ekran: " + s.displayGpu + ")").c_str() : "", s.recoveries);
     return 0;
 }
 #endif
@@ -1342,6 +1348,8 @@ private:
         };
         const double ratio = s.ratio > 0 ? s.ratio : multiplier();
         row("Cihaz", s.device.empty() ? "-" : s.device, theme::kAccent);
+        if (s.recoveries > 0)
+            row("Kurtarma", std::to_string(s.recoveries) + " kez yeniden kuruldu (son: " + s.lastRecovery + ")", theme::kAccent2);
         if (s.crossAdapter) row("Ekran GPU'su", s.displayGpu + " (çift GPU: kopya Windows'ta)", theme::kAccent2);
         row("Kare oranı", fmt("%.2fx", ratio) + (s.targetFps > 0 ? fmt(" (hedef %.0f FPS, kesirli)", s.targetFps) : " (sabit)"));
         row("Hareket", fmt("%.2f ms (GPU)", s.motionMs));
@@ -1541,6 +1549,16 @@ int main(int argc, char** argv) {
     if (cli.help) {
         printHelp();
         return 0;
+    }
+    diag::installCrashHandler();
+    if (cli.diag) {
+        const std::string path = diag::writeReport();
+        std::printf(path.empty() ? "HATA: tanı raporu yazılamadı\n" : "Tanı raporu: %s\n", path.c_str());
+        return path.empty() ? 1 : 0;
+    }
+    if (cli.crashTest) {
+        volatile int* p = nullptr;
+        *p = 42;  // deliberate access violation: the crash handler must write a minidump
     }
 #if defined(GARLYFG_HAS_LIVE)
     if (cli.listWindows) return runListWindows();

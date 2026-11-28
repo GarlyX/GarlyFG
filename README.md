@@ -110,6 +110,14 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   ~1.2 ms'ye, tekrar eden tazeleme oranı %7–29'dan ~%3'e iner.
 
 - Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı (özel/exclusive tam ekran yakalanamaz).
+- **Güvenilirlik:** GPU sıfırlanırsa (TDR / sürücü güncellemesi) ya da oyun penceresi başka bir monitöre
+  taşınırsa oyun modu yakalamayı, ara kare üretimini ve overlay'i kendiliğinden yeniden kurar (panelde "Kurtarma",
+  özette "yeniden kurulum N"); 5 başarısız deneme üst üste gelirse durur. Denendi: benzetimli cihaz kaybı
+  (`GARLYFG_TEST_DEVICE_LOSS=3`) ve 200 Hz → 75 Hz monitöre taşıma, ikisinde de 30 → 60 FPS ~1 sn içinde sürdü.
+  Çökme olursa `%LOCALAPPDATA%\GarlyFG\crash\` altına minidump yazılır; `garlyfg --diag` sürüm, Windows, GPU'lar,
+  HAGS/HDR/Hz, ayarlar, profiller, son log satırları ve döküm listesiyle bir tanı raporu üretir. `fg_soak` uzun
+  süre rastgele ayarlarla yeniden başlatarak hata ve bellek sızıntısı arar (RTX 3080 Ti, 2 dk: 210 oturum,
+  0 hata, bellek artışı yok).
 - **Oyun profilleri:** her oyunun (exe adına göre) ayarları `%APPDATA%\GarlyFG\profiller\<exe>.ini` dosyasında ayrı
   saklanır ve oyun modu o oyunla başlarken yüklenir. Oyun modunda **T** o oyun için **otomatik başlatmayı** açar:
   oyun öne geldiğinde GarlyFG kendiliğinden başlar (O ile durdurulursa oyun önde kaldığı sürece yeniden başlamaz).
@@ -223,6 +231,7 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 | `fg_quality` | Analitik sentetik sahnelerde (objects, pan, rotate, fast, scenecut) gerçeğe karşı PSNR/SSIM, **kenar PSNR** (gradyan ağırlıklı, hale ölçer) ve **titreme** (ardışık ara karelerde hata değişimi); naif karışım ve kopyalama ile karşılaştırma; `--ci` regresyon modu, `--compare` CPU↔GPU tutarlılığı, `--dump` görsel inceleme, `--corpus` kayıttan değerlendirme |
 | `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
 | `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
+| `fg_soak`    | Dayanıklılık: rastgele sahne / çözünürlük / ön ayar / çarpan / ekstrapolasyon ile sürekli yeniden başlatma; hata ve bellek artışı denetimi |
 | `fg_ab`      | İki komutu dönüşümlü çalıştırıp `result anahtar=değer` çıktılarının medyan/min/maks karşılaştırması (arka planda oyun açıkken bile adil A/B) |
 | `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme). `--refresh HZ` ekran modelini (kareler tazeleme anında görünür) ve vblank hizalamasını, `--present-jitter MS` Present zamanlama titreşimini ekler; `--target HZ` hedef FPS modunu en iyi sabit çarpanla içerik titremesi (tazeleme başına oyun zamanı ilerleyişinin std'si) ve tekrar eden tazeleme oranıyla karşılaştırır |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |

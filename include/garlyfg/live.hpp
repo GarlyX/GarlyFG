@@ -99,7 +99,10 @@ struct LiveStats {
     bool hdr = false;           // pipeline runs in scRGB (FP16)
     // Dual GPU (Phase 15): the GPU that drives the game's monitor vs. the frame generation GPU (settings adapter).
     std::string displayGpu;
-    bool crossAdapter = false;  // FG runs on another GPU: Windows copies capture and overlay between adapters
+    bool crossAdapter = false;
+    // Phase 19: automatic rebuilds after a GPU reset (TDR / driver update) or a monitor change.
+    int recoveries = 0;
+    std::string lastRecovery;  // FG runs on another GPU: Windows copies capture and overlay between adapters
     int hags = -1;              // hardware-accelerated GPU scheduling: -1 unknown, 0 off, 1 on
     bool vblankLocked = false;  // pacing aims at the monitor's refreshes
     int displayDrops = 0;       // generated frames skipped because they would share a refresh

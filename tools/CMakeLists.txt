@@ -23,6 +23,11 @@ if(GARLYFG_ENABLE_D3D11)
     garlyfg_tool(fg_latency)
 endif()
 garlyfg_tool(fg_ab)
+# Phase 19: endurance / leak test
+garlyfg_tool(fg_soak)
+if(WIN32)
+    target_link_libraries(fg_soak PRIVATE psapi)
+endif()
 
 # ---------------------------------------------------------------------------
 # ctest: run with `ctest --test-dir build --output-on-failure`
@@ -33,6 +38,8 @@ add_test(NAME pacing
          COMMAND fg_pacing --ci --seconds 10)
 add_test(NAME quality_extrapolate_cpu
          COMMAND fg_quality --backend cpu --ci --extrapolate --res 640x360 --pairs 2 --multiplier 2)
+add_test(NAME soak_short_cpu
+         COMMAND fg_soak --backend cpu --seconds 8)
 add_test(NAME pacing_target
          COMMAND fg_pacing --ci --seconds 10 --refresh 200 --target 200)
 add_test(NAME bench_smoke_cpu

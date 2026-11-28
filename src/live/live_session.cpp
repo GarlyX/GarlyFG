@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <mutex>
 #include <thread>
@@ -233,10 +234,41 @@ struct LiveSession::Impl {
         stats.error = e;
         stats.status = "hata";
     }
+    // Phase 19: why runOnce() ended - a restart rebuilds device, capture and overlay.
+    enum class Restart { None, DeviceLost, MonitorChanged };
     void run();
+    Restart runOnce(bool simulateLoss);
 };
 
 void LiveSession::Impl::run() {
+    // GARLYFG_TEST_DEVICE_LOSS=<seconds>: pretend the GPU was reset once (tests the recovery path; a real
+    // TDR cannot be triggered on purpose from D3D11).
+    const char* sim = std::getenv("GARLYFG_TEST_DEVICE_LOSS");
+    bool simulate = sim && std::atof(sim) > 0.0;
+    int quickFailures = 0;
+    while (!stop) {
+        const double t0 = nowSeconds();
+        const Restart r = runOnce(simulate);
+        simulate = false;
+        if (r == Restart::None || stop) break;
+        // Several restarts in a row without a working session: give up instead of looping.
+        quickFailures = nowSeconds() - t0 < 3.0 ? quickFailures + 1 : 0;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            ++stats.recoveries;
+            stats.lastRecovery = r == Restart::DeviceLost ? "GPU sıfırlandı (TDR / sürücü)" : "monitör değişti";
+            stats.status = stats.lastRecovery + ", yeniden kuruluyor";
+            stats.error.clear();
+        }
+        if (quickFailures >= 5) {
+            fail("yeniden kurulum 5 kez üst üste başarısız oldu");
+            break;
+        }
+        for (int i = 0; i < 10 && !stop; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     // Opt out of Windows 11 power throttling (EcoQoS) and keep the 1 ms timer resolution honoured
     // even when the console is not in front: live mode is a real-time workload.
@@ -248,7 +280,7 @@ void LiveSession::Impl::run() {
     const HWND target = reinterpret_cast<HWND>(cfg.hwnd);
     if (!IsWindow(target)) {
         fail("hedef pencere bulunamadı");
-        return;
+        return Restart::None;
     }
     {
         std::lock_guard<std::mutex> lk(mutex);
@@ -280,7 +312,7 @@ void LiveSession::Impl::run() {
     std::string err;
     if (!fg.initialize(fgW, fgH, s, &err)) {
         fail(err);
-        return;
+        return Restart::None;
     }
     // The game saturates the GPU; ask the scheduler to run our (short) compute work first.
     // Positive values may require privileges, so try from high to low.
@@ -333,7 +365,7 @@ void LiveSession::Impl::run() {
         }
         if (!ok) {
             fail(!werr.empty() ? werr : derr);
-            return;
+            return Restart::None;
         }
         std::lock_guard<std::mutex> lk(mutex);
         stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
@@ -343,12 +375,12 @@ void LiveSession::Impl::run() {
     live::OverlayPresenter overlay;
     if (!overlay.create(fg.device(), &err, hdr)) {
         fail(err);
-        return;
+        return Restart::None;
     }
     // Duplication sees the whole monitor: without this GarlyFG would capture (and interpolate) its own output.
     if (capture.useDxgi && !overlay.setExcludeFromCapture(true)) {
         fail("overlay yakalamadan hariç tutulamadı (Windows 10 2004+ gerekir); DXGI kipi kullanılamaz");
-        return;
+        return Restart::None;
     }
     setStatus("ilk kare bekleniyor");
     const bool adaptive = cfg.targetFps != 0.0;
@@ -411,7 +443,25 @@ void LiveSession::Impl::run() {
         ++windowPresents;
     };
 
+    Restart restart = Restart::None;
+    const HMONITOR startMonitor = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
+    const double sessionStart = nowSeconds();
+    double lastHealthCheck = sessionStart;
+    const char* simEnv = std::getenv("GARLYFG_TEST_DEVICE_LOSS");
+    const double simAfter = simulateLoss && simEnv ? std::atof(simEnv) : 0.0;
     while (!stop) {
+        // Phase 19: GPU reset (TDR, driver update) or the game moved to another monitor -> rebuild everything.
+        if (nowSeconds() - lastHealthCheck > 0.25) {
+            lastHealthCheck = nowSeconds();
+            if (FAILED(fg.device()->GetDeviceRemovedReason()) || (simAfter > 0.0 && lastHealthCheck - sessionStart > simAfter)) {
+                restart = Restart::DeviceLost;
+                break;
+            }
+            if (IsWindow(target) && MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST) != startMonitor) {
+                restart = Restart::MonitorChanged;
+                break;
+            }
+        }
         if (pendingFlow >= 0 && fgW > 0) {
             // Auto flow scale step: rebuild resources (device and cached shaders are kept).
             flowLevel = pendingFlow;
@@ -567,6 +617,7 @@ void LiveSession::Impl::run() {
     }
     overlay.destroy();
     capture.stop();
+    return restart;
 }
 
 LiveSession::LiveSession() : impl_(std::make_unique<Impl>()) {}
