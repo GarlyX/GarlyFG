@@ -43,6 +43,8 @@ struct LiveConfig {
     FGSettings settings;        // multiplier, quality, adapter, scene-cut options (backend is forced to D3D11)
     uintptr_t hwnd = 0;         // target window
     LatencyMode latency = LatencyMode::Low;
+    // Refresh-locked pacing (Phase 11, experimental): 1 = on, otherwise off (measured to cost frames today).
+    int vblankLock = -1;
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
@@ -67,6 +69,8 @@ struct LiveStats {
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget
+    bool vblankLocked = false;  // pacing aims at the monitor's refreshes
+    int displayDrops = 0;       // generated frames skipped because they would share a refresh
     bool overlayVisible = false;
     bool sceneChange = false;
     uint64_t realFrames = 0;

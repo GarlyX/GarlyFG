@@ -18,8 +18,9 @@ using namespace gfg;
 namespace {
 
 struct Sim {
-    std::vector<double> immediate, fixed, paced;
-    double pacedLatencyMs = 0;
+    std::vector<double> immediate, fixed, paced, vsync;  // vsync = paced + refresh snapping (Phase 11)
+    double pacedLatencyMs = 0, vsyncLatencyMs = 0;
+    int vsyncDropped = 0;
 };
 
 void monotonic(std::vector<double>& t) {
@@ -27,16 +28,18 @@ void monotonic(std::vector<double>& t) {
 }
 
 Sim simulate(double fps, int m, double jitter, double spikes, double procMs, double seconds, uint32_t seed,
-             double bias) {
+             double bias, double refreshHz, double presentJitterMs) {
     Sim s;
     std::mt19937 rng(seed);
     std::normal_distribution<double> gauss(0.0, 1.0);
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     const double nominal = 1.0 / fps;
     FramePacer pacer(m, bias);
+    FramePacer vpacer(m, bias);
+    if (refreshHz > 0) vpacer.setDisplay(1.0 / refreshHz, 0.0, true);
     std::vector<double> times;
     double t = 0.0;
-    double latSum = 0.0;
+    double latSum = 0.0, vlatSum = 0.0;
     int n = 0;
     while (t < seconds) {
         double dt = nominal * (1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
@@ -51,12 +54,36 @@ Sim simulate(double fps, int m, double jitter, double spikes, double procMs, dou
         pacer.onRealFrame(t, proc, times);
         for (double p : times) s.paced.push_back(p);
         latSum += pacer.queueLatency();
+        if (refreshHz > 0) {
+            vpacer.onRealFrame(t, proc, times);
+            for (double p : times) s.vsync.push_back(p);
+            vlatSum += vpacer.queueLatency();
+        }
         ++n;
     }
     monotonic(s.immediate);
     monotonic(s.fixed);
     monotonic(s.paced);
+    monotonic(s.vsync);
     s.pacedLatencyMs = n ? latSum / n * 1000.0 : 0.0;
+    s.vsyncLatencyMs = n ? vlatSum / n * 1000.0 : 0.0;
+    s.vsyncDropped = vpacer.droppedByDisplay();
+    // OS wake-up jitter of the presenting thread (Sleep + spin): every present lands a little late.
+    std::uniform_real_distribution<double> wake(0.0, presentJitterMs / 1000.0);
+    for (auto* v : {&s.immediate, &s.fixed, &s.paced, &s.vsync})
+        for (double& p : *v) p += wake(rng);
+    monotonic(s.immediate);
+    monotonic(s.fixed);
+    monotonic(s.paced);
+    monotonic(s.vsync);
+    if (refreshHz > 0) {
+        // What the player sees: every strategy goes through the display (refresh quantization).
+        const double period = 1.0 / refreshHz;
+        s.immediate = displayedTimes(s.immediate, period, 0.0);
+        s.fixed = displayedTimes(s.fixed, period, 0.0);
+        s.paced = displayedTimes(s.paced, period, 0.0);
+        s.vsync = displayedTimes(s.vsync, period, 0.0);
+    }
     return s;
 }
 
@@ -67,7 +94,10 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
         std::printf("fg_pacing [--fps 30,45,60] [--multiplier 2,3,4] [--jitter 0.10] [--spikes 0.02]\n"
-                    "          [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--csv out.csv] [--ci]\n");
+                    "          [--proc 3.0] [--seconds 20] [--seed 1] [--latency-bias 0.03] [--refresh 200]\n"
+                    "          [--csv out.csv] [--ci]\n"
+                    "  --present-jitter ms: Present çağrısının işletim sistemi uyanma sapması (--refresh ile varsayılan 0.8)\n"
+                    "  --refresh Hz: ekran modeli (kareler bir sonraki tazelemede görünür) + vblank kilitli strateji\n");
         return 0;
     }
     const auto fpsList = tools::parseIntList(args.get("fps"), {30, 45, 60});
@@ -78,9 +108,13 @@ int main(int argc, char** argv) {
     const double seconds = args.getDouble("seconds", 20.0);
     const uint32_t seed = static_cast<uint32_t>(args.getInt("seed", 1));
     const double bias = args.getDouble("latency-bias", 0.03);
+    const double refresh = args.getDouble("refresh", 0.0);
+    const double presentJitter = args.getDouble("present-jitter", refresh > 0 ? 0.8 : 0.0);
 
-    std::printf("GarlyFG pacing simülasyonu | jitter %.0f%% | takılma olasılığı %.1f%% | işlem %.1f ms | %.0f sn\n\n",
+    std::printf("GarlyFG pacing simülasyonu | jitter %.0f%% | takılma olasılığı %.1f%% | işlem %.1f ms | %.0f sn",
                 jitter * 100, spikes * 100, proc, seconds);
+    if (refresh > 0) std::printf(" | ekran %.0f Hz (ekranda görünen kareler ölçülür) | present sapması 0-%.1f ms", refresh, presentJitter);
+    std::printf("\n\n");
     tools::Table table({"Temel FPS", "Çarpan", "Strateji", "Ort FPS", "%1 düşük FPS", "Std ms", "p99 ms", "Maks ms",
                         "Takılma", "Gecikme ms"});
     std::FILE* csv = args.has("csv") ? std::fopen(args.get("csv").c_str(), "w") : nullptr;
@@ -88,7 +122,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     for (int fps : fpsList) {
         for (int m : mults) {
-            const Sim s = simulate(fps, m, jitter, spikes, proc, seconds, seed, bias);
+            const Sim s = simulate(fps, m, jitter, spikes, proc, seconds, seed, bias, refresh, presentJitter);
             const PacingStats si = computePacingStats(s.immediate);
             const PacingStats sf = computePacingStats(s.fixed);
             const PacingStats sp = computePacingStats(s.paced);
@@ -103,6 +137,12 @@ int main(int argc, char** argv) {
             add("anında", si, "-");
             add("sabit", sf, "-");
             add("garlyfg", sp, tools::f2(s.pacedLatencyMs));
+            if (refresh > 0) {
+                const PacingStats sv = computePacingStats(s.vsync);
+                add("garlyfg+vblank", sv, tools::f2(s.vsyncLatencyMs) + " (" + std::to_string(s.vsyncDropped) + " atlandı)");
+                // On a real display the refresh-locked pacer must be at least as smooth as the plain one.
+                if (sv.stddevMs > sp.stddevMs * 1.05) ++failures;
+            }
             // The pacer must produce a smoother cadence than both naive strategies.
             if (!(sp.stddevMs < si.stddevMs && sp.stddevMs <= sf.stddevMs * 1.05)) ++failures;
         }

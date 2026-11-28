@@ -5,7 +5,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dcomp.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <wrl/client.h>
 
 #include <string>
@@ -65,6 +65,7 @@ private:
     RECT rect_{0, 0, 0, 0};
     int width_ = 0, height_ = 0;
     bool visible_ = false;
+    HANDLE waitable_ = nullptr;  // frame latency waitable object
 };
 
 // Bounds DWM draws for the window (= what Windows.Graphics.Capture captures, without shadow).

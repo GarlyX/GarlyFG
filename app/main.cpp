@@ -62,6 +62,7 @@ struct CliOptions {
     bool alwaysShow = false;
     bool noCounter = false;
     bool syncGpu = false;
+    int vblankLock = -1;
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
     LatencyMode latency = LatencyMode::Low;
@@ -105,6 +106,9 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             else if (v == "25") o.settings.flowLevel = 2;
             else if (v == "12" || v == "12.5") o.settings.flowLevel = 3;
             else err = "--flow auto|100|50|25|12 bekliyor";
+        } else if (a == "--vblank") {
+            const std::string v = next();
+            o.vblankLock = v == "on" ? 1 : (v == "off" ? 0 : -1);
         } else if (a == "--sync-gpu") {
             o.syncGpu = true;
 #if defined(GARLYFG_HAS_LIVE)
@@ -151,6 +155,7 @@ void printHelp() {
         "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
         "  --latency M              low (varsayılan) | balanced | smooth  (gecikme / pürüzsüzlük dengesi)\n"
         "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
+        "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
         "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir.\n"
@@ -182,6 +187,7 @@ int runCapture(const CliOptions& o) {
     cfg.alwaysShow = o.alwaysShow;
     cfg.latency = o.latency;
     cfg.asyncGpu = !o.syncGpu;
+    cfg.vblankLock = o.vblankLock;
     cfg.showCounter = !o.noCounter;
     LiveSession live;
     std::string err;
@@ -220,11 +226,11 @@ int runCapture(const CliOptions& o) {
         return 1;
     }
     std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | "
-                "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d\n",
+                "atlanan yakalama %llu | sahne kesmesi %llu | cihaz %s | GPU önceliği %+d | vblank %s (%d çakışma)\n",
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 samples ? sumCapture / samples : 0.0, samples ? sumOutput / samples : 0.0,
                 static_cast<unsigned long long>(s.droppedCaptures), static_cast<unsigned long long>(s.sceneCuts),
-                s.device.c_str(), s.gpuPriority);
+                s.device.c_str(), s.gpuPriority, s.vblankLocked ? "kilitli" : "serbest", s.displayDrops);
     return 0;
 }
 #endif
@@ -1132,6 +1138,7 @@ private:
         row("İş yükü", fmt("%.2f ms / gerçek kare", s.motionMs + s.interpMs * (m - 1)));
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
         row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
+        row("Vblank kilidi", s.vblankLocked ? "açık (" + std::to_string(s.displayDrops) + " çakışan kare atlandı)" : "kapalı");
         row("GPU önceliği", s.gpuPriority > 0 ? "+" + std::to_string(s.gpuPriority) + " (yükseltildi)" : "varsayılan",
             s.gpuPriority > 0 ? theme::kGood : theme::kDim);
         row("Gecikme", fmt("%.1f ms (gerçek kare → ekran)", s.latencyMs));

@@ -15,11 +15,24 @@ void FramePacer::reset(int multiplier) {
     interval_ = 1.0 / 60.0;
     nextSlot_ = 0.0;
     lastLatency_ = 0.0;
+    lastVblank_ = -1.0;
+    droppedByDisplay_ = 0;
 }
 
-void FramePacer::onRealFrame(double arrival, double processing, std::vector<double>& presentTimes,
-                             int framesSincePrev) {
-    presentTimes.clear();
+void FramePacer::setDisplay(double period, double vblankTime, bool snap, double margin) {
+    period_ = period;
+    vblank_ = vblankTime;
+    snap_ = snap && period > 0.0;
+    margin_ = std::clamp(margin, 0.0, period > 0 ? period * 0.5 : margin);
+}
+
+double FramePacer::vblankAtOrAfter(double t) const {
+    const double k = std::ceil((t - vblank_) / period_ - 1e-9);
+    return vblank_ + k * period_;
+}
+
+void FramePacer::onRealFrame(double arrival, double processing, std::vector<PresentSlot>& slots, int framesSincePrev) {
+    slots.clear();
     if (hasPrev_) {
         const double dt = (arrival - lastArrival_) / std::max(1, framesSincePrev);
         if (dt > 0.0 && samples_++ == 0) {
@@ -41,10 +54,46 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<doub
     if (start > ready) start -= (start - ready) * latencyBias_;
     if (start - ready > 1.5 * interval_) start = ready + interval_;
     const double step = interval_ / multiplier_;
-    for (int k = 0; k < multiplier_; ++k) presentTimes.push_back(start + k * step);
+    for (int k = 0; k < multiplier_; ++k) {
+        PresentSlot s;
+        s.time = start + k * step;
+        s.t = static_cast<float>(k + 1) / static_cast<float>(multiplier_);
+        slots.push_back(s);
+    }
     nextSlot_ = start + interval_;
-    lastLatency_ = presentTimes.back() - arrival;
+
+    if (snap_) {
+        // Aim each frame at a refresh: present `margin` before the first vblank the slot can make.
+        // A generated frame that would land on the same refresh as the previous one is dropped
+        // (it would never be visible); the real frame is always kept, one refresh later if needed.
+        std::vector<PresentSlot> snapped;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const bool real = i + 1 == slots.size();
+            double vb = vblankAtOrAfter(std::max(slots[i].time, ready) + margin_);
+            if (vb <= lastVblank_ + 1e-6) {
+                if (!real) {
+                    ++droppedByDisplay_;
+                    continue;
+                }
+                vb = lastVblank_ + period_;
+            }
+            lastVblank_ = vb;
+            PresentSlot s = slots[i];
+            s.time = vb - margin_;
+            snapped.push_back(s);
+        }
+        slots.swap(snapped);
+    }
+    lastLatency_ = slots.empty() ? 0.0 : slots.back().time - arrival;
     hasPrev_ = true;
+}
+
+void FramePacer::onRealFrame(double arrival, double processing, std::vector<double>& presentTimes,
+                             int framesSincePrev) {
+    std::vector<PresentSlot> slots;
+    onRealFrame(arrival, processing, slots, framesSincePrev);
+    presentTimes.clear();
+    for (const auto& s : slots) presentTimes.push_back(s.time);
 }
 
 PacingStats computePacingStats(const std::vector<double>& t) {
@@ -71,6 +120,22 @@ PacingStats computePacingStats(const std::vector<double>& t) {
     s.onePercentLowFps = worst > 0 ? 1000.0 / worst : 0;
     for (double v : iv) if (v > 1.5 * median) ++s.stutters;
     return s;
+}
+
+std::vector<double> displayedTimes(const std::vector<double>& presentTimes, double period, double vblankTime,
+                                   double margin) {
+    std::vector<double> shown;
+    if (period <= 0) return presentTimes;
+    for (double p : presentTimes) {
+        const double vb = vblankTime + std::ceil((p + margin - vblankTime) / period - 1e-9) * period;
+        // A later present that makes the same refresh replaces the earlier frame (only the newest shows).
+        if (!shown.empty() && vb <= shown.back() + 1e-6) {
+            shown.back() = std::max(shown.back(), vb);
+            continue;
+        }
+        shown.push_back(vb);
+    }
+    return shown;
 }
 
 }  // namespace gfg

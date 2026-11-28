@@ -105,6 +105,10 @@ build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu
   | **Yeni: asenkron + düşük** | **10–16 ms** | **119.4 FPS** | **3–6** |
 
   Daha düzgün kare aralığı isterseniz Gecikme = Pürüzsüz seçin (`--latency smooth`).
+- **Ekran tazelemesi:** Overlay, DWM yeni kare alabilene kadar bekleyen *waitable* swap chain kullanır
+  (Present içinde bloklanmaz). `--vblank on` (deneysel) kareleri monitörün tazeleme anlarına hizalar ve aynı
+  tazelemeye düşecek ara kareleri atlar. Ölçüm (3x / 60 FPS, 200 Hz): kilit açık 145.6 FPS, kapalı 162–172 FPS —
+  bekleme döngüyü geciktirip yakalama karesi kaybettirdiği için varsayılan kapalıdır.
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
 Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
@@ -123,7 +127,7 @@ build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
 | `fg_record`  | Bir pencereden ardışık kare kaydı (korpus). Oyunu 2x FPS'te kaydedip `fg_quality --corpus KLASÖR --stride 2` ile aradaki gerçek kareye karşı ölçün |
 | `fg_latency` | Uçtan uca gecikme: `fg_testwindow --flash N --flash-log F`'nin beyaz karesinin ekranda (overlay dahil) görünme süresi; modları birbiriyle karşılaştırmak için |
 | `fg_ab`      | İki komutu dönüşümlü çalıştırıp `result anahtar=değer` çıktılarının medyan/min/maks karşılaştırması (arka planda oyun açıkken bile adil A/B) |
-| `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme) |
+| `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme). `--refresh HZ` ekran modelini (kareler tazeleme anında görünür) ve vblank hizalamasını, `--present-jitter MS` Present zamanlama titreşimini ekler |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
 | `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
 | `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için; `--flash N` gecikme ölçümü için |

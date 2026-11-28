@@ -14,6 +14,7 @@
 #include "garlyfg/frame_pacer.hpp"
 #include "garlyfg/timer.hpp"
 #include "live/overlay_presenter.hpp"
+#include "live/vblank_tracker.hpp"
 #include "live/wgc_capture.hpp"
 
 namespace gfg {
@@ -215,10 +216,17 @@ void LiveSession::Impl::run() {
     overlay.setHud(std::to_string(m) + "x", cfg.showCounter);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
+    // Refresh-locked pacing: costs ~one margin of latency, removes present-jitter judder; automatic mode
+    // keeps it off for the Low latency mode.
+    // Measured (Oturum 4): waiting for the refresh boundary delays the loop and costs capture frames
+    // (3x/60: 145.6 vs 162.0 FPS), so it is opt-in only (--vblank on) until the loop is decoupled.
+    const bool wantVblank = cfg.vblankLock > 0;
+    live::VblankTracker vblank;
+    const bool vblankOk = wantVblank && vblank.start(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST));
     uint64_t pairIndex = 0;
     double lastMotionMs = 0, lastInterpMs = 0;
     double lastSampleTime = 0;
-    std::vector<double> slots;
+    std::vector<PresentSlot> slots;
     bool haveFrame = false;
     double windowStart = nowSeconds();
     uint64_t windowCaptures = 0, windowPresents = 0;
@@ -307,17 +315,24 @@ void LiveSession::Impl::run() {
             continue;
         }
 
+        if (vblankOk) {
+            double period = 0, last = 0;
+            if (vblank.get(period, last)) pacer.setDisplay(period, last, true);
+        }
         pacer.onRealFrame(arrival, processing, slots, frame.dropped + 1);
         double interpSum = 0;
-        for (int k = 1; k <= m && !stop; ++k) {
-            if (k < m) {
-                fg.interpolate(static_cast<float>(k) / static_cast<float>(m), nullptr);
+        int interpCount = 0;
+        for (const PresentSlot& slot : slots) {
+            if (stop) break;
+            if (slot.t < 0.999f) {
+                fg.interpolate(slot.t, nullptr);
                 interpSum += fg.stats().interpMs;
+                ++interpCount;
                 overlay.draw(fg.outputSRV());
             } else {
                 overlay.draw(fg.newestFrameSRV());
             }
-            waitUntil(slots[static_cast<size_t>(k - 1)], stop);
+            waitUntil(slot.time, stop);
             presentFrame(overlay.visible());
         }
 
@@ -329,7 +344,7 @@ void LiveSession::Impl::run() {
         stats.height = fgH;
         if (sample) {
             lastMotionMs = fg.stats().motionMs;
-            lastInterpMs = m > 1 ? interpSum / (m - 1) : 0.0;
+            lastInterpMs = interpCount > 0 ? interpSum / interpCount : lastInterpMs;
         }
         stats.motionMs = lastMotionMs;
         stats.interpMs = lastInterpMs;
@@ -337,7 +352,7 @@ void LiveSession::Impl::run() {
         stats.sceneChange = fg.stats().sceneChange;
         stats.sceneCuts += fg.stats().sceneChange ? 1 : 0;
         stats.realFrames += 1;
-        stats.generatedFrames += static_cast<uint64_t>(m - 1);
+        stats.generatedFrames += static_cast<uint64_t>(interpCount);
         stats.droppedCaptures += static_cast<uint64_t>(frame.dropped);
         stats.overlayVisible = overlay.visible();
         if (t - windowStart >= 1.0) {
@@ -349,6 +364,8 @@ void LiveSession::Impl::run() {
             stats.warning = diagnose(stats, m);
             stats.flowLevel = flowLevel;
             stats.autoFlow = autoFlow;
+            stats.vblankLocked = vblankOk && pacer.displayPeriod() > 0;
+            stats.displayDrops = pacer.droppedByDisplay();
             if (autoFlow && lastMotionMs > 0 && stats.captureFps > 1 && t - lastFlowChange > 3.0) {
                 // Keep GarlyFG's GPU work under ~80 % of the game's frame interval; climb back when there
                 // is plenty of room (hysteresis + 3 s cooldown avoid oscillation).

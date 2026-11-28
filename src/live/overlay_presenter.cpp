@@ -155,6 +155,8 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
     sd.Scaling = DXGI_SCALING_STRETCH;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    // Waitable swap chain: we wait until DWM can take a new frame instead of blocking in Present.
+    sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (!useDComp) {
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
@@ -180,6 +182,13 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
         if (error) *error = "DirectComposition kurulamadı";
         return false;
     }
+    }
+    {
+        ComPtr<IDXGISwapChain2> sc2;
+        if (SUCCEEDED(swapChain_.As(&sc2))) {
+            sc2->SetMaximumFrameLatency(1);
+            waitable_ = sc2->GetFrameLatencyWaitableObject();
+        }
     }
 
     ComPtr<ID3DBlob> vsb, psb, err;
@@ -214,6 +223,10 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error) {
 }
 
 void OverlayPresenter::destroy() {
+    if (waitable_) {
+        CloseHandle(waitable_);
+        waitable_ = nullptr;
+    }
     rtv_.Reset();
     visual_.Reset();
     target_.Reset();
@@ -239,7 +252,8 @@ bool OverlayPresenter::resize(int w, int h) {
     if (w != width_ || h != height_) {
         ctx_->OMSetRenderTargets(0, nullptr, nullptr);
         ctx_->Flush();
-        if (FAILED(swapChain_->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN, 0)))
+        if (FAILED(swapChain_->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN,
+                                             DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)))
             return false;
         width_ = w;
         hudDirty_ = true;  // text scale follows the overlay height
@@ -277,6 +291,8 @@ void OverlayPresenter::pumpMessages() {
 
 bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     if (!rtv_ || !srv) return false;
+    // Only render once the swap chain can accept the frame (bounded wait: never stall the pipeline).
+    if (waitable_ && visible_) WaitForSingleObjectEx(waitable_, 20, TRUE);
     ID3D11RenderTargetView* rtvs[] = {rtv_.Get()};
     ctx_->OMSetRenderTargets(1, rtvs, nullptr);
     D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
