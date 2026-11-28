@@ -34,11 +34,11 @@ int main(int argc, char** argv) {
         volatile int* p = nullptr;
         *p = 42;  // deliberate access violation: the crash handler must write a minidump
     }
+    if (cli.uiTest) return runUiTest(cli);  // also with --capture: the UI's game mode path against that window
 #if defined(GARLYFG_HAS_LIVE)
     if (cli.listWindows) return runListWindows();
     if (!cli.capture.empty()) return runCapture(cli);
 #endif
     if (cli.headless) return runHeadless(cli);
-    if (cli.uiTest) return runUiTest(cli);
     return runInteractive(cli);
 }

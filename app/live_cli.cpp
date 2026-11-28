@@ -90,7 +90,11 @@ int runCapture(const CliOptions& o) {
         }
     }
     const LiveStats s = live.stats();
-    live.stop();
+    if (!live.stop()) {
+        const std::string msg = "oyun modu 3 saniyede durmadı (\"" + s.status + "\" adımında takılı), arka planda bırakıldı";
+        std::fprintf(stderr, "UYARI: %s\n", msg.c_str());
+        journal.warning(msg);
+    }
     SessionSummary summary;
     summary.averageCaptureFps = samples ? sumCapture / samples : 0.0;
     summary.averageOutputFps = samples ? sumOutput / samples : 0.0;

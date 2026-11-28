@@ -156,7 +156,9 @@ public:
     LiveSession& operator=(const LiveSession&) = delete;
 
     bool start(const LiveConfig& cfg, std::string* error);
-    void stop();
+    // Stops the session. timeoutMs < 0 waits for ever; otherwise a session stuck in a system call is abandoned
+    // after timeoutMs (its thread is detached) and false is returned.
+    bool stop(int timeoutMs = 3000);
     bool running() const;
     LiveStats stats() const;
     // Show / hide the overlay counter while running (in-game shortcut).

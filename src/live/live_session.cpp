@@ -112,6 +112,17 @@ struct LiveSession::Impl {
         std::lock_guard<std::mutex> lk(mutex);
         stats.status = s;
     }
+    // Start-up step: shown in the status line (the app logs it and reports a step that takes too long).
+    // GARLYFG_TEST_STARTUP_STALL=<n>: step n waits until stopped; -<n>: step n never returns, like a system call
+    // that hangs (tests the app's watchdog and the non-blocking stop).
+    void step(int n, const std::string& s) {
+        setStatus(s);
+        static const int stall = std::getenv("GARLYFG_TEST_STARTUP_STALL") ? std::atoi(std::getenv("GARLYFG_TEST_STARTUP_STALL")) : 0;
+        if (stall == n)
+            while (!stop) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (stall == -n)
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
     void fail(const std::string& e) {
         std::lock_guard<std::mutex> lk(mutex);
         stats.error = e;
@@ -193,6 +204,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     int fgW = std::max(16, static_cast<int>(bounds.right - bounds.left));
     int fgH = std::max(16, static_cast<int>(bounds.bottom - bounds.top));
     std::string err;
+    step(1, "GPU kaynakları hazırlanıyor (" + std::to_string(fgW) + "x" + std::to_string(fgH) + ")");
+    if (stop) return Restart::None;
     if (!fg.initialize(fgW, fgH, s, &err)) {
         fail(err);
         return Restart::None;
@@ -255,6 +268,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
 
     live::CaptureAny capture;
+    step(2, cfg.captureApi == 2 ? "yakalama başlatılıyor (DXGI)" : "yakalama başlatılıyor (WGC)");
+    if (stop) return Restart::None;
     {
         std::string werr, derr;
         bool ok = false;
@@ -275,6 +290,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         if (cfg.captureApi == 2 && !capture.useDxgi) stats.warning = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
     }
     live::OverlayPresenter overlay;
+    step(3, "overlay oluşturuluyor");
+    if (stop) return Restart::None;
     if (!overlay.create(fg.device(), &err, hdr)) {
         fail(err);
         return Restart::None;
@@ -542,10 +559,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
 }
 
 LiveSession::LiveSession() : impl_(std::make_unique<Impl>()) {}
-LiveSession::~LiveSession() { stop(); }
+LiveSession::~LiveSession() { stop(3000); }
 
 bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
-    stop();
+    stop(3000);
     if (!liveModeSupported(error)) return false;
     if (!IsWindow(reinterpret_cast<HWND>(cfg.hwnd))) {
         if (error) *error = "geçersiz pencere";
@@ -570,11 +587,26 @@ bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
     return true;
 }
 
-void LiveSession::stop() {
-    if (!impl_) return;
+bool LiveSession::stop(int timeoutMs) {
+    if (!impl_) return true;
     impl_->stop = true;
-    if (impl_->thread.joinable()) impl_->thread.join();
+    if (impl_->thread.joinable()) {
+        if (timeoutMs >= 0) {
+            const double until = nowSeconds() + timeoutMs / 1000.0;
+            while (impl_->running && nowSeconds() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (impl_->running) {
+                // The session thread is stuck inside a system call (it checks `stop` between steps): leave it
+                // behind with its own state instead of freezing the caller, and start the next session fresh.
+                impl_->thread.detach();
+                (void)impl_.release();  // intentionally leaked: the abandoned thread still uses it
+                impl_ = std::make_unique<Impl>();
+                return false;
+            }
+        }
+        impl_->thread.join();
+    }
     impl_->running = false;
+    return true;
 }
 
 bool LiveSession::running() const { return impl_ && impl_->running.load(); }

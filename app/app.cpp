@@ -175,6 +175,8 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
+        lastLiveStatus_.clear();
+        liveStallReported_ = false;
         if (!live_.start(cfg, &err)) {
             log("HATA: oyun modu başlatılamadı: " + err);
             return;
@@ -188,7 +190,9 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
     }
 
 void App::stopLive() {
-        live_.stop();
+        if (!live_.stop(3000))
+            log("HATA: oyun modu 3 saniyede durmadı (\"" + lastLiveStatus_ + "\" adımında takılı); arka planda bırakıldı. "
+                "Sorun sürerse GarlyFG'yi kapatıp yeniden açın.");
         liveHwnd_ = 0;
         autoSuppress_ = liveProcess_;  // do not auto-start it again while it stays in front
         log("Oyun modu durduruldu.");
@@ -441,6 +445,23 @@ void App::tick(double now) {
         }
         {
             const LiveStats ls = live_.stats();
+            // Every status change of game mode goes to the log (start-up steps show where it got stuck).
+            if (live_.running() && ls.status != lastLiveStatus_) {
+                lastLiveStatus_ = ls.status;
+                liveStatusSince_ = now;
+                liveStallReported_ = false;
+                log("Oyun modu: " + ls.status);
+            }
+            if (live_.running() && !liveStallReported_ && now - liveStatusSince_ > 10.0 &&
+                ls.status != "çalışıyor" && ls.status.find("overlay gizli") == std::string::npos) {
+                liveStallReported_ = true;
+                log("HATA: oyun modu 10 saniyedir \"" + ls.status + "\" adımında. " +
+                    (ls.status == "ilk kare bekleniyor"
+                         ? std::string("Oyun kare göndermiyor: özel (exclusive) tam ekran yakalanamaz; oyunu pencereli / "
+                                       "kenarlıksız tam ekrana alın.")
+                         : std::string("O ile durdurun; oyunu kenarlıksız tam ekrana alıp yeniden deneyin. Sürerse "
+                                       "'garlyfg --diag' raporunu paylaşın.")));
+            }
             if (!ls.error.empty() && ls.error != lastLiveError_) {
                 lastLiveError_ = ls.error;
                 log("HATA: " + ls.error);
@@ -752,11 +773,13 @@ int runUiTest(const CliOptions& cli) {
     std::cout << "\n--- profiller ---\n" << canvas.plainText();
     app.testProfiles(false);
     // If fg_testwindow is open, also exercise the live (game mode) screens.
-    const CaptureWindowInfo tw = findCaptureWindow("GarlyFG Test");
+    // --capture METİN: exercise the same path against another window (e.g. a real game) for --seconds (default 3).
+    const CaptureWindowInfo tw = findCaptureWindow(cli.capture.empty() ? "GarlyFG Test" : cli.capture);
     if (tw.hwnd) {
         app.startLive(tw.hwnd, tw.title);
         const double t0 = nowSeconds();
-        while (nowSeconds() - t0 < 3.0) {
+        const double runFor = cli.seconds > 0 ? cli.seconds : 3.0;
+        while (nowSeconds() - t0 < runFor) {
             app.tick(nowSeconds());
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }

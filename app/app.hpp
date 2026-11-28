@@ -218,6 +218,9 @@ private:
     bool profDeleteArmed_ = false;
     SystemHints hints_;
     std::string lastLiveError_, lastLiveWarning_;
+    std::string lastLiveStatus_;
+    double liveStatusSince_ = 0.0;
+    bool liveStallReported_ = false;
     uint64_t lastLiveReal_ = 0;
     std::deque<float> liveHistory_;
 #endif
