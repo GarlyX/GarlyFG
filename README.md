@@ -367,7 +367,6 @@ Düşük seviye: `gfg::createAndInitialize()` → `IFrameInterpolator::pushFrame
 ## Yol haritası
 
 - ✅ Oyun penceresi yakalama + overlay sunum + FramePacer (oyun modu)
-- NVIDIA arka plan kare hızı sınırını kullanıcı onayıyla otomatik düzenleme (NVAPI profil)
 - ✅ Shader önbelleği, HUD / altyazı koruması, hedef FPS, ekstrapolasyon, HDR, çift GPU (ayrıntı: CHANGELOG)
 
 ## Sürüm, CI ve paket
