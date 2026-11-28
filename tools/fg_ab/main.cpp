@@ -23,7 +23,11 @@ bool runOnce(std::string cmd, Samples& out) {
     const size_t firstSpace = cmd.find(' ');
     for (size_t i = 0; i < cmd.size() && i < firstSpace; ++i)
         if (cmd[i] == '/') cmd[i] = '\\';
+#if defined(_WIN32)
     std::FILE* p = _popen(cmd.c_str(), "r");
+#else
+    std::FILE* p = popen(cmd.c_str(), "r");
+#endif
     if (!p) return false;
     char line[4096];
     while (std::fgets(line, sizeof(line), p)) {
@@ -40,7 +44,11 @@ bool runOnce(std::string cmd, Samples& out) {
             ++pos;
         }
     }
+#if defined(_WIN32)
     return _pclose(p) == 0;
+#else
+    return pclose(p) == 0;
+#endif
 }
 
 double median(std::vector<double> v) {

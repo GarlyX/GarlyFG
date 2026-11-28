@@ -1,6 +1,6 @@
 #include "garlyfg/gpu_info.hpp"
 
-#if defined(_WIN32)
+#if defined(GARLYFG_HAS_D3D11)  // DXGI adapter enumeration needs the D3D11 / DXGI libraries
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -23,7 +23,7 @@ const char* vendorName(uint32_t vendorId) {
     }
 }
 
-#if defined(_WIN32)
+#if defined(GARLYFG_HAS_D3D11)  // DXGI adapter enumeration needs the D3D11 / DXGI libraries
 
 namespace {
 

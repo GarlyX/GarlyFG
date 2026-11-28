@@ -6,6 +6,7 @@
 //   fg_imgtool corpus <scene> <WxH> <dir> [--frames N] [--stride 2]  synthetic corpus (fg_quality --corpus)
 //   fg_imgtool selftest                                         BMP round trip + interpolation sanity check
 
+#include <filesystem>
 #include <cstdio>
 
 #if defined(_WIN32)
@@ -126,7 +127,8 @@ int cmdCorpus(const tools::Args& args) {
         scene.render(static_cast<double>(j) / stride, c.frames[static_cast<size_t>(j)], &pool);
         c.times.push_back(j / 60.0);
     }
-    CreateDirectoryA(pos[3].c_str(), nullptr);
+    std::error_code ec;
+    std::filesystem::create_directories(pos[3], ec);
     std::string err;
     if (!saveCorpus(pos[3], c, &err)) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
@@ -154,7 +156,8 @@ int cmdNnData(const tools::Args& args) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
         return 1;
     }
-    CreateDirectoryA(pos[1].c_str(), nullptr);
+    std::error_code ec;
+    std::filesystem::create_directories(pos[1], ec);
     ThreadPool pool;
     int n = 0;
     const SceneType scenes[] = {SceneType::Objects, SceneType::Pan, SceneType::Rotate, SceneType::Fast};

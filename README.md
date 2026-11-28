@@ -53,6 +53,12 @@ D3D11 backend otomatik kapanır; CPU backend, araçlar ve terminal arayüzü ta�
 | `GARLYFG_BUILD_TOOLS`  | ON         | `tools/` altındaki araçlar + testler |
 | `GARLYFG_ENABLE_D3D11` | ON (Win)   | D3D11 compute backend            |
 
+**Taşınabilirlik (Faz 17):** D3D11 olmadan (`-DGARLYFG_ENABLE_D3D11=OFF`) kütüphane, CPU backend, terminal
+arayüzü (POSIX termios yolu dahil) ve araçlar (fg_bench, fg_quality, fg_pacing, fg_imgtool, fg_ab) derlenir;
+bu yapılandırma MSVC (/W4) ve clang (-Wall -Wextra -Wpedantic) ile sıfır uyarıyla derlenip 8 CPU testini geçiyor.
+Linux'ta aynı CMake komutlarıyla CPU sürümü derlenir (Linux'ta henüz denenmedi). Vulkan arka ucu henüz yok
+(HLSL → SPIR-V için SPIR-V destekli DXC / Vulkan SDK gerekiyor).
+
 ## Kullanım
 
 ```powershell

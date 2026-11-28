@@ -40,7 +40,7 @@ std::string fmt(const char* f, double v) {
 }
 
 // Warning texts embed live numbers; compare only the leading words so a warning is reported once.
-std::string warningKind(const std::string& w) { return w.substr(0, 16); }
+[[maybe_unused]] std::string warningKind(const std::string& w) { return w.substr(0, 16); }
 
 std::string formatBytes(uint64_t b) {
     if (b >= (1ull << 30)) return fmt("%.1f GB", static_cast<double>(b) / (1ull << 30));
