@@ -1,6 +1,7 @@
 // Crash dumps and the diagnostic report (Phase 19).
 #include "diagnostics.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -118,6 +119,16 @@ std::string writeReport(const std::string& outDir) {
     if (fs::exists(cfgDir + "/profiller", ec))
         for (const auto& e : fs::directory_iterator(cfgDir + "/profiller", ec)) o << e.path().filename().string() << "\n";
     appendFile(o, "Son log satırları", dataDir() + "/garlyfg.log", 200);
+    o << "\n== Son 5 yerel oturum özeti\n";
+    std::vector<fs::path> sessions;
+    if (fs::exists(dataDir() + "/oturumlar", ec))
+        for (const auto& e : fs::directory_iterator(dataDir() + "/oturumlar", ec))
+            if (e.is_regular_file(ec) && e.path().extension() == ".txt") sessions.push_back(e.path());
+    std::sort(sessions.rbegin(), sessions.rend());  // timestamp filenames: newest first
+    if (sessions.size() > 5) sessions.resize(5);
+    std::reverse(sessions.begin(), sessions.end());  // report in chronological order
+    if (sessions.empty()) o << "(yok)\n";
+    for (const auto& session : sessions) appendFile(o, session.filename().string(), session.string(), 300);
     o << "\n== Çökme dökümleri\n";
     if (fs::exists(dataDir() + "/crash", ec))
         for (const auto& e : fs::directory_iterator(dataDir() + "/crash", ec))

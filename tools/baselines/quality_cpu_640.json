@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "suite": "quality",
+  "config": {"backend": "cpu", "width": 640, "height": 360, "pairs": 5, "seed": 7, "anti_alias": 2, "quality": "balanced"},
+  "tolerance_db": 0.2,
+  "results": [
+    {"backend": "cpu", "scene": "objects", "multiplier": 2, "samples": 5, "psnr": 39.701375, "ssim": 0.990316, "edge_psnr": 36.504948, "flicker": 1.685016, "hud_psnr": 48.542810, "blend_psnr": 34.210253, "copy_psnr": 29.890803, "scene_cuts": 0},
+    {"backend": "cpu", "scene": "pan", "multiplier": 2, "samples": 5, "psnr": 40.097776, "ssim": 0.986186, "edge_psnr": 38.180631, "flicker": 1.864901, "hud_psnr": 34.468869, "blend_psnr": 29.424867, "copy_psnr": 25.559757, "scene_cuts": 0},
+    {"backend": "cpu", "scene": "rotate", "multiplier": 2, "samples": 5, "psnr": 36.212187, "ssim": 0.990106, "edge_psnr": 32.159237, "flicker": 1.296011, "hud_psnr": 99.000000, "blend_psnr": 29.041895, "copy_psnr": 26.262603, "scene_cuts": 0},
+    {"backend": "cpu", "scene": "fast", "multiplier": 2, "samples": 5, "psnr": 30.383900, "ssim": 0.968339, "edge_psnr": 26.236019, "flicker": 1.936823, "hud_psnr": 24.210633, "blend_psnr": 21.271016, "copy_psnr": 19.572381, "scene_cuts": 0},
+    {"backend": "cpu", "scene": "scenecut", "multiplier": 2, "samples": 5, "psnr": 30.941575, "ssim": 0.911777, "edge_psnr": 27.377370, "flicker": 6.306989, "hud_psnr": 39.220795, "blend_psnr": 18.469375, "copy_psnr": 30.941575, "scene_cuts": 5}
+  ]
+}

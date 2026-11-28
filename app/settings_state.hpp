@@ -1,0 +1,27 @@
+#pragma once
+// Canonical application settings. Options and CLI are views/adapters of this state.
+
+#include <map>
+#include <string>
+
+#include "garlyfg/garlyfg.hpp"
+
+namespace gfg::app {
+
+struct AppSettings {
+    FGSettings engine;
+    int latency = 0;             // LatencyMode ordinal, kept independent of live-only headers
+    bool counterVisible = true;
+    int captureApi = 0;          // 0 auto, 1 WGC, 2 DXGI
+    double targetFps = 0.0;      // 0 fixed multiplier, -1 display refresh, >0 explicit target
+    SceneType scene = SceneType::Objects;
+    double demoFps = 30.0;
+    int demoWidth = 1280, demoHeight = 720;
+    int slowMo = 0;
+    bool advanced = false;
+    bool autoStart = false;
+    int sourceVersion = 2;
+    std::map<std::string, std::string> unknown;  // forward-compatible keys, preserved verbatim
+};
+
+}  // namespace gfg::app

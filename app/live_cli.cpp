@@ -1,0 +1,123 @@
+#include "app.hpp"
+#include "session_log.hpp"
+
+#if defined(GARLYFG_HAS_LIVE)
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+namespace gfg::app {
+
+int runListWindows() {
+    const auto list = listCaptureWindows();
+    std::printf("%zu yakalanabilir pencere:\n", list.size());
+    for (const auto& w : list)
+        std::printf("  %-48.48s  %-22.22s  %dx%d\n", w.title.c_str(), w.process.c_str(), w.width, w.height);
+    return 0;
+}
+
+std::atomic<bool> g_ctrlC{false};
+
+int runCapture(const CliOptions& o) {
+    const CaptureWindowInfo win = findCaptureWindow(o.capture);
+    if (!win.hwnd) {
+        std::fprintf(stderr, "HATA: '%s' içeren pencere bulunamadı (--list-windows ile listele)\n", o.capture.c_str());
+        return 1;
+    }
+    LiveConfig cfg;
+    cfg.settings = o.settings;
+    cfg.hwnd = win.hwnd;
+    cfg.alwaysShow = o.alwaysShow;
+    cfg.latency = o.latency;
+    cfg.asyncGpu = !o.syncGpu;
+    cfg.vblankLock = o.vblankLock;
+    cfg.targetFps = o.targetFps;
+    cfg.captureApi = o.captureApi;
+    cfg.hdr = o.hdr;
+    cfg.showCounter = !o.noCounter;
+    LiveSession live;
+    std::string err;
+    if (!live.start(cfg, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    const std::string modeText = o.targetFps < 0   ? std::string("ekrana uyarla")
+                                 : o.targetFps > 0 ? "hedef " + std::to_string(static_cast<int>(o.targetFps)) + " FPS"
+                                                   : std::to_string(o.settings.multiplier) + "x";
+    const std::string settingsText = modeText + ", " + toString(o.settings.quality) + ", " +
+                                     toString(o.settings.backend) + ", gecikme " + toString(o.latency) +
+                                     ", akış " + flowLevelName(o.settings.flowLevel);
+    SessionLog journal(win.title + " (" + win.process + ")", settingsText);
+    journal.info("Yakalama ve overlay başlatıldı.");
+    std::printf("Oyun modu: '%s' (%s, %dx%d) | %s | Ctrl+C ile dur\n", win.title.c_str(), win.process.c_str(),
+                win.width, win.height, modeText.c_str());
+    if (o.captureApi == 2)
+        std::printf("Not: DXGI yakalamada overlay ekran yakalamadan hariç tutulur; OBS / Xbox Game Bar gibi kayıt "
+                    "yazılımları üretilen kareleri göremez. Kayıt için --capture-api wgc kullanın.\n");
+    SetConsoleCtrlHandler([](DWORD) -> BOOL { g_ctrlC = true; return TRUE; }, TRUE);
+    const double start = nowSeconds();
+    double sumCapture = 0, sumOutput = 0, sumLatency = 0, sumDisplayLatency = 0;
+    int samples = 0;
+    std::vector<double> outputSamples;
+    std::string lastWarning;
+    while (live.running() && !g_ctrlC && (o.seconds <= 0 || nowSeconds() - start < o.seconds)) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const LiveStats s = live.stats();
+        std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
+                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | %s\n",
+                    nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
+                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.status.c_str());
+        if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning)) {
+            std::printf("  UYARI: %s\n", s.warning.c_str());
+            journal.warning(s.warning);
+        }
+        lastWarning = s.warning;
+        std::fflush(stdout);
+        if (s.captureFps > 0) {
+            sumCapture += s.captureFps;
+            sumOutput += s.outputFps;
+            sumLatency += s.latencyMs;
+            sumDisplayLatency += s.displayLatencyMs;
+            outputSamples.push_back(s.outputFps);
+            ++samples;
+        }
+    }
+    const LiveStats s = live.stats();
+    live.stop();
+    SessionSummary summary;
+    summary.averageCaptureFps = samples ? sumCapture / samples : 0.0;
+    summary.averageOutputFps = samples ? sumOutput / samples : 0.0;
+    summary.averageLatencyMs = samples ? sumLatency / samples : 0.0;
+    summary.averageDisplayLatencyMs = samples ? sumDisplayLatency / samples : 0.0;
+    summary.p1OutputFps = percentile1(outputSamples);
+    summary.realFrames = s.realFrames;
+    summary.generatedFrames = s.generatedFrames;
+    summary.droppedCaptures = s.droppedCaptures;
+    summary.sceneCuts = s.sceneCuts;
+    summary.recoveries = s.recoveries;
+    summary.device = s.device;
+    summary.captureApi = s.captureApi;
+    summary.hdr = s.hdr;
+    if (!s.error.empty()) journal.error(s.error);
+    else journal.info("Oturum kullanıcı veya süre sınırıyla tamamlandı.");
+    const std::string sessionPath = journal.write(summary);
+    if (sessionPath.empty()) std::fprintf(stderr, "UYARI: yerel oturum özeti yazılamadı.\n");
+    else std::printf("Yerel oturum özeti: %s\n", sessionPath.c_str());
+    if (!s.error.empty()) {
+        std::fprintf(stderr, "HATA: %s\n", s.error.c_str());
+        return 1;
+    }
+    std::printf("\nÖzet: %llu gerçek, %llu üretilmiş kare | ort. gerçek %.1f FPS -> çıkış %.1f FPS | p1 %.1f FPS | "
+                "gecikme %.1f ms | kurtarma %d\n",
+                static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
+                summary.averageCaptureFps, summary.averageOutputFps, summary.p1OutputFps,
+                summary.averageLatencyMs, s.recoveries);
+    return 0;
+}
+
+}  // namespace gfg::app
+
+#endif

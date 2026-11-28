@@ -75,6 +75,7 @@ if(GARLYFG_ENABLE_D3D11)
         src/live/overlay_presenter.cpp
         src/live/window_list.cpp
         src/live/live_session.cpp
+        src/live/system_info.cpp
         src/live/measure.cpp
         src/live/vblank_tracker.cpp)
     target_compile_definitions(garlyfg_core PUBLIC GARLYFG_HAS_D3D11=1 GARLYFG_HAS_LIVE=1)
@@ -87,6 +88,12 @@ endif()
 if(GARLYFG_BUILD_APP)
     add_executable(garlyfg
         app/main.cpp
+        app/cli.cpp
+        app/app.cpp
+        app/panels.cpp
+        app/live_cli.cpp
+        app/settings_io.cpp
+        app/session_log.cpp
         app/diagnostics.cpp
         app/demo_runner.cpp
         app/tui/terminal.cpp
@@ -104,4 +111,7 @@ endif()
 enable_testing()
 if(GARLYFG_BUILD_TOOLS)
     add_subdirectory(tools)
+endif()
+if(GARLYFG_BUILD_APP)
+    add_subdirectory(tests)
 endif()
