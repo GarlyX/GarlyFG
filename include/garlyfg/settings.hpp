@@ -98,6 +98,11 @@ struct MotionParams {
     // (mean abs luma difference > rescueThreshold) is searched exhaustively within +-rescueRadius around it
     // (all levels except the finest one).
     // Small fast objects vanish on the coarse levels, so their motion must be found again on finer ones.
+    // Phase 9: temporal flow smoothing. A median vector within temporalRadius (flow-level px) of the previous
+    // pair's vector moves towards it by temporalBlend * (1 - distance / temporalRadius): damps sub-pixel
+    // jitter between pairs, real motion changes (larger than the radius) pass unchanged.
+    float temporalBlend = 0.8f;
+    float temporalRadius = 1.0f;
     float rescueThreshold = 0.04f;
     int rescueRadius = 8;  // 0 = off (Performance preset)
     bool light = false;    // Performance preset: no propagation above the finest level, 5 interp candidates

@@ -246,6 +246,7 @@ bool CpuInterpolator::pushFrame(const ImageRGBA8& frame) {
     estimateFlow(pyramids_[prev], pyramids_[newest_], fwdLevels_, fwd_, temporal ? &prevFwd_ : nullptr);
     estimateFlow(pyramids_[newest_], pyramids_[prev], bwdLevels_, bwd_, temporal ? &prevBwd_ : nullptr);
     hasTemporal_ = true;
+    if (temporal) temporalSmooth();
     consistency();
     // The GPU interpolation pass reads the vectors from R16G16_FLOAT textures: mirror that rounding.
     for (FlowField* src : {&fwd_, &bwd_}) {
@@ -457,6 +458,26 @@ void CpuInterpolator::estimateFlow(const Pyramid& src, const Pyramid& dst, std::
         });
     }
     medianFilter(levels[P.finestLevel], out);
+}
+
+// Temporal flow smoothing (Phase 9), see MotionParams::temporalBlend. Mirrors the GPU median kernel.
+void CpuInterpolator::temporalSmooth() {
+    const float a = params_.temporalBlend, r = params_.temporalRadius;
+    if (a <= 0.0f || r <= 0.0f) return;
+    for (auto pr : {std::make_pair(&fwd_, &prevFwd_), std::make_pair(&bwd_, &prevBwd_)}) {
+        FlowField& cur = *pr.first;
+        const FlowField& old = *pr.second;
+        if (old.gw != cur.gw || old.gh != cur.gh) continue;
+        for (size_t i = 0; i < cur.v.size(); ++i) {
+            const float dx = old.v[i].x - cur.v[i].x, dy = old.v[i].y - cur.v[i].y;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d < r) {
+                const float w = a * (1.0f - d / r);
+                cur.v[i].x += dx * w;
+                cur.v[i].y += dy * w;
+            }
+        }
+    }
 }
 
 void CpuInterpolator::medianFilter(const FlowField& in, FlowField& out) {

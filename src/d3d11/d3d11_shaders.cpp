@@ -327,6 +327,7 @@ void PropagateMain(uint3 id : SV_DispatchThreadID)
 
 const char* const kMedian = R"HLSL(
 Texture2D<float4>   gIn  : register(t0);
+Texture2D<float4>   gPrevFlow : register(t1);  // previous pair's median flow (temporal smoothing)
 RWTexture2D<float4> gOut : register(u0);
 RWTexture2D<float2> gOutH : register(u1);  // R16G16_FLOAT copy of the vectors for the interpolation pass
 
@@ -363,7 +364,14 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     float cost = gIn.Load(int3(id.xy, 0)).z;
-    const float2 mv = float2(Med9(xs), Med9(ys));
+    float2 mv = float2(Med9(xs), Med9(ys));
+    // Temporal flow smoothing (Phase 9): gMotionF.w = previous pair valid, gMotion2.z/w = blend / radius.
+    if (gMotionF.w > 0.5 && gMotion2.z > 0.0)
+    {
+        float2 d = gPrevFlow.Load(int3(id.xy, 0)).xy - mv;
+        float  dl = length(d);
+        if (dl < gMotion2.w) mv += d * (gMotion2.z * (1.0 - dl / gMotion2.w));
+    }
     gOut[id.xy] = float4(mv, cost, 0.0);
     gOutH[id.xy] = mv;
 }

@@ -57,6 +57,7 @@ private:
     void medianFilter(const FlowField& in, FlowField& out);
     void consistency();
     void staticMask();
+    void temporalSmooth();
 
     std::unique_ptr<ThreadPool> pool_;
     ImageRGBA8 frames_[2];

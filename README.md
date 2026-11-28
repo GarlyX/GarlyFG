@@ -237,7 +237,9 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
      seviyede yeniden bulunur. En ince seviyede yapılmaz (blokların ~3/4'ü). GPU'da **işbirlikli**: grubun kötü
      blokları groupshared kuyruğa alınır, her birinin adayları 64 iş parçacığına bölünür (tek blok tüm dalgayı
      bekletmez): 1080p maliyeti +1.17 ms → +0.04..0.4 ms, sahne kesmesinde en fazla +0.9 ms. fast +1.5 dB.
-   - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**.
+   - en ince seviyede **alt piksel** parabol uydurma, sonra 3x3 **medyan**; medyan vektörü önceki çiftinkine
+     1 px'ten yakınsa ona doğru çekilir (`0.8·(1 − d)`): çiftler arası alt piksel titremesi sönümlenir, gerçek
+     hareket değişimleri (> 1 px) aynen geçer (**zamansal akış yumuşatma**, Faz 9).
 3. **Tutarlılık**: ileri vektörün işaret ettiği bloktaki geri vektör ile karşılaştırılır; tutarsız blok oranı
    ve ortalama eşleşme maliyeti **sahne kesmesi** kararını verir.
 4. **Ara kare** (t ∈ (0,1)), her piksel için 13 aday vektör içinden iki uç noktası (A'da p − t·v, B'de

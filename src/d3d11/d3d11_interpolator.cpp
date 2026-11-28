@@ -493,8 +493,11 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, T
     Constants c{};
     c.grid[0] = fin.w;
     c.grid[1] = fin.h;
+    c.motionF[3] = temporal ? 1.0f : 0.0f;  // temporal smoothing (Phase 9)
+    c.motion2[2] = P.temporalBlend;
+    c.motion2[3] = P.temporalRadius;
     setConstants(c);
-    dispatch(csMedian_.Get(), {fin.srv.Get()}, {medianOut.uav.Get(), medianHalf.uav.Get()}, divUp(fin.w, 8),
+    dispatch(csMedian_.Get(), {fin.srv.Get(), temporal}, {medianOut.uav.Get(), medianHalf.uav.Get()}, divUp(fin.w, 8),
              divUp(fin.h, 8));
 }
 
