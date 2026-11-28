@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
     if (args.has("help") || args.has("h")) {
         std::printf("fg_bench [--backend all|cpu|d3d11] [--adapter N|warp] [--res 720p,1080p,...]\n"
                     "         [--multiplier 2,3,4] [--quality balanced|all|...] [--iters N] [--csv dosya.csv]\n"
-                    "         [--json [dosya.json]] [--stages] [--scene objects|pan|rotate|fast|scenecut|veryfast]\n");
+                    "         [--json [dosya.json]] [--stages] [--scene objects|pan|rotate|fast|scenecut|veryfast|hudalpha]\n");
         return 0;
     }
     const bool json = args.has("json");

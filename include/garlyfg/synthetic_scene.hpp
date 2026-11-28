@@ -20,6 +20,7 @@ enum class SceneType {
     Fast,      // large motion (40+ px/frame at 720p)
     SceneCut,  // every real frame is a different scene (tests cut detection)
     VeryFast,  // very large motion (objects 140-200 px/frame at 1280 width, background 48 px/frame)
+    HudAlpha,  // panning world under a semi-transparent HUD panel (alpha-blended box and text)
     Count
 };
 
@@ -47,6 +48,8 @@ public:
         int x0, y0, x1, y1;
     };
     std::vector<Rect> hudRects() const;
+    Rect translucentHudRect() const;  // semi-transparent HUD panel of SceneType::HudAlpha
+    std::vector<Rect> opaqueHudRects() const;  // HUD box + subtitle drawn in every scene
     int width() const { return width_; }
     int height() const { return height_; }
 

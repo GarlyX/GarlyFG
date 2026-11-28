@@ -73,6 +73,7 @@ const char* toString(SceneType s) {
         case SceneType::Fast: return "fast";
         case SceneType::SceneCut: return "scenecut";
         case SceneType::VeryFast: return "veryfast";
+        case SceneType::HudAlpha: return "hudalpha";
         default: return "?";
     }
 }
@@ -160,6 +161,10 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
             L.panX = 24.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
             break;
+        case SceneType::HudAlpha:
+            L.panX = 6.0f * s; L.panY = 2.5f * s;
+            for (int i = 0; i < 2; ++i) addObj(i & 1, 3.0f, 8.0f, 40.0f, 80.0f, 0.0f);
+            break;
         case SceneType::VeryFast:
             L.panX = 48.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 140.0f, 200.0f, 40.0f, 80.0f, 0.0f);
@@ -172,7 +177,19 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
     }
 }
 
+SyntheticScene::Rect SyntheticScene::translucentHudRect() const {
+    const float s = scale_;
+    const int w = static_cast<int>(240 * s), h = static_cast<int>(120 * s);
+    const int x0 = width_ - w - static_cast<int>(16 * s), y0 = static_cast<int>(16 * s);
+    return {x0, y0, x0 + w, y0 + h};
+}
+
 std::vector<SyntheticScene::Rect> SyntheticScene::hudRects() const {
+    if (type_ == SceneType::HudAlpha) return {translucentHudRect()};  // the HUD metric measures the translucent panel
+    return opaqueHudRects();
+}
+
+std::vector<SyntheticScene::Rect> SyntheticScene::opaqueHudRects() const {
     const float s = scale_;
     const int hudX0 = static_cast<int>(16 * s), hudY0 = static_cast<int>(16 * s);
     const int subW = static_cast<int>(360 * s), subH = static_cast<int>(24 * s);
@@ -214,9 +231,13 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
     const int hudX1 = hudX0 + static_cast<int>(220 * s), hudY1 = hudY0 + static_cast<int>(40 * s);
     const float cellW = 8.0f * s, cellH = 12.0f * s;
     // Subtitle-like text (Phase 7): white glyph strokes with a dark 1 px edge, no background box.
-    const std::vector<Rect> huds = hudRects();
+    const std::vector<Rect> huds = opaqueHudRects();
     const Rect sub = huds[1];
     const float subCellW = 12.0f * s, subCellH = static_cast<float>(sub.y1 - sub.y0);
+    // Semi-transparent HUD panel (HudAlpha only): darkened box (alpha 0.45) with text at alpha 0.6.
+    const bool translucent = type_ == SceneType::HudAlpha;
+    const Rect tp = translucentHudRect();
+    const float tpCellW = 10.0f * s, tpCellH = 16.0f * s;
 
     // World + objects at a sub-pixel position.
     auto shade = [&](float px, float py, float& r, float& g, float& b) {
@@ -295,6 +316,23 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                     r = glyph ? 0.95f : 0.05f;
                     g = glyph ? 0.95f : 0.07f;
                     b = glyph ? 0.85f : 0.10f;
+                }
+                if (translucent && x >= tp.x0 && x < tp.x1 && y >= tp.y0 && y < tp.y1) {
+                    const int cx = static_cast<int>((x - tp.x0) / tpCellW);
+                    const int cy = static_cast<int>((y - tp.y0) / tpCellH);
+                    const float lxc = std::fmod(static_cast<float>(x - tp.x0), tpCellW);
+                    const float lyc = std::fmod(static_cast<float>(y - tp.y0), tpCellH);
+                    const bool glyph = (hash3(cx, cy, 4242u) & 3u) != 0 &&
+                                       ((lxc > 2.0f * s && lxc < 4.5f * s && lyc > 3.0f * s && lyc < 13.0f * s) ||
+                                        (lxc > 2.0f * s && lxc < 8.0f * s && lyc > 7.0f * s && lyc < 9.5f * s));
+                    r = 0.55f * r + 0.45f * 0.02f;
+                    g = 0.55f * g + 0.45f * 0.04f;
+                    b = 0.55f * b + 0.45f * 0.08f;
+                    if (glyph) {
+                        r = 0.4f * r + 0.6f * 1.0f;
+                        g = 0.4f * g + 0.6f * 0.95f;
+                        b = 0.4f * b + 0.6f * 0.6f;
+                    }
                 }
                 if (x >= sub.x0 && x < sub.x1 && y >= sub.y0 && y < sub.y1) {
                     const int cx = static_cast<int>((x - sub.x0) / subCellW);
