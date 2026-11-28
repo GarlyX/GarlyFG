@@ -72,6 +72,7 @@ const char* toString(SceneType s) {
         case SceneType::Rotate: return "rotate";
         case SceneType::Fast: return "fast";
         case SceneType::SceneCut: return "scenecut";
+        case SceneType::VeryFast: return "veryfast";
         default: return "?";
     }
 }
@@ -158,6 +159,10 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
         case SceneType::Fast:
             L.panX = 24.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
+            break;
+        case SceneType::VeryFast:
+            L.panX = 48.0f * s; L.panY = 0.0f;
+            for (int i = 0; i < 4; ++i) addObj(i & 1, 140.0f, 200.0f, 40.0f, 80.0f, 0.0f);
             break;
         case SceneType::SceneCut:
         default:

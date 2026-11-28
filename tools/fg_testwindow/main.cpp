@@ -1,7 +1,7 @@
 // fg_testwindow - a stand-in "game": a window that plays a synthetic scene at a fixed
 // (optionally jittery) frame rate. Use it to test live mode without a real game:
 //
-//   fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]
+//   fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut|veryfast] [--res 1280x720]
 //                 [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE]
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     tools::Args args(argc, argv);
     if (args.has("help") || args.has("h")) {
-        std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut] [--res 1280x720]\n"
+        std::printf("fg_testwindow [--fps 30] [--scene objects|pan|rotate|fast|scenecut|veryfast] [--res 1280x720]\n"
                     "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE] [--tiny]\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
         return 0;

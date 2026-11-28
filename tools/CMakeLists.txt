@@ -36,7 +36,7 @@ add_test(NAME quality_cpu
          COMMAND fg_quality --backend cpu --ci --res 640x360 --pairs 3)
 # Deterministic seed-7 CPU gate; GPU performance remains a local JSON report only.
 add_test(NAME quality_baseline_cpu
-         COMMAND fg_quality --backend cpu --res 640x360 --pairs 5 --multiplier 2
+         COMMAND fg_quality --backend cpu --res 640x360 --pairs 5 --multiplier 2 --scene objects,pan,rotate,fast,scenecut
                  --baseline ${CMAKE_CURRENT_SOURCE_DIR}/baselines/quality_cpu_640.json)
 add_test(NAME pacing
          COMMAND fg_pacing --ci --seconds 10)

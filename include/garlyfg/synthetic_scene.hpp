@@ -19,6 +19,7 @@ enum class SceneType {
     Rotate,    // rotating disk + moving bar
     Fast,      // large motion (40+ px/frame at 720p)
     SceneCut,  // every real frame is a different scene (tests cut detection)
+    VeryFast,  // very large motion (objects 140-200 px/frame at 1280 width, background 48 px/frame)
     Count
 };
 
