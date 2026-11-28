@@ -177,6 +177,8 @@ bool D3D11Interpolator::compileShaders(std::string* error) {
         {"median", d3d11shaders::kMedian, "main", &csMedian_},
         {"consistency", d3d11shaders::kConsistency, "main", &csConsistency_},
         {"interp", d3d11shaders::kInterp, "main", &csInterp_},
+        {"interp_candidate", d3d11shaders::kInterp, "CandidateMain", &csCandidate_},
+        {"interp_sample", d3d11shaders::kInterp, "SampleMain", &csSample_},
         {"static", d3d11shaders::kInterp, "StaticMain", &csStatic_},
         {"nn_hidden", d3d11shaders::kNeural, "HiddenMain", &csNnHidden_},
         {"nn_output", d3d11shaders::kNeural, "OutputMain", &csNnOutput_},
@@ -309,6 +311,9 @@ bool D3D11Interpolator::createResources(std::string* error) {
         return false;
 
     final_ = &out_;
+    if (settings_.profileStages &&
+        !createTexture(width_, height_, DXGI_FORMAT_R32G32B32A32_FLOAT, true, candidate_, error))
+        return false;
     if (settings_.neuralRefine && !hdr() && !params_.light && !createNeural(error)) return false;
 
     D3D11_TEXTURE2D_DESC sd{};
@@ -321,7 +326,7 @@ bool D3D11Interpolator::createResources(std::string* error) {
         return false;
     }
 
-    // Stats buffer: [0] sum of block costs * 1024, [1] inconsistent block count.
+    // [0] block cost sum * 1024, [1] inconsistent blocks, [2] rescues, [3] rescue-eligible blocks.
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = 16;
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -460,7 +465,7 @@ void D3D11Interpolator::setConstants(const Constants& c) {
 
 void D3D11Interpolator::dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
                                  std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY) {
-    ID3D11ShaderResourceView* srvArr[8] = {};
+    ID3D11ShaderResourceView* srvArr[9] = {};
     ID3D11UnorderedAccessView* uavArr[4] = {};
     UINT ns = 0, nu = 0;
     for (auto* s : srvs) srvArr[ns++] = s;
@@ -474,7 +479,7 @@ void D3D11Interpolator::dispatch(ID3D11ComputeShader* cs, std::initializer_list<
     ctx_->CSSetUnorderedAccessViews(0, nu, uavArr, nullptr);
     ctx_->Dispatch(static_cast<UINT>(std::max(1, groupsX)), static_cast<UINT>(std::max(1, groupsY)), 1);
     // Unbind so the next pass can use these resources with the other view type.
-    ID3D11ShaderResourceView* nullSrv[8] = {};
+    ID3D11ShaderResourceView* nullSrv[9] = {};
     ID3D11UnorderedAccessView* nullUav[4] = {};
     ctx_->CSSetShaderResources(0, ns, nullSrv);
     ctx_->CSSetUnorderedAccessViews(0, nu, nullUav, nullptr);
@@ -520,11 +525,12 @@ void D3D11Interpolator::estimateFlow(int srcSlot, int dstSlot, Tex& medianOut, T
         c.motion2[0] = P.rescueThreshold;
         c.motion2[1] = P.rescueRadius > 0 ? static_cast<float>(std::max(P.rescueRadius, std::min(24, P.rescueCoverage >> l)))
                                           : 0.0f;
+        c.motion2[2] = settings_.profileStages ? 1.0f : 0.0f;  // search: rescue counter enable
         c.motionF[3] = (temporal && l == P.finestLevel) ? 1.0f : 0.0f;
         setConstants(c);
         ID3D11ShaderResourceView* parent = hasParent ? flowLevels_[l + 1].srv.Get() : nullptr;
-        dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent, nullptr, temporal}, {search_.uav.Get()},
-                 divUp(f.w, 8), divUp(f.h, 8));
+        dispatch(csSearch_.Get(), {la.srv.Get(), lb.srv.Get(), parent, nullptr, temporal},
+                 {search_.uav.Get(), statsUav_.Get()}, divUp(f.w, 8), divUp(f.h, 8));
         if (P.light && l != P.finestLevel) {
             // Performance preset: no propagation above the finest level (same as the CPU reference).
             const D3D11_BOX box{0, 0, 0, static_cast<UINT>(f.w), static_cast<UINT>(f.h), 1};
@@ -569,6 +575,7 @@ void D3D11Interpolator::resolveStats(bool wait) {
         const float total = static_cast<float>(std::max(1, fin.w * fin.h));
         stats_.meanCost = static_cast<float>(v[0]) / 1024.0f / total;
         stats_.inconsistentFraction = static_cast<float>(v[1]) / total;
+        stats_.rescueFraction = v[3] ? static_cast<float>(v[2]) / static_cast<float>(v[3]) : 0.0f;
         ctx_->Unmap(statsStaging_.Get(), 0);
         stats_.sceneChange = isSceneCut(settings_, stats_.meanCost, stats_.inconsistentFraction);
     }
@@ -612,15 +619,19 @@ bool D3D11Interpolator::afterUpload() {
         return false;
     }
     timer.reset();
+    Timer stage;  // profile mode: starts with the total, so every part of motionMs lands in a stage
     const bool prof = settings_.profileStages;
-    Timer stage;
+    // Clear before motion so the search passes can accumulate rescue counters; consistency adds [0]/[1] later.
+    const UINT zeros[4] = {0, 0, 0, 0};
+    ctx_->ClearUnorderedAccessViewUint(statsUav_.Get(), zeros);
     auto lap = [&](double& slot) {
         if (!prof) return;
         waitIdle();
         slot = stage.ms();
         stage.reset();
     };
-    if (prof) waitIdle(), stage.reset();
+    stats_.stageMotionSetupMs = 0.0;
+    lap(stats_.stageMotionSetupMs);  // stats clear + the pending upload copy, until the GPU is idle
     buildPyramid(newest_);
     lap(stats_.stagePyramidMs);
     const int prev = newest_ ^ 1;
@@ -636,8 +647,6 @@ bool D3D11Interpolator::afterUpload() {
     lap(stats_.stageFlowBwdMs);
     hasTemporal_ = true;
 
-    const UINT zeros[4] = {0, 0, 0, 0};
-    ctx_->ClearUnorderedAccessViewUint(statsUav_.Get(), zeros);
     Constants c{};
     c.grid[0] = medF_.w;
     c.grid[1] = medF_.h;
@@ -649,6 +658,7 @@ bool D3D11Interpolator::afterUpload() {
              divUp(medF_.w, 8), divUp(medF_.h, 8));
     ctx_->CopyResource(statsStaging_.Get(), statsBuf_.Get());
     statsPending_ = true;
+    lap(stats_.stageConsistencyMs);
 
     // Static overlay mask (Phase 7) for the interpolation pass.
     Constants sc{};
@@ -660,9 +670,10 @@ bool D3D11Interpolator::afterUpload() {
     setConstants(sc);
     dispatch(csStatic_.Get(), {nullptr, nullptr, luma_[prev][0].srv.Get(), luma_[newest_][0].srv.Get(), medF16_.srv.Get()},
              {nullptr, nullptr, static_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
-    lap(stats_.stageConsistencyMs);
+    lap(stats_.stageStaticMaskMs);
     if (settings_.gpuTiming) {
-        waitIdle();
+        // The final profiled stage is already synchronized; a second event wait would only inflate the total.
+        if (!prof) waitIdle();
         stats_.motionMs = timer.ms();
         stats_.gpuTimes = true;
         resolveStats();
@@ -676,6 +687,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     const int prev = newest_ ^ 1;
 
     Timer timer;
+    Timer stage;  // profile mode: starts with the total, so every part of interpMs lands in a stage
     Constants c{};
     c.sizes[0] = c.sizes[2] = width_;
     c.sizes[1] = c.sizes[3] = height_;
@@ -696,11 +708,35 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     c.motion2[1] = hdr() ? 1.0f : 0.0f;
     fillHud(c);
     setConstants(c);
-    dispatch(csInterp_.Get(),
-             {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-              luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
-             {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+    const bool prof = settings_.profileStages;
+    auto lap = [&](double& slot) {
+        waitIdle();
+        slot = stage.ms();
+        stage.reset();
+    };
+    stats_.stageInterpSetupMs = 0.0;
+    if (prof) {
+        lap(stats_.stageInterpSetupMs);  // constant setup + upload until the GPU is idle
+        dispatch(csCandidate_.Get(),
+                 {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
+                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
+                 {nullptr, statsUav_.Get(), candidate_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
+        lap(stats_.stageCandidateMs);
+        dispatch(csSample_.Get(),
+                 {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
+                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get(),
+                  candidate_.srv.Get()},
+                 {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+        lap(stats_.stageSampleMs);
+    } else {
+        // The production path remains the original single dispatch, without the profiling intermediate.
+        dispatch(csInterp_.Get(),
+                 {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
+                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
+                 {out_.uav.Get(), statsUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+    }
     final_ = &out_;
+    stats_.stageNeuralMs = 0.0;
     if (refined_.tex) {
         // Neural refinement (Phase 16): hidden layer, then residual output (skipped on scene cuts).
         ctx_->CSSetConstantBuffers(1, 1, nnW_.GetAddressOf());
@@ -708,10 +744,12 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
                  {nnH_[0].uav.Get(), nnH_[1].uav.Get(), nnH_[2].uav.Get(), nnH_[3].uav.Get()}, divUp(width_, 8),
                  divUp(height_, 8));
         dispatchNeuralOutput();
+        if (prof) lap(stats_.stageNeuralMs);
         final_ = &refined_;
     }
     if (settings_.gpuTiming) {
-        waitIdle();
+        // Candidate/sample (or neural) already ended with a sync in profile mode.
+        if (!prof) waitIdle();
         stats_.interpMs = timer.ms();
     }
 

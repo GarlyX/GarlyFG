@@ -71,6 +71,8 @@ struct BenchResult {
     double maxBaseFps = 0;     // base fps sustainable for this cost
     double maxOutputFps = 0;
     bool gpuTimes = false;
+    // Averaged profile counters from the same iterations (not a different, final frame).
+    InterpStats stages;
 };
 
 // Measures the steady-state cost (no readback) of frame generation.

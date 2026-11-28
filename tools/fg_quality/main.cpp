@@ -157,6 +157,62 @@ int runCompare(const tools::Args& args) {
 #endif
 }
 
+// The profiled two-dispatch interpolation path must be byte-identical to the production kernel.
+int runCompareStages(const tools::Args& args) {
+#if !defined(GARLYFG_HAS_D3D11)
+    (void)args;
+    std::printf("D3D11 backend bu derlemede yok, karşılaştırma atlandı.\n");
+    return 0;
+#else
+    const auto res = tools::parseResList(args.get("res"), {{960, 540}}).front();
+    FGSettings normal, profiled;
+    QualityPreset q;
+    if (parseQuality(args.get("quality", "balanced"), q)) normal.quality = q;
+    normal.backend = BackendType::D3D11;
+    normal.adapterIndex = tools::parseAdapter(args);
+    profiled = normal;
+    profiled.profileStages = true;
+    std::string err;
+    auto single = createAndInitialize(normal, res.w, res.h, &err);
+    auto split = createAndInitialize(profiled, res.w, res.h, &err);
+    if (!single || !split) {
+        std::fprintf(stderr, "başlatma hatası: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("Tek geçiş / profilli iki geçiş: %s | %dx%d\n\n", single->deviceName().c_str(), res.w, res.h);
+    ThreadPool pool;
+    tools::Table table({"Sahne", "t", "Farklı bayt", "En büyük kanal farkı", "Durum"});
+    bool ok = true;
+    for (SceneType sc : {SceneType::Objects, SceneType::Pan, SceneType::Rotate, SceneType::Fast, SceneType::SceneCut}) {
+        SyntheticScene scene(sc, res.w, res.h, 5);
+        ImageRGBA8 a, b, one, two;
+        scene.render(0, a, &pool);
+        scene.render(1, b, &pool);
+        single->setFrames(a, b);
+        split->setFrames(a, b);
+        for (float t : {0.25f, 0.5f, 0.75f, 1.25f}) {
+            if (!single->interpolate(t, &one) || !split->interpolate(t, &two)) return 1;
+            size_t different = 0;
+            int maximum = 0;
+            for (size_t i = 0; i < one.pixels.size(); ++i) {
+                const int d = std::abs(static_cast<int>(one.pixels[i]) - static_cast<int>(two.pixels[i]));
+                different += d != 0 ? 1 : 0;
+                maximum = std::max(maximum, d);
+            }
+            const bool pass = different == 0;
+            ok = ok && pass;
+            table.add({toString(sc), tools::f2(t), std::to_string(different), std::to_string(maximum),
+                       pass ? "ÖZDEŞ" : "FARKLI"});
+        }
+    }
+    table.print();
+    std::printf("\nKurtarma araması tetik oranı (son çift): %.2f%%\n", 100.0 * split->stats().rescueFraction);
+    std::printf("%s\n", ok ? "SONUÇ: profilli yol üretim çıktısıyla bayt bayt özdeş."
+                            : "SONUÇ: profilli yol üretim çıktısını değiştirdi!");
+    return ok ? 0 : 1;
+#endif
+}
+
 // Evaluates a recorded corpus (fg_record) against its own in-between frames.
 int runCorpus(const tools::Args& args) {
     const std::string dir = args.get("corpus");
@@ -207,9 +263,11 @@ int main(int argc, char** argv) {
                     "fg_quality [--backend all|cpu|d3d11] [--adapter N|warp] [--scene all|objects,...]\n"
                     "           [--multiplier 2,3,4] [--res WxH] [--pairs N] [--quality Q] [--ci] [--dump DIR]\n"
                     "           [--json [dosya.json]] [--baseline quality_cpu_640.json]\n"
-                    "fg_quality --compare [--adapter N|warp] [--res WxH]\n");
+                    "fg_quality --compare [--adapter N|warp] [--res WxH]\n"
+                    "fg_quality --compare-stages [--adapter N|warp] [--res WxH]  (tek/iki geçiş bayt eşliği)\n");
         return 0;
     }
+    if (args.has("compare-stages")) return runCompareStages(args);
     if (args.has("compare")) return runCompare(args);
     if (args.has("corpus")) return runCorpus(args);
 

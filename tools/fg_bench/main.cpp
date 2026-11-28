@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
     if (args.has("help") || args.has("h")) {
         std::printf("fg_bench [--backend all|cpu|d3d11] [--adapter N|warp] [--res 720p,1080p,...]\n"
                     "         [--multiplier 2,3,4] [--quality balanced|all|...] [--iters N] [--csv dosya.csv]\n"
-                    "         [--json [dosya.json]] [--scene objects|pan|rotate|fast|scenecut]\n");
+                    "         [--json [dosya.json]] [--stages] [--scene objects|pan|rotate|fast|scenecut]\n");
         return 0;
     }
     const bool json = args.has("json");
@@ -83,16 +83,40 @@ int main(int argc, char** argv) {
                 const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
                 for (int m : mults) {
                     const BenchResult br = benchmark(*fg, m, iters, &pool, benchScene);
+                    const InterpStats& st = br.stages;
+                    const double motionStages = st.stageMotionSetupMs + st.stagePyramidMs + st.stageFlowFwdMs +
+                                                st.stageFlowBwdMs + st.stageConsistencyMs + st.stageStaticMaskMs;
+                    const double interpStages =
+                        st.stageInterpSetupMs + st.stageCandidateMs + st.stageSampleMs + st.stageNeuralMs;
+                    const double motionCoverage = br.motionMs > 0.0 ? motionStages / br.motionMs : 0.0;
+                    const double interpCoverage = br.interpMs > 0.0 ? interpStages / br.interpMs : 0.0;
                     if (args.has("stages") && !json) {
-                        const InterpStats& st = fg->stats();
-                        std::printf("  aşamalar %dx%d %s: piramit %.3f | ileri akış %.3f | geri akış %.3f | "
-                                    "tutarlılık %.3f | ara kare %.3f ms\n",
-                                    r.w, r.h, toString(q), st.stagePyramidMs, st.stageFlowFwdMs, st.stageFlowBwdMs,
-                                    st.stageConsistencyMs, br.interpMs);
-                        std::printf("result stage=1 pyramid_ms=%.4f flowf_ms=%.4f flowb_ms=%.4f cons_ms=%.4f "
-                                    "interp_ms=%.4f\n",
-                                    st.stagePyramidMs, st.stageFlowFwdMs, st.stageFlowBwdMs, st.stageConsistencyMs,
-                                    br.interpMs);
+                        if (fg->type() == BackendType::CPU) {
+                            std::printf("  aşamalar %dx%d %s: GPU alt aşamaları CPU için uygulanamaz.\n",
+                                        r.w, r.h, toString(q));
+                        } else {
+                            std::printf("  aşamalar %dx%d %s: hazırlık %.3f | piramit %.3f | ileri akış %.3f | "
+                                        "geri akış %.3f | tutarlılık %.3f | statik maske %.3f ms\n",
+                                        r.w, r.h, toString(q), st.stageMotionSetupMs, st.stagePyramidMs,
+                                        st.stageFlowFwdMs, st.stageFlowBwdMs, st.stageConsistencyMs,
+                                        st.stageStaticMaskMs);
+                            std::printf("    hazırlık %.3f | aday %.3f | örnekleme %.3f | nöral %.3f | ara kare toplam "
+                                        "%.3f ms | kurtarma %.2f%%\n",
+                                        st.stageInterpSetupMs, st.stageCandidateMs, st.stageSampleMs, st.stageNeuralMs,
+                                        br.interpMs, 100.0 * st.rescueFraction);
+                            std::printf("    aşama/toplam: hareket %.3f/%.3f ms (%.1f%%) | ara kare %.3f/%.3f ms (%.1f%%)\n",
+                                        motionStages, br.motionMs, 100.0 * motionCoverage, interpStages, br.interpMs,
+                                        100.0 * interpCoverage);
+                        }
+                        std::printf("result stage=1 backend=%s pyramid_ms=%.4f flowf_ms=%.4f flowb_ms=%.4f "
+                                    "cons_ms=%.4f static_ms=%.4f setup_ms=%.4f candidate_ms=%.4f sample_ms=%.4f "
+                                    "neural_ms=%.4f motion_sum_ms=%.4f motion_ms=%.4f interp_sum_ms=%.4f interp_ms=%.4f "
+                                    "rescue_fraction=%.6f\n",
+                                    toString(fg->type()), st.stagePyramidMs, st.stageFlowFwdMs, st.stageFlowBwdMs,
+                                    st.stageConsistencyMs, st.stageStaticMaskMs, st.stageInterpSetupMs,
+                                    st.stageCandidateMs, st.stageSampleMs,
+                                    st.stageNeuralMs, motionStages, br.motionMs, interpStages, br.interpMs,
+                                    st.rescueFraction);
                     }
                     if (args.has("machine") && !json)
                         std::printf("result backend=%s width=%d height=%d mult=%d motion_ms=%.4f interp_ms=%.4f "
@@ -121,7 +145,29 @@ int main(int argc, char** argv) {
                                  << tools::jsonNumber(br.wallPerRealMs) << ", \"max_base_fps\": "
                                  << tools::jsonNumber(br.maxBaseFps) << ", \"max_output_fps\": "
                                  << tools::jsonNumber(br.maxOutputFps) << ", \"gpu_times\": "
-                                 << (br.gpuTimes ? "true" : "false") << "}";
+                                 << (br.gpuTimes ? "true" : "false") << ", \"rescue_fraction\": ";
+                        if (fg->type() == BackendType::CPU || !args.has("stages")) *jsonOut << "null";
+                        else *jsonOut << tools::jsonNumber(st.rescueFraction);
+                        *jsonOut << ", \"stages\": ";
+                        if (fg->type() == BackendType::CPU || !args.has("stages")) {
+                            *jsonOut << "null";
+                        } else {
+                            *jsonOut << "{\"motion_setup_ms\": " << tools::jsonNumber(st.stageMotionSetupMs)
+                                     << ", \"pyramid_ms\": " << tools::jsonNumber(st.stagePyramidMs)
+                                     << ", \"flow_forward_ms\": " << tools::jsonNumber(st.stageFlowFwdMs)
+                                     << ", \"flow_backward_ms\": " << tools::jsonNumber(st.stageFlowBwdMs)
+                                     << ", \"consistency_ms\": " << tools::jsonNumber(st.stageConsistencyMs)
+                                     << ", \"static_mask_ms\": " << tools::jsonNumber(st.stageStaticMaskMs)
+                                     << ", \"interp_setup_ms\": " << tools::jsonNumber(st.stageInterpSetupMs)
+                                     << ", \"candidate_ms\": " << tools::jsonNumber(st.stageCandidateMs)
+                                     << ", \"sample_ms\": " << tools::jsonNumber(st.stageSampleMs)
+                                     << ", \"neural_ms\": " << tools::jsonNumber(st.stageNeuralMs)
+                                     << ", \"motion_sum_ms\": " << tools::jsonNumber(motionStages)
+                                     << ", \"interp_sum_ms\": " << tools::jsonNumber(interpStages)
+                                     << ", \"motion_coverage\": " << tools::jsonNumber(motionCoverage)
+                                     << ", \"interp_coverage\": " << tools::jsonNumber(interpCoverage) << "}";
+                        }
+                        *jsonOut << "}";
                         firstJson = false;
                     }
                 }

@@ -84,8 +84,8 @@ private:
     ComPtr<ID3D11DeviceContext> ctx_;
     std::string adapterName_;
 
-    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_, csStatic_,
-        csNnHidden_, csNnOutput_;
+    ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_,
+        csCandidate_, csSample_, csStatic_, csNnHidden_, csNnOutput_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11SamplerState> linear_;
 
@@ -93,6 +93,7 @@ private:
     std::vector<Tex> luma_[2];
     std::vector<Tex> flowLevels_;
     Tex medF_, medB_, out_;
+    Tex candidate_;  // RGBA32F selected motion vector + static flag; allocated only for stage profiling
     Tex search_;  // pass-1 search result, sized for the finest grid
     Tex prevF_, prevB_;  // previous pair's median flow (temporal predictor)
     // Phase 16: neural refinement (weights buffer, 16-channel hidden layer, refined output)

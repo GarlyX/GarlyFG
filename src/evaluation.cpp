@@ -233,9 +233,20 @@ BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, Th
     for (int i = 0; i < iterations; ++i) {
         Timer w;
         fg.pushFrame(frames[(i + 2) % 3]);
+        r.stages.stagePyramidMs += fg.stats().stagePyramidMs;
+        r.stages.stageFlowFwdMs += fg.stats().stageFlowFwdMs;
+        r.stages.stageFlowBwdMs += fg.stats().stageFlowBwdMs;
+        r.stages.stageConsistencyMs += fg.stats().stageConsistencyMs;
+        r.stages.stageStaticMaskMs += fg.stats().stageStaticMaskMs;
+        r.stages.stageMotionSetupMs += fg.stats().stageMotionSetupMs;
+        r.stages.rescueFraction += fg.stats().rescueFraction;
         for (int k = 1; k < multiplier; ++k) {
             fg.interpolate(static_cast<float>(k) / multiplier, nullptr);
             interp += fg.stats().interpMs;
+            r.stages.stageCandidateMs += fg.stats().stageCandidateMs;
+            r.stages.stageSampleMs += fg.stats().stageSampleMs;
+            r.stages.stageNeuralMs += fg.stats().stageNeuralMs;
+            r.stages.stageInterpSetupMs += fg.stats().stageInterpSetupMs;
             ++interpCount;
         }
         wall += w.ms();
@@ -245,6 +256,19 @@ BenchResult benchmark(IFrameInterpolator& fg, int multiplier, int iterations, Th
     r.motionMs = motion / iterations;
     r.uploadMs = upload / iterations;
     r.interpMs = interpCount ? interp / interpCount : 0.0;
+    r.stages.stagePyramidMs /= iterations;
+    r.stages.stageFlowFwdMs /= iterations;
+    r.stages.stageFlowBwdMs /= iterations;
+    r.stages.stageConsistencyMs /= iterations;
+    r.stages.stageStaticMaskMs /= iterations;
+    r.stages.stageMotionSetupMs /= iterations;
+    r.stages.rescueFraction /= iterations;
+    if (interpCount) {
+        r.stages.stageCandidateMs /= interpCount;
+        r.stages.stageSampleMs /= interpCount;
+        r.stages.stageNeuralMs /= interpCount;
+        r.stages.stageInterpSetupMs /= interpCount;
+    }
     r.perRealFrameMs = r.motionMs + (multiplier - 1) * r.interpMs;
     r.wallPerRealMs = wall / iterations;
     const double cost = std::max(r.perRealFrameMs, 1e-3);

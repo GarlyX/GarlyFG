@@ -27,8 +27,16 @@ struct InterpStats {
     bool sceneChange = false;    // last frame pair was classified as a scene cut
     float meanCost = 0.0f;       // mean block matching error (luma, 0..1)
     float inconsistentFraction = 0.0f;
-    // Per-stage times of the last pushFrame (only with FGSettings::profileStages).
+    // Per-stage times of the last pushFrame / interpolate (D3D11, only with FGSettings::profileStages).
     double stagePyramidMs = 0, stageFlowFwdMs = 0, stageFlowBwdMs = 0, stageConsistencyMs = 0;
+    double stageCandidateMs = 0, stageSampleMs = 0, stageStaticMaskMs = 0, stageNeuralMs = 0;
+    // interpolate(): constant upload and the GPU sync before the first pass (part of the total, measured separately).
+    double stageInterpSetupMs = 0;
+    // pushFrame / pushTexture: stats clear and the wait for the pending upload copy before the pyramid.
+    double stageMotionSetupMs = 0;
+    // Rescue searches / blocks eligible for rescue, accumulated over both flow directions and pyramid levels.
+    // Zero when profiling is disabled or no block is eligible. CPU does not report GPU sub-stage times.
+    float rescueFraction = 0.0f;
 };
 
 // Debug view of the forward flow field (prev -> next) in full-resolution pixels.
