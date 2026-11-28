@@ -36,6 +36,7 @@ int runCapture(const CliOptions& o) {
     cfg.vblankLock = o.vblankLock;
     cfg.targetFps = o.targetFps;
     cfg.captureApi = o.captureApi;
+    cfg.powerSaver = o.powerSaver;
     cfg.hdr = o.hdr;
     cfg.showCounter = !o.noCounter;
     LiveSession live;
@@ -117,6 +118,9 @@ int runCapture(const CliOptions& o) {
                 summary.averageLatencyMs, s.recoveries);
     std::printf("Yakalama yolu (%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | present %.2f ms\n", s.captureApi.c_str(),
                 s.acquireMs, s.pushMs, s.presentMs);
+    if (s.powerSaver)
+        std::printf("Güç tasarrufu: açık%s | son akış ölçeği %s\n",
+                    s.integratedGpu ? " (tümleşik GPU: Performans ön ayarı)" : "", flowLevelName(s.flowLevel));
     return 0;
 }
 

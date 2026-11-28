@@ -68,6 +68,9 @@ struct LiveConfig {
     int captureApi = 0;
     // HDR (Phase 13): -1 = follow the monitor (HDR on -> scRGB capture / processing / overlay), 0 = SDR, 1 = HDR.
     int hdr = -1;
+    // Power saver: Performance preset on an integrated FG GPU, flow scale drops at a lower GPU load,
+    // adaptive output capped at 120 FPS. For laptops / battery.
+    bool powerSaver = false;
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
     bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
@@ -96,6 +99,8 @@ struct LiveStats {
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget
+    bool powerSaver = false;    // power saver rules are active
+    bool integratedGpu = false; // the frame generation GPU has little dedicated memory (iGPU)
     std::string captureApi;     // "WGC" / "DXGI" (what is actually used)
     bool hdr = false;           // pipeline runs in scRGB (FP16)
     // Dual GPU (Phase 15): the GPU that drives the game's monitor vs. the frame generation GPU (settings adapter).

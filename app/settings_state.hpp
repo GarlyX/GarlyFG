@@ -13,6 +13,7 @@ struct AppSettings {
     int latency = 0;             // LatencyMode ordinal, kept independent of live-only headers
     bool counterVisible = true;
     int captureApi = 0;          // 0 auto, 1 WGC, 2 DXGI
+    bool powerSaver = false;     // game mode: lower GPU load (laptops, integrated GPUs)
     double targetFps = 0.0;      // 0 fixed multiplier, -1 display refresh, >0 explicit target
     SceneType scene = SceneType::Objects;
     double demoFps = 30.0;

@@ -12,7 +12,7 @@
 namespace gfg::app {
 
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc"};
 
 namespace {
 
@@ -98,7 +98,7 @@ void readBool(const std::map<std::string, std::string>& values, const char* key,
 const std::set<std::string>& schemaKeys() {
     static const std::set<std::string> keys = {
         "surum", "carpan", "hedef_fps", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
-        "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "gelismis", "otobaslat",
+        "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "gelismis", "otobaslat",
         "cpu_threads", "scene_cost_threshold", "scene_fraction_threshold", "scene_hard_cost_threshold",
         "scene_hard_fraction_threshold", "occlusion_tau", "fallback_cost0", "fallback_cost1", "hud_static_tau",
         "hud_min_neighbours", "hud_ratio", "hud_rect_count", "hud_rect_0", "hud_rect_1", "hud_rect_2", "hud_rect_3",
@@ -133,6 +133,7 @@ AppSettings settingsFromOptions(const CliOptions& cli, const std::vector<Option>
     state.latency = options[kLatency].index;
     state.counterVisible = options[kCounter].index == 0;
     state.captureApi = options[kCaptureApi].index;
+    state.powerSaver = options[kPower].index == 1;
     state.targetFps = options[kMultiplier].index == 3 ? (cli.targetFps > 0 ? cli.targetFps : -1.0) : 0.0;
     state.scene = static_cast<SceneType>(options[kScene].index);
     state.demoFps = std::atof(options[kFps].values[options[kFps].index].c_str());
@@ -169,6 +170,7 @@ void syncOptionsFromSettings(const AppSettings& state, std::vector<Option>& opti
     options[kFallback].index = state.engine.fallbackStrength <= 0.0f ? 0 : state.engine.fallbackStrength < 0.75f ? 1 : 2;
     options[kCaptureApi].index = std::clamp(state.captureApi, 0, 2);
     options[kNeural].index = state.engine.neuralRefine ? 1 : 0;
+    options[kPower].index = state.powerSaver ? 1 : 0;
 }
 
 void updateSettingFromOption(AppSettings& state, int option, const std::vector<Option>& options,
@@ -198,6 +200,7 @@ void updateSettingFromOption(AppSettings& state, int option, const std::vector<O
         case kFallback: state.engine.fallbackStrength = index * 0.5f; break;
         case kCaptureApi: state.captureApi = index; break;
         case kNeural: state.engine.neuralRefine = index == 1; break;
+        case kPower: state.powerSaver = index == 1; break;
         default: break;
     }
 }
@@ -211,6 +214,7 @@ void applySettingsToCli(const AppSettings& state, CliOptions& cli) {
     cli.targetFps = state.targetFps;
     cli.noCounter = !state.counterVisible;
     cli.captureApi = state.captureApi;
+    cli.powerSaver = state.powerSaver;
 #if defined(GARLYFG_HAS_LIVE)
     cli.latency = static_cast<LatencyMode>(std::clamp(state.latency, 0, 3));
 #endif
@@ -234,7 +238,8 @@ bool writeSettingsState(const std::string& path, const AppSettings& state, bool 
         {"cozunurluk", std::to_string(state.demoWidth) + "x" + std::to_string(state.demoHeight)},
         {"agircekim", std::to_string(state.slowMo)}, {"hud", s.hudProtection ? "1" : "0"},
         {"fallback", real(s.fallbackStrength)}, {"yakalama", std::to_string(state.captureApi)},
-        {"noral", s.neuralRefine ? "1" : "0"}, {"cpu_threads", std::to_string(s.cpuThreads)},
+        {"noral", s.neuralRefine ? "1" : "0"},
+        {"guc", state.powerSaver ? "1" : "0"}, {"cpu_threads", std::to_string(s.cpuThreads)},
         {"scene_cost_threshold", real(s.sceneCostThreshold)}, {"scene_fraction_threshold", real(s.sceneFractionThreshold)},
         {"scene_hard_cost_threshold", real(s.sceneHardCostThreshold)},
         {"scene_hard_fraction_threshold", real(s.sceneHardFractionThreshold)}, {"occlusion_tau", real(s.occlusionTau)},
@@ -301,6 +306,7 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
         s.fallbackStrength = oldIndex("fallback", static_cast<int>(s.fallbackStrength * 2.0f), 0, 2) * 0.5f;
         readInt(values, "yakalama", state.captureApi, 0, 2);
         s.neuralRefine = oldIndex("noral", s.neuralRefine ? 1 : 0, 0, 1) == 1;
+        state.powerSaver = oldIndex("guc", state.powerSaver ? 1 : 0, 0, 1) == 1;
         readBool(values, "gelismis", state.advanced);
         readBool(values, "otobaslat", state.autoStart);
         return true;
@@ -325,6 +331,7 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
     readFloat(values, "fallback", s.fallbackStrength, 0.0f, 1.0f);
     readInt(values, "yakalama", state.captureApi, 0, 2);
     readBool(values, "noral", s.neuralRefine);
+    readBool(values, "guc", state.powerSaver);
     readBool(values, "gelismis", state.advanced);
     readBool(values, "otobaslat", state.autoStart);
     int threads = static_cast<int>(s.cpuThreads); readInt(values, "cpu_threads", threads, 0, 1024); s.cpuThreads = static_cast<unsigned>(threads);

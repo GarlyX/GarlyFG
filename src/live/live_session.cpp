@@ -26,6 +26,8 @@ namespace gfg {
 
 namespace {
 
+constexpr double kPowerSaverMaxFps = 120.0;  // adaptive output cap in power saver mode
+
 // Sleep most of the way, spin the rest (timer resolution is 1 ms while the D3D11 backend lives).
 void waitUntil(double t, const std::atomic<bool>& stop) {
     for (;;) {
@@ -177,7 +179,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     const int m = s.multiplier;
     // Flow scale: fixed, or (flowLevel < 0) start at the preset's level and adapt to the GPU budget.
     const bool autoFlow = cfg.settings.flowLevel < 0;
-    const int finestAllowed = autoFlow ? presetFlowLevel(s.quality) : cfg.settings.flowLevel;
+    int finestAllowed = autoFlow ? presetFlowLevel(s.quality) : cfg.settings.flowLevel;
     int flowLevel = finestAllowed;
     int pendingFlow = -1;          // level to switch to at the top of the next iteration
     double lastFlowChange = nowSeconds();
@@ -193,6 +195,25 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     if (!fg.initialize(fgW, fgH, s, &err)) {
         fail(err);
         return Restart::None;
+    }
+    // Power saver: an integrated GPU (little dedicated memory; WARP counts too) shares power and memory
+    // bandwidth with the game, so it always runs the Performance preset.
+    bool integratedGpu = false;
+    {
+        Microsoft::WRL::ComPtr<IDXGIDevice> dd;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
+        DXGI_ADAPTER_DESC desc{};
+        if (SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
+            SUCCEEDED(fa->GetDesc(&desc)))
+            integratedGpu = desc.DedicatedVideoMemory < (size_t{1} << 30);
+    }
+    if (cfg.powerSaver && integratedGpu && s.quality != QualityPreset::Performance) {
+        s.quality = QualityPreset::Performance;
+        if (autoFlow) finestAllowed = flowLevel = s.flowLevel = presetFlowLevel(s.quality);
+        if (!fg.initialize(fgW, fgH, s, &err)) {
+            fail(err);
+            return Restart::None;
+        }
     }
     // The game saturates the GPU; ask the scheduler to run our (short) compute work first.
     // Positive values may require privileges, so try from high to low.
@@ -270,8 +291,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     pacer.setExtrapolate(cfg.latency == LatencyMode::Ultra);
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     auto targetRate = [&](double refreshHz) {
-        if (cfg.targetFps > 0) return cfg.targetFps;
-        return refreshHz > 1.0 ? refreshHz : 60.0;
+        const double rate = cfg.targetFps > 0 ? cfg.targetFps : refreshHz > 1.0 ? refreshHz : 60.0;
+        return cfg.powerSaver ? std::min(rate, kPowerSaverMaxFps) : rate;
     };
     double refreshNow = stats.refreshHz;
     if (adaptive) pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
@@ -481,6 +502,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.warning = diagnose(stats, expectedOut);
             stats.flowLevel = flowLevel;
             stats.autoFlow = autoFlow;
+            stats.powerSaver = cfg.powerSaver;
+            stats.integratedGpu = integratedGpu;
             stats.vblankLocked = vblankOk && pacer.displayPeriod() > 0;
             stats.displayDrops = pacer.droppedByDisplay();
             if (autoFlow && lastMotionMs > 0 && stats.captureFps > 1 && t - lastFlowChange > 3.0) {
@@ -488,8 +511,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 // is plenty of room (hysteresis + 3 s cooldown avoid oscillation).
                 const double budget = 1000.0 / stats.captureFps;
                 const double work = lastMotionMs + lastInterpMs * std::max(0.0, stats.ratio - 1.0);
-                if (work > 0.8 * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
-                else if (work < 0.35 * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
+                // Power saver keeps the GPU mostly idle: coarser flow as soon as the work passes 40 %.
+                const double high = cfg.powerSaver ? 0.40 : 0.80, low = cfg.powerSaver ? 0.15 : 0.35;
+                if (work > high * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
+                else if (work < low * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
             }
             overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") + std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
                                std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",

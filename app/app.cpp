@@ -165,6 +165,7 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         cfg.latency = static_cast<LatencyMode>(settings_.latency);
         cfg.targetFps = settings_.targetFps;
         cfg.captureApi = settings_.captureApi;
+        cfg.powerSaver = settings_.powerSaver;
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
@@ -462,6 +463,7 @@ void App::buildOptions(const CliOptions& cli) {
         options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
         options_[kNeural] = {"Nöral iyileştirme", {"Kapalı", "Açık (deneysel)"}, cli.settings.neuralRefine ? 1 : 0};
+        options_[kPower] = {"Güç tasarrufu", {"Kapalı", "Açık"}, cli.powerSaver ? 1 : 0};
         options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
         options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
                                cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};

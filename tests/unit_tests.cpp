@@ -447,8 +447,8 @@ GFG_TEST("cli: live flags") {
 
 GFG_TEST("cli: quality feature flags") {
     const auto o = parseOk({"--hdr", "on", "--capture-api", "dxgi", "--vblank", "on", "--neural", "on",
-                            "--fallback", "high", "--hud-protect", "off"});
-    GFG_CHECK(o.hdr == 1 && o.captureApi == 2 && o.vblankLock == 1);
+                            "--fallback", "high", "--hud-protect", "off", "--power-saver", "on"});
+    GFG_CHECK(o.hdr == 1 && o.captureApi == 2 && o.vblankLock == 1 && o.powerSaver);
     GFG_CHECK(o.settings.neuralRefine);
     GFG_CHECK(!o.settings.hudProtection);
     GFG_CHECK_NEAR(o.settings.fallbackStrength, 1.0f, 1e-6);
@@ -465,7 +465,7 @@ GFG_TEST("settings: stable key count") {
     const auto options = makeOptions();
     GFG_CHECK(options.size() == static_cast<size_t>(kOptCount));
     GFG_CHECK(std::string(kOptKeys[0]) == "carpan");
-    GFG_CHECK(std::string(kOptKeys[kOptCount - 1]) == "noral");
+    GFG_CHECK(std::string(kOptKeys[kOptCount - 1]) == "guc");
 }
 
 GFG_TEST("settings: general round trip") {
@@ -572,6 +572,7 @@ GFG_TEST("settings v2: complete engine and live round trip") {
     before.latency = 3;
     before.counterVisible = false;
     before.captureApi = 2;
+    before.powerSaver = true;
     before.targetFps = 143.5;
     before.scene = SceneType::Fast;
     before.demoFps = 47.0;
@@ -593,7 +594,7 @@ GFG_TEST("settings v2: complete engine and live round trip") {
     GFG_CHECK(after.engine.hudMinNeighbours == 5 && after.engine.hudRectCount == 1);
     GFG_CHECK_NEAR(after.engine.hudRects[0].x1, 0.3f, 1e-7);
     GFG_CHECK(!after.engine.gpuTiming && after.engine.profileStages);
-    GFG_CHECK(after.latency == 3 && !after.counterVisible && after.captureApi == 2);
+    GFG_CHECK(after.latency == 3 && !after.counterVisible && after.captureApi == 2 && after.powerSaver);
     GFG_CHECK_NEAR(after.targetFps, 143.5, 1e-9);
     GFG_CHECK(after.scene == SceneType::Fast && after.demoWidth == 1920 && after.demoHeight == 1080);
     GFG_CHECK_NEAR(after.demoFps, 47.0, 1e-9);
@@ -639,6 +640,7 @@ GFG_TEST("settings v2: legacy file migrates all option kinds") {
     options[kFallback].index = 2;
     options[kCaptureApi].index = 2;
     options[kNeural].index = 1;
+    options[kPower].index = 1;
     GFG_CHECK(writeSettingsFile(path, options, true, true, true));
     AppSettings state;
     state.advanced = true;  // Legacy profiles have no UI-layout key; missing values preserve caller state.
@@ -648,7 +650,7 @@ GFG_TEST("settings v2: legacy file migrates all option kinds") {
     GFG_CHECK(state.engine.flowLevel == 3 && state.engine.backend == BackendType::CPU);
     GFG_CHECK(!state.engine.sceneChangeDetection && !state.engine.hudProtection);
     GFG_CHECK(state.engine.neuralRefine && state.engine.fallbackStrength == 1.0f);
-    GFG_CHECK(state.latency == 3 && !state.counterVisible && state.captureApi == 2);
+    GFG_CHECK(state.latency == 3 && !state.counterVisible && state.captureApi == 2 && state.powerSaver);
     GFG_CHECK(state.scene == SceneType::Fast && state.demoFps == 60.0);
     GFG_CHECK(state.demoWidth == 1920 && state.demoHeight == 1080 && state.slowMo == 3);
     GFG_CHECK(state.advanced && state.autoStart);

@@ -90,6 +90,11 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             else if (v == "wgc") o.captureApi = 1;
             else if (v == "dxgi") o.captureApi = 2;
             else err = "--capture-api auto|wgc|dxgi bekliyor";
+        } else if (a == "--power-saver") {
+            const std::string v = next();
+            if (v == "on") o.powerSaver = true;
+            else if (v == "off") o.powerSaver = false;
+            else err = "--power-saver on|off bekliyor";
         } else if (a == "--neural") {
             const std::string v = next();
             if (v == "on") o.settings.neuralRefine = true;
@@ -167,6 +172,7 @@ void printHelp() {
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --capture-api A          auto (varsayılan, WGC) | wgc | dxgi  yakalama arka ucu (dxgi: overlay kayıt yazılımlarında da görünmez)\n"
         "  --hdr H                  auto (varsayılan: monitör HDR ise) | on | off  scRGB (FP16) yakalama ve sunum\n"
+        "  --power-saver on|off     güç tasarrufu: tümleşik GPU'da Performans, daha erken akış düşürme, en çok 120 FPS\n"
         "  --neural on|off          deneysel nöral iyileştirme (küçük CNN, SDR, varsayılan kapalı)\n"
         "  --fallback F             off (varsayılan) | normal | high  hareketin güvenilmez olduğu yerde en yakın gerçek kareye yaklaş\n"
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"

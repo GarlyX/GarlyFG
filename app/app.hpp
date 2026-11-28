@@ -45,6 +45,7 @@ struct CliOptions {
     int vblankLock = -1;
     int hdr = -1;
     int captureApi = 0;
+    bool powerSaver = false;
     double targetFps = 0.0;
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
@@ -72,7 +73,7 @@ bool fileExists(const std::string& p);
 
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural,
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural, kPower,
     kOptCount
 };
 constexpr int kBasicOptCount = 7;
