@@ -73,6 +73,8 @@ Texture2D<float4>   gTemporal : register(t4);  // previous pair's flow (finest g
 RWTexture2D<float4> gOut    : register(u0);
 RWByteAddressBuffer gStats  : register(u1);  // profile only: [2] rescues, [3] eligible blocks
 
+SamplerState        gGather : register(s0);  // clamp sampler; Gather ignores the filter (2x2 point footprint)
+
 float LA(int2 p) { return gA.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
 float LB(int2 p) { return gB.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0)); }
 
@@ -81,8 +83,31 @@ float LB(int2 p) { return gB.Load(int3(clamp(p, int2(0, 0), gSizes.xy - 1), 0));
 #define BS 8
 static float gBlockA[BS * BS];
 
+// 8x8 texels of t at q (fully inside the image) with 16 GatherRed instead of 64 Load: the SAD passes are
+// bound by texture instructions. Gather returns (x0,y1) (x1,y1) (x1,y0) (x0,y0) of the 2x2 footprint.
+void GatherBlock(Texture2D<float> t, int2 q, out float b[BS * BS])
+{
+    float2 inv = 1.0 / float2(gSizes.xy);
+    [unroll] for (int y = 0; y < BS; y += 2)
+        [unroll] for (int x = 0; x < BS; x += 2)
+        {
+            float4 g = t.GatherRed(gGather, (float2(q + int2(x, y)) + 1.0) * inv);
+            b[y * BS + x]           = g.w;
+            b[y * BS + x + 1]       = g.z;
+            b[(y + 1) * BS + x]     = g.x;
+            b[(y + 1) * BS + x + 1] = g.y;
+        }
+}
+
+bool BlockInside(int2 q) { return all(q >= int2(0, 0)) && all(q + (BS - 1) < gSizes.xy); }
+
 void LoadBlockA(int2 o)
 {
+    if (BlockInside(o))
+    {
+        GatherBlock(gA, o, gBlockA);
+        return;
+    }
     [unroll] for (int y = 0; y < BS; ++y)
         [unroll] for (int x = 0; x < BS; ++x)
             gBlockA[y * BS + x] = LA(o + int2(x, y));
@@ -92,11 +117,11 @@ float SAD(int2 o, int2 v)
 {
     int2 q = o + v;
     float s = 0.0;
-    if (all(q >= int2(0, 0)) && all(q + (BS - 1) < gSizes.xy))
+    if (BlockInside(q))
     {
-        [unroll] for (int y = 0; y < BS; ++y)
-            [unroll] for (int x = 0; x < BS; ++x)
-                s += abs(gBlockA[y * BS + x] - gB.Load(int3(q + int2(x, y), 0)));
+        float b[BS * BS];
+        GatherBlock(gB, q, b);
+        [unroll] for (int i = 0; i < BS * BS; ++i) s += abs(gBlockA[i] - b[i]);  // same order as before
     }
     else
     {
@@ -132,11 +157,11 @@ float SADShared(int2 o, int2 v)
 {
     int2 q = o + v;
     float s = 0.0;
-    if (all(q >= int2(0, 0)) && all(q + (BS - 1) < gSizes.xy))
+    if (BlockInside(q))
     {
-        [unroll] for (int y = 0; y < BS; ++y)
-            [unroll] for (int x = 0; x < BS; ++x)
-                s += abs(gsBlk[y * BS + x] - gB.Load(int3(q + int2(x, y), 0)));
+        float b[BS * BS];
+        GatherBlock(gB, q, b);
+        [unroll] for (int i = 0; i < BS * BS; ++i) s += abs(gsBlk[i] - b[i]);
     }
     else
     {
