@@ -109,8 +109,11 @@ private:
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
     ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;
     ComPtr<ID3D11UnorderedAccessView> statsUav_;
-    ComPtr<ID3D11Buffer> prevSelBuf_;  // raw float2 per pixel: previous frame's selected vector (hysteresis)
-    ComPtr<ID3D11UnorderedAccessView> prevSelUav_;
+    // Raw float2 per pixel: selected vectors, ping-pong (one is read as the previous frame's, the other written).
+    ComPtr<ID3D11Buffer> selBuf_[2];
+    ComPtr<ID3D11UnorderedAccessView> selUav_[2];
+    ComPtr<ID3D11ShaderResourceView> selSrv_[2];
+    int selWrite_ = 0;
     ComPtr<ID3D11Query> event_;
     bool statsPending_ = false;
 

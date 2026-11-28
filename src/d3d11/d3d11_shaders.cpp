@@ -462,7 +462,8 @@ RWTexture2D<float4>       gOut   : register(u0);  // RGBA8 UNORM (SDR) or RGBA16
 RWByteAddressBuffer       gStats : register(u1);
 RWTexture2D<unorm float>  gStaticOut : register(u2);
 RWTexture2D<float4>       gCandidateOut : register(u2);  // profile only; StaticMain and CandidateMain are exclusive
-RWByteAddressBuffer       gPrevSel : register(u3);  // float2 per pixel: vector chosen by the previous frame
+RWByteAddressBuffer       gPrevSel : register(u3);  // float2 per pixel: vector chosen by this frame (written)
+ByteAddressBuffer         gSelRead : register(t9);  // ... and by the previous frame (hysteresis, neighbour candidates)
 
 // The 4 grid vectors around p (full-res pixels) and the bilinear weights.
 void FlowCorners(Texture2D<float2> f, float2 p, out float2 c[4], out float2 fr)
@@ -602,7 +603,7 @@ float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
     // Temporal hysteresis (same constants as the CPU reference): the vector this pixel used in the
     // previous generated frame gets a small bonus, so near-ties do not switch from frame to frame.
     const uint selAddr = (id.y * (uint)gSizes.z + id.x) * 8;
-    const float2 prevV = asfloat(gPrevSel.Load2(selAddr));
+    const float2 prevV = asfloat(gSelRead.Load2(selAddr));
     float2 v = cands[0];
     float bestErr = 1e30;
     [loop] for (int i = 0; i < numCands; ++i)
@@ -614,6 +615,25 @@ float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
             e += abs(LumAt(gLumA, pa + st[k]) - LumAt(gLumB, pb + st[k]));
         if (length(cands[i] - prevV) < 0.5) e -= 0.05;
         if (e < bestErr) { bestErr = e; v = cands[i]; }
+    }
+    // Neighbour candidates at motion edges (same as the CPU reference): the previous frame's choices 2 px away.
+    if (numCands == 13)
+    {
+        const int2 off[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+        const int2 hiPx = int2(gSizes.zw) - 1;
+        [unroll] for (int j = 0; j < 4; ++j)
+        {
+            const int2 q = clamp(int2(id) + off[j], int2(0, 0), hiPx);
+            const float2 cv = asfloat(gSelRead.Load2((uint)(q.y * gSizes.z + q.x) * 8));
+            if (cv.x > 5e5) continue;
+            float2 qa = p - cv * t;
+            float2 qb = p + cv * t1;
+            float e = 0.03;  // must win by a margin
+            [unroll] for (int k = 0; k < 5; ++k)
+                e += abs(LumAt(gLumA, qa + st[k]) - LumAt(gLumB, qb + st[k]));
+            if (length(cv - prevV) < 0.5) e -= 0.05;
+            if (e < bestErr) { bestErr = e; v = cv; }
+        }
     }
     // Edge refinement (same as the CPU reference): at a motion edge try the chosen vector moved by
     // half a pixel in 8 directions; a refinement must win by 0.04.

@@ -331,19 +331,28 @@ bool D3D11Interpolator::createResources(std::string* error) {
         D3D11_BUFFER_DESC pd{};
         pd.ByteWidth = static_cast<UINT>(width_) * static_cast<UINT>(height_) * 8u;
         pd.Usage = D3D11_USAGE_DEFAULT;
-        pd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        pd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
         pd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
         D3D11_UNORDERED_ACCESS_VIEW_DESC pu{};
         pu.Format = DXGI_FORMAT_R32_TYPELESS;
         pu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
         pu.Buffer.NumElements = pd.ByteWidth / 4u;
         pu.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-        prevSelUav_.Reset();
-        prevSelBuf_.Reset();
-        if (FAILED(device_->CreateBuffer(&pd, nullptr, &prevSelBuf_)) ||
-            FAILED(device_->CreateUnorderedAccessView(prevSelBuf_.Get(), &pu, &prevSelUav_))) {
-            if (error) *error = "seçim geçmişi tamponu oluşturulamadı";
-            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC ps{};
+        ps.Format = DXGI_FORMAT_R32_TYPELESS;
+        ps.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        ps.BufferEx.NumElements = pd.ByteWidth / 4u;
+        ps.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        for (int i = 0; i < 2; ++i) {
+            selUav_[i].Reset();
+            selSrv_[i].Reset();
+            selBuf_[i].Reset();
+            if (FAILED(device_->CreateBuffer(&pd, nullptr, &selBuf_[i])) ||
+                FAILED(device_->CreateUnorderedAccessView(selBuf_[i].Get(), &pu, &selUav_[i])) ||
+                FAILED(device_->CreateShaderResourceView(selBuf_[i].Get(), &ps, &selSrv_[i]))) {
+                if (error) *error = "seçim geçmişi tamponu oluşturulamadı";
+                return false;
+            }
         }
     }
 
@@ -424,10 +433,11 @@ void D3D11Interpolator::reset() {
     newest_ = 1;
     stats_ = InterpStats{};
     statsPending_ = false;
-    if (prevSelUav_) {
-        const UINT none[4] = {0x49742400u, 0x49742400u, 0x49742400u, 0x49742400u};  // 1e6f: no previous selection
-        ctx_->ClearUnorderedAccessViewUint(prevSelUav_.Get(), none);
-    }
+    for (int i = 0; i < 2; ++i)
+        if (selUav_[i]) {
+            const UINT none[4] = {0x49742400u, 0x49742400u, 0x49742400u, 0x49742400u};  // 1e6f: no previous selection
+            ctx_->ClearUnorderedAccessViewUint(selUav_[i].Get(), none);
+        }
 }
 
 bool D3D11Interpolator::createNeural(std::string* error) {
@@ -490,7 +500,7 @@ void D3D11Interpolator::setConstants(const Constants& c) {
 
 void D3D11Interpolator::dispatch(ID3D11ComputeShader* cs, std::initializer_list<ID3D11ShaderResourceView*> srvs,
                                  std::initializer_list<ID3D11UnorderedAccessView*> uavs, int groupsX, int groupsY) {
-    ID3D11ShaderResourceView* srvArr[9] = {};
+    ID3D11ShaderResourceView* srvArr[10] = {};
     ID3D11UnorderedAccessView* uavArr[4] = {};
     UINT ns = 0, nu = 0;
     for (auto* s : srvs) srvArr[ns++] = s;
@@ -504,7 +514,7 @@ void D3D11Interpolator::dispatch(ID3D11ComputeShader* cs, std::initializer_list<
     ctx_->CSSetUnorderedAccessViews(0, nu, uavArr, nullptr);
     ctx_->Dispatch(static_cast<UINT>(std::max(1, groupsX)), static_cast<UINT>(std::max(1, groupsY)), 1);
     // Unbind so the next pass can use these resources with the other view type.
-    ID3D11ShaderResourceView* nullSrv[9] = {};
+    ID3D11ShaderResourceView* nullSrv[10] = {};
     ID3D11UnorderedAccessView* nullUav[4] = {};
     ctx_->CSSetShaderResources(0, ns, nullSrv);
     ctx_->CSSetUnorderedAccessViews(0, nu, nullUav, nullptr);
@@ -740,13 +750,17 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         stage.reset();
     };
     stats_.stageInterpSetupMs = 0.0;
+    // Selection state ping-pong: read the previous frame's choices (t9), write this frame's (u3).
+    selWrite_ ^= 1;
+    ID3D11ShaderResourceView* selRead = selSrv_[selWrite_ ^ 1].Get();
+    ID3D11UnorderedAccessView* selOut = selUav_[selWrite_].Get();
     if (prof) {
         lap(stats_.stageInterpSetupMs);  // constant setup + upload until the GPU is idle
         dispatch(csCandidate_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
-                 {nullptr, statsUav_.Get(), candidate_.uav.Get(), prevSelUav_.Get()}, divUp(width_, 16),
-                 divUp(height_, 16));
+                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get(),
+                  nullptr, selRead},
+                 {nullptr, statsUav_.Get(), candidate_.uav.Get(), selOut}, divUp(width_, 16), divUp(height_, 16));
         lap(stats_.stageCandidateMs);
         dispatch(csSample_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
@@ -758,8 +772,9 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         // The production path remains the original single dispatch, without the profiling intermediate.
         dispatch(csInterp_.Get(),
                  {color_[prev].srv.Get(), color_[newest_].srv.Get(), luma_[prev][0].srv.Get(),
-                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get()},
-                 {out_.uav.Get(), statsUav_.Get(), nullptr, prevSelUav_.Get()}, divUp(width_, 16), divUp(height_, 16));
+                  luma_[newest_][0].srv.Get(), medF16_.srv.Get(), medB16_.srv.Get(), static_.srv.Get(), conf_.srv.Get(),
+                  nullptr, selRead},
+                 {out_.uav.Get(), statsUav_.Get(), nullptr, selOut}, divUp(width_, 16), divUp(height_, 16));
     }
     final_ = &out_;
     stats_.stageNeuralMs = 0.0;

@@ -178,6 +178,7 @@ void CpuInterpolator::reset() {
 
 void CpuInterpolator::forgetSelection() {
     prevSel_.assign(static_cast<size_t>(width_) * height_ * 2, kNoSelection);
+    selRead_.assign(prevSel_.size(), kNoSelection);
 }
 
 void CpuInterpolator::buildPyramid(const ImageRGBA8& src, Pyramid& p) {
@@ -535,6 +536,11 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
     static const V2 kRefine[8] = {{0.5f, 0}, {-0.5f, 0}, {0, 0.5f}, {0, -0.5f},
                                   {0.5f, 0.5f}, {-0.5f, 0.5f}, {0.5f, -0.5f}, {-0.5f, -0.5f}};
     constexpr float kRefineMargin = 0.04f;
+    // Neighbour candidates at motion edges (keep in sync with HLSL): the vectors the pixels 2 px left / right /
+    // up / down chose for the previous generated frame. Spreads a good vector found next door.
+    constexpr int kNeighbourStep = 2;
+    constexpr float kNeighbourMargin = 0.03f;  // a neighbour's vector must win by this (640x360 rotate needs it)
+    prevSel_.swap(selRead_);  // read the previous frame's choices, write this frame's
 
     pool_->parallelFor(height_, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -571,7 +577,8 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                 // hysteresis: the vector this pixel used in the previous generated frame gets a small bonus,
                 // so near-ties do not switch candidates from frame to frame.
                 float* sel = &prevSel_[(static_cast<size_t>(y) * width_ + x) * 2];
-                const V2 prevV{sel[0], sel[1]};
+                const float* own = &selRead_[(static_cast<size_t>(y) * width_ + x) * 2];
+                const V2 prevV{own[0], own[1]};
                 int best = 0;
                 float bestErr = 1e30f;
                 for (int c = 0; c < numCands; ++c) {
@@ -583,11 +590,28 @@ bool CpuInterpolator::interpolate(float t, ImageRGBA8* out) {
                     if (len(cands[c] - prevV) < kHysteresisRadius) e -= kHysteresisBonus;
                     if (e < bestErr) { bestErr = e; best = c; }
                 }
+                V2 chosen = cands[best];
+                if (numCands == kNumCands) {  // motion edges only (all pixels lowered fade SSIM below a blend)
+                    static const int kOff[4][2] = {{kNeighbourStep, 0}, {-kNeighbourStep, 0}, {0, kNeighbourStep},
+                                                   {0, -kNeighbourStep}};
+                    for (const auto& o4 : kOff) {
+                        const int nx = std::clamp(x + o4[0], 0, width_ - 1), ny = std::clamp(y + o4[1], 0, height_ - 1);
+                        const float* q = &selRead_[(static_cast<size_t>(ny) * width_ + nx) * 2];
+                        if (q[0] > 0.5f * kNoSelection) continue;
+                        const V2 cv{q[0], q[1]};
+                        const V2 qa = p - cv * t;
+                        const V2 qb = p + cv * t1;
+                        float e = kNeighbourMargin;
+                        for (const V2& o : kStencil)
+                            e += std::fabs(LA.bilinear(qa.x + o.x, qa.y + o.y) - LB.bilinear(qb.x + o.x, qb.y + o.y));
+                        if (len(cv - prevV) < kHysteresisRadius) e -= kHysteresisBonus;
+                        if (e < bestErr) { bestErr = e; chosen = cv; }
+                    }
+                }
                 // Static overlay pixel: keep it in place (both frames agree there).
                 const bool isStatic = static_.row(y)[x] > 0.5f;
                 // Edge refinement: where the block vectors disagree (motion edge), also try the chosen vector
                 // moved by half a pixel in 8 directions; a refinement must win by kRefineMargin.
-                V2 chosen = cands[best];
                 if (numCands == kNumCands) {
                     const V2 base = chosen;
                     for (const V2& o8 : kRefine) {
