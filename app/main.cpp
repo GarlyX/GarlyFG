@@ -5,6 +5,7 @@
 //   garlyfg --ui-test       render the UI for ~2 s off-screen and dump it as text
 //   garlyfg --help
 
+#include <filesystem>
 #include <atomic>
 #include <cstdio>
 #include <deque>
@@ -428,6 +429,19 @@ std::string settingsPath() {
     return std::string(appdata) + "/GarlyFG/ayarlar.ini";
 }
 
+// Per-game profile (Phase 18): %APPDATA%/GarlyFG/profiller/<exe>.ini
+std::string profilePath(const std::string& exe) {
+    const std::string settings = settingsPath();
+    return settings.substr(0, settings.find_last_of('/')) + "/profiller/" + exe + ".ini";
+}
+
+bool fileExists(const std::string& p) {
+    std::FILE* f = std::fopen(p.c_str(), "r");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
 struct Option {
     const char* label;
     std::vector<std::string> values;
@@ -441,6 +455,11 @@ public:
         for (const auto& a : enumerateAdapters())
             if (!a.software) adapters_.push_back(a);
         buildOptions(cli);
+#if defined(GARLYFG_HAS_LIVE)
+        // First run (no settings file yet): show the setup hints (Phase 18).
+        if (loadSaved && !fileExists(settingsPath())) wizard_ = true;
+        if (loadSaved) hints_ = querySystemHints();
+#endif
         if (loadSaved) loadSettings();
         log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + " ekran kartı.");
 #if defined(GARLYFG_HAS_LIVE)
@@ -504,6 +523,16 @@ public:
 
     void startLive(uintptr_t hwnd, const std::string& title) {
         demo_.stop();
+        // Game profile: a new game loads its saved options (Phase 18).
+        const std::string exe = windowProcessName(hwnd);
+        if (!exe.empty() && exe != liveProcess_) {
+            liveProcess_ = exe;
+            autoStart_ = false;
+            if (fileExists(profilePath(exe))) {
+                loadSettingsFrom(profilePath(exe));
+                log("Profil yüklendi: " + exe + (autoStart_ ? " (otomatik başlatma açık)" : ""));
+            }
+        }
         LiveConfig cfg;
         cfg.settings = currentSettings();
         cfg.hwnd = hwnd;
@@ -520,6 +549,7 @@ public:
         }
         liveHwnd_ = hwnd;
         liveTitle_ = title;
+        saveProfile();
         log("Oyun modu: '" + title + "' · " +
             (adaptiveMode() ? std::string("ekrana uyarla") : std::to_string(cfg.settings.multiplier) + "x") +
             ". Oyun penceresine geçin; overlay oyun öndeyken görünür.");
@@ -528,6 +558,7 @@ public:
     void stopLive() {
         live_.stop();
         liveHwnd_ = 0;
+        autoSuppress_ = liveProcess_;  // do not auto-start it again while it stays in front
         log("Oyun modu durduruldu.");
     }
 
@@ -584,7 +615,23 @@ public:
 
     void handleKey(const KeyEvent& ev) {
 #if defined(GARLYFG_HAS_LIVE)
+        if (wizard_) {  // any key closes the setup hints
+            wizard_ = false;
+            saveSettings();
+            return;
+        }
         if (handlePickerKey(ev)) return;
+        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'y') {
+            hints_ = querySystemHints();
+            wizard_ = true;
+            return;
+        }
+        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 't' && live_.running()) {
+            autoStart_ = !autoStart_;
+            saveProfile();
+            log(liveProcess_ + ": otomatik başlatma " + (autoStart_ ? "açık (oyun öne gelince oyun modu başlar)" : "kapalı"));
+            return;
+        }
         // Enter = the main action: apply Frame Gen to a real game. O stops (or also starts) it.
         if (ev.key == Key::Enter) {
             if (live_.running()) log("Oyun modu zaten çalışıyor. Durdurmak için O tuşuna basın.");
@@ -651,6 +698,26 @@ public:
 #if defined(GARLYFG_HAS_LIVE)
         HotkeyListener::Event hk;
         while (hotkeys_.poll(hk)) handleHotkey(hk);
+        // Auto start (Phase 18): a game whose profile has "otobaslat" comes to the front.
+        if (!live_.running() && !picker_ && now - lastAutoScan_ > 2.0) {
+            lastAutoScan_ = now;
+            const uintptr_t fgw = foregroundWindow();
+            const std::string exe = fgw ? windowProcessName(fgw) : std::string();
+            if (exe != autoSuppress_) autoSuppress_.clear();
+            if (!exe.empty() && exe != autoSuppress_ && fileExists(profilePath(exe))) {
+                bool on = false;
+                if (std::FILE* f = std::fopen(profilePath(exe).c_str(), "r")) {
+                    char line[128];
+                    while (std::fgets(line, sizeof(line), f)) on = on || std::string(line).rfind("otobaslat=1", 0) == 0;
+                    std::fclose(f);
+                }
+                if (on) {
+                    const CaptureWindowInfo wi = windowInfo(fgw);
+                    log("Otomatik başlatma: " + exe);
+                    startLive(fgw, wi.title);
+                }
+            }
+        }
         {
             const LiveStats ls = live_.stats();
             if (!ls.error.empty() && ls.error != lastLiveError_) {
@@ -722,7 +789,10 @@ public:
         const int statsH = 13;
         const int prevH = std::max(6, mainH - statsH);
 #if defined(GARLYFG_HAS_LIVE)
-        if (picker_) {
+        if (wizard_) {
+            drawWizard(c, rx, 1, rw, prevH);
+            drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
+        } else if (picker_) {
             drawPicker(c, rx, 1, rw, prevH);
             drawStats(c, rx, 1 + prevH, rw, mainH - prevH);
         } else if (live_.running()) {
@@ -852,21 +922,26 @@ private:
 
     int visibleOptCount() const { return advanced_ ? kOptCount : kBasicOptCount; }
 
-    void saveSettings() const {
-        const std::string path = settingsPath();
-#if defined(_WIN32)
-        const std::string dir = path.substr(0, path.find_last_of('/'));
-        CreateDirectoryA(dir.c_str(), nullptr);
-#endif
+    void saveSettings() const { writeSettings(settingsPath(), false); }
+    void saveProfile() const {
+        if (!liveProcess_.empty()) writeSettings(profilePath(liveProcess_), true);
+    }
+
+    void writeSettings(const std::string& path, bool profile) const {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
         std::FILE* f = std::fopen(path.c_str(), "w");
         if (!f) return;
         for (int i = 0; i < kOptCount; ++i) std::fprintf(f, "%s=%d\n", kOptKeys[i], options_[i].index);
-        std::fprintf(f, "gelismis=%d\n", advanced_ ? 1 : 0);
+        if (profile) std::fprintf(f, "otobaslat=%d\n", autoStart_ ? 1 : 0);
+        else std::fprintf(f, "gelismis=%d\n", advanced_ ? 1 : 0);
         std::fclose(f);
     }
 
-    void loadSettings() {
-        std::FILE* f = std::fopen(settingsPath().c_str(), "r");
+    void loadSettings() { loadSettingsFrom(settingsPath()); }
+
+    void loadSettingsFrom(const std::string& path) {
+        std::FILE* f = std::fopen(path.c_str(), "r");
         if (!f) return;
         char line[128];
         while (std::fgets(line, sizeof(line), f)) {
@@ -874,6 +949,7 @@ private:
             int value = 0;
             if (std::sscanf(line, "%63[^=]=%d", key, &value) != 2) continue;
             if (std::string(key) == "gelismis") advanced_ = value != 0;
+            if (std::string(key) == "otobaslat") autoStart_ = value != 0;
             for (int i = 0; i < kOptCount; ++i)
                 if (std::string(key) == kOptKeys[i] && value >= 0 && value < static_cast<int>(options_[i].values.size()))
                     options_[i].index = value;
@@ -1122,6 +1198,41 @@ private:
         }
     }
 
+#if defined(GARLYFG_HAS_LIVE)
+    // First-run setup hints (Phase 18): what to check once for the best result.
+    void drawWizard(Canvas& c, int x, int y, int w, int h) {
+        c.box(x, y, w, h, theme::kBorder, theme::kPanel, "Kurulum önerileri (herhangi bir tuş: kapat · Y: tekrar aç)");
+        int yy = y + 1;
+        auto line = [&](const std::string& t, Color col, bool bold = false) {
+            if (yy < y + h - 1) c.text(x + 2, yy, t, col, bold, w - 4);
+            ++yy;
+        };
+        line("Ekran kartı: " + (hints_.displayGpu.empty() ? std::string("?") : hints_.displayGpu) +
+                 fmt(" · ekran %.0f Hz", hints_.refreshHz) + (hints_.hdr ? " · HDR açık" : ""),
+             theme::kAccent, true);
+        ++yy;
+        if (hints_.nvidia) {
+            line("1) NVIDIA Denetim Masası → 3B ayarlarını yönet → 'Arka Plan Uygulaması Maks. Kare Hızı' = Kapalı.", theme::kText);
+            line("   Açıksa GarlyFG'nin overlay'i oyun öndeyken o değere kısılır.", theme::kDim);
+        } else {
+            line("1) Sürücünüzde arka plan uygulamalarına kare hızı sınırı varsa kapatın.", theme::kText);
+        }
+        line(std::string("2) Donanım hızlandırmalı GPU zamanlama (HAGS): ") +
+                 (hints_.hags < 0 ? "bilinmiyor" : (hints_.hags ? "açık ✓" : "kapalı — Ayarlar → Ekran → Grafik'ten açın")),
+             hints_.hags == 0 ? theme::kAccent2 : theme::kText);
+        if (hints_.refreshHz > 1) {
+            const double r = hints_.refreshHz;
+            line("3) Oyunda kare hızı sınırı koyun ve V-Sync'i kapatın: 2x için " + fmt("%.0f", r / 2) + ", 3x için " +
+                     fmt("%.0f", r / 3) + ", 4x için " + fmt("%.0f", r / 4) + " FPS;",
+                 theme::kText);
+            line("   'Ekrana uyarla' çarpanında sınır şart değil ama sabit bir FPS daha akıcıdır.", theme::kDim);
+        }
+        line("4) Oyunu pencereli veya kenarlıksız tam ekran çalıştırın (özel tam ekran yakalanamaz).", theme::kText);
+        line("5) Oyun modunda T: bu oyun için otomatik başlatma (oyun öne gelince GarlyFG başlar).", theme::kText);
+        line("   Her oyunun ayarları ayrı profil olarak saklanır (%APPDATA%\\GarlyFG\\profiller).", theme::kDim);
+    }
+#endif
+
     void drawHelp(Canvas& c, int y, int W) {
         c.fill(0, y, W, 1, theme::kPanel);
         int x = 1;
@@ -1132,8 +1243,13 @@ private:
         key("↑↓", "seç");
         key("←→", "değiştir");
 #if defined(GARLYFG_HAS_LIVE)
-        if (liveRunning()) key("O", "OYUN MODUNU DURDUR");
-        else key("Enter", "OYUN MODU");
+        if (liveRunning()) {
+            key("O", "OYUN MODUNU DURDUR");
+            key("T", autoStart_ ? "oto başlatma: açık" : "oto başlatma: kapalı");
+        } else {
+            key("Enter", "OYUN MODU");
+        }
+        key("Y", "öneriler");
         key("Ctrl+Alt+G", "oyunda aç/kapat");
         key("A", advanced_ ? "basit" : "gelişmiş");
         if (advanced_) {
@@ -1267,6 +1383,13 @@ private:
     int pickSel_ = 0;
     uintptr_t liveHwnd_ = 0;
     std::string liveTitle_;
+    // Phase 18
+    std::string liveProcess_;   // exe of the game in live mode (profile name)
+    bool autoStart_ = false;    // profile option of liveProcess_
+    std::string autoSuppress_;  // stopped by the user: no auto start while it stays in front
+    double lastAutoScan_ = 0.0;
+    bool wizard_ = false;
+    SystemHints hints_;
     std::string lastLiveError_, lastLiveWarning_;
     uint64_t lastLiveReal_ = 0;
     std::deque<float> liveHistory_;
@@ -1275,6 +1398,10 @@ public:
     // --ui-test helpers
     void testOpenPicker() { openPicker(); }
     void testClosePicker() { picker_ = false; }
+    void testWizard(bool on) {
+        hints_ = querySystemHints();
+        wizard_ = on;
+    }
 
 private:
 #endif
@@ -1331,6 +1458,10 @@ int runUiTest(const CliOptions& cli) {
     app.draw(canvas);
     std::cout << "\n--- oyun modu pencere seçici ---\n" << canvas.plainText();
     app.testClosePicker();
+    app.testWizard(true);
+    app.draw(canvas);
+    std::cout << "\n--- kurulum önerileri ---\n" << canvas.plainText();
+    app.testWizard(false);
     // If fg_testwindow is open, also exercise the live (game mode) screens.
     const CaptureWindowInfo tw = findCaptureWindow("GarlyFG Test");
     if (tw.hwnd) {

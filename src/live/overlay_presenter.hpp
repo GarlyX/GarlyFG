@@ -37,6 +37,9 @@ public:
     // Small on-screen counter in the top-left corner, e.g. "2x 68>117 FPS".
     // Supported characters: 0-9 x > F P S and space.
     void setHud(const std::string& text, bool enabled);
+    // Frame-time graph under the counter (Phase 18): up to 32 output frame intervals in ms, scaled to
+    // 2x targetMs (a bar at half height = on target). Drawn when the counter is enabled.
+    void setGraph(const float* intervalsMs, int count, float targetMs);
     // Hide the overlay from screen capture (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+). Needed when GarlyFG
     // itself captures the monitor (DXGI duplication); note that recorders (OBS display capture) then don't
     // see the generated frames either.
@@ -53,12 +56,16 @@ private:
 
     struct alignas(16) HudConstants {
         uint32_t text[4];  // glyph indices, 4 per uint
-        float hud[4];      // enabled, count, scale, -
+        float hud[4];      // enabled, count, scale, brightness
+        float graph[32];   // bar heights 0..1 (frame-time graph)
+        float graphInfo[4];  // count, -, -, -
     };
     ComPtr<ID3D11Buffer> hudCb_;
     std::string hudText_;
     bool hudEnabled_ = false;
     bool hudDirty_ = true;
+    float graph_[32] = {};
+    int graphCount_ = 0;
 
     HWND hwnd_ = nullptr;
     ComPtr<ID3D11Device> device_;

@@ -79,6 +79,30 @@ std::string lowerAscii(std::string s) {
 
 }  // namespace
 
+std::string windowProcessName(uintptr_t hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(reinterpret_cast<HWND>(hwnd), &pid);
+    return pid ? processName(pid) : std::string();
+}
+
+uintptr_t foregroundWindow() { return reinterpret_cast<uintptr_t>(GetForegroundWindow()); }
+
+CaptureWindowInfo windowInfo(uintptr_t hwnd) {
+    CaptureWindowInfo info;
+    HWND w = reinterpret_cast<HWND>(hwnd);
+    if (!IsWindow(w)) return info;
+    info.hwnd = hwnd;
+    wchar_t title[256] = {};
+    GetWindowTextW(w, title, 256);
+    info.title = narrow(title);
+    info.process = windowProcessName(hwnd);
+    RECT r{};
+    GetClientRect(w, &r);
+    info.width = r.right - r.left;
+    info.height = r.bottom - r.top;
+    return info;
+}
+
 std::vector<CaptureWindowInfo> listCaptureWindows() {
     std::vector<CaptureWindowInfo> list;
     EnumWindows(enumProc, reinterpret_cast<LPARAM>(&list));

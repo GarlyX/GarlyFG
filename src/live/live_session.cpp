@@ -166,6 +166,23 @@ std::string diagnose(const LiveStats& s, double expectedOut) {
 
 }  // namespace
 
+SystemHints querySystemHints() {
+    SystemHints h;
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    LUID luid{};
+    if (displayAdapter(primary, h.displayGpu, luid)) h.hags = queryHags(luid);
+    h.nvidia = h.displayGpu.find("NVIDIA") != std::string::npos;
+    h.hdr = monitorIsHdr(primary);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(primary, &mi)) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) h.refreshHz = dm.dmDisplayFrequency;
+    }
+    return h;
+}
+
 const char* toString(LatencyMode m) {
     switch (m) {
         case LatencyMode::Low: return "düşük";
@@ -365,7 +382,25 @@ void LiveSession::Impl::run() {
     uint64_t presentCount = 0, acquireCount = 0;
     double dispLatSum = 0;
     int dispLatCount = 0;
+    // Output frame intervals for the overlay frame-time graph (Phase 18).
+    float graphRing[32] = {};
+    int graphN = 0, graphHead = 0;
+    double lastPresentAt = 0.0, lastGraphPush = 0.0;
     auto presentFrame = [&](bool visible, double tag = -1.0) {
+        const double pnow = nowSeconds();
+        if (lastPresentAt > 0.0) {
+            graphRing[graphHead] = static_cast<float>((pnow - lastPresentAt) * 1000.0);
+            graphHead = (graphHead + 1) % 32;
+            graphN = std::min(graphN + 1, 32);
+        }
+        lastPresentAt = pnow;
+        if (cfg.showCounter && pnow - lastGraphPush > 0.25 && graphN > 0) {
+            float ordered[32];
+            for (int k = 0; k < graphN; ++k) ordered[k] = graphRing[(graphHead - graphN + k + 64) % 32];
+            const double outRate = stats.outputFps > 1.0 ? stats.outputFps : 60.0;
+            overlay.setGraph(ordered, graphN, static_cast<float>(1000.0 / outRate));
+            lastGraphPush = pnow;
+        }
         Timer pt;
         if (visible) {
             overlay.present(tag);

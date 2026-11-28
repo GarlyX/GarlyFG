@@ -30,6 +30,19 @@ std::vector<CaptureWindowInfo> listCaptureWindows();
 CaptureWindowInfo findCaptureWindow(const std::string& needle);
 bool liveModeSupported(std::string* reason);
 
+// --- Phase 18 helpers (game profiles, auto start, first-run hints) ---
+std::string windowProcessName(uintptr_t hwnd);  // executable file name of the window's process
+uintptr_t foregroundWindow();
+CaptureWindowInfo windowInfo(uintptr_t hwnd);   // title / process / size of one window
+struct SystemHints {
+    std::string displayGpu;   // GPU that drives the primary monitor
+    bool nvidia = false;
+    int hags = -1;            // -1 unknown, 0 off, 1 on
+    double refreshHz = 0;     // primary monitor
+    bool hdr = false;         // Windows HDR on the primary monitor
+};
+SystemHints querySystemHints();
+
 // Trade-off between input-to-photon latency and cadence smoothness.
 enum class LatencyMode {
     Low,       // frames leave as soon as possible, cadence follows game jitter more

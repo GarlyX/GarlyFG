@@ -110,6 +110,13 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   ~1.2 ms'ye, tekrar eden tazeleme oranı %7–29'dan ~%3'e iner.
 
 - Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı (özel/exclusive tam ekran yakalanamaz).
+- **Oyun profilleri:** her oyunun (exe adına göre) ayarları `%APPDATA%\GarlyFG\profiller\<exe>.ini` dosyasında ayrı
+  saklanır ve oyun modu o oyunla başlarken yüklenir. Oyun modunda **T** o oyun için **otomatik başlatmayı** açar:
+  oyun öne geldiğinde GarlyFG kendiliğinden başlar (O ile durdurulursa oyun önde kaldığı sürece yeniden başlamaz).
+- **Kurulum önerileri:** ilk açılışta (ve **Y** ile) sisteme göre öneriler gösterilir: NVIDIA arka plan kare hızı
+  sınırı, HAGS durumu, ekran tazelemesine göre çarpan başına önerilen oyun FPS sınırı.
+- **Overlay grafiği:** FPS sayacının altında son 32 çıkış karesinin süresi çubuk grafik olarak görünür (yarım
+  yükseklik = hedef; yeşil ≤ 1.2x, sarı ≤ 1.5x, kırmızı = takılma).
 - Overlay yalnızca oyun penceresi ön plandayken görünür; Alt+Tab ile çıkınca gizlenir.
 - Windows 10 1903+ gerekir (Windows 11'de sarı yakalama çerçevesi kapatılır).
 - **NVIDIA kullanıcıları:** Denetim Masası → *3B ayarlarını yönet* → **Arka Plan Uygulaması Maks. Kare Hızı**

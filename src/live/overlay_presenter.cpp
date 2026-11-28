@@ -32,6 +32,8 @@ cbuffer Hud : register(b0)
 {
     uint4  gText;
     float4 gHud;
+    float4 gGraph[8];   // 32 bar heights (0..1)
+    float4 gGraphInfo;  // x: bar count
 };
 
 // 3x5 bitmap font, row-major from the top, 3 bits per row (MSB = left), bit 14 = top-left.
@@ -40,8 +42,29 @@ static const uint kGlyphs[16] = {
     0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249,
     0x7BEF, 0x7BCF, 0x0AA8, 0x4454, 0x79A4, 0x7BE4, 0x79CF, 0x0000 };
 
+// Frame-time graph under the counter: one bar per output frame (height = interval / 2x target).
+float3 DrawGraph(float3 c, float2 px)
+{
+    const uint n = (uint)gGraphInfo.x;
+    if (gHud.x < 0.5 || n == 0) return c;
+    const float s = gHud.z;
+    const float2 o = float2(2.0 * s, 10.0 * s);
+    const float2 size = float2(n * 2.0 * s / 3.0 + 2.0, 8.0 * s);
+    if (any(px < o) || any(px >= o + size)) return c;
+    c *= 0.3;
+    const uint i = min((uint)((px.x - o.x) / (2.0 * s / 3.0)), n - 1);
+    const float hgt = gGraph[i / 4][i % 4];
+    const float y = 1.0 - (px.y - o.y) / size.y;  // 0 bottom .. 1 top
+    if (abs(y - 0.5) < 0.5 / size.y) return float3(0.6, 0.6, 0.6) * gHud.w;  // target line
+    // Bar height 0.5 = on target: green up to 1.2x the target interval, yellow up to 1.5x, red above (a hitch).
+    if (y <= hgt)
+        c = (hgt > 0.75 ? float3(1.0, 0.3, 0.25) : (hgt > 0.6 ? float3(1.0, 0.85, 0.2) : float3(0.25, 1.0, 0.5))) * gHud.w;
+    return c;
+}
+
 float3 DrawHud(float3 c, float2 px)
 {
+    c = DrawGraph(c, px);
     if (gHud.x < 0.5) return c;
     const float  s = gHud.z;
     const uint   count = (uint)gHud.y;
@@ -96,6 +119,13 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 }  // namespace
+
+void OverlayPresenter::setGraph(const float* intervalsMs, int count, float targetMs) {
+    graphCount_ = std::clamp(count, 0, 32);
+    for (int k = 0; k < graphCount_; ++k)
+        graph_[k] = std::clamp(intervalsMs[k] / std::max(0.1f, 2.0f * targetMs), 0.0f, 1.0f);
+    hudDirty_ = true;
+}
 
 bool OverlayPresenter::setExcludeFromCapture(bool exclude) {
     if (!hwnd_) return false;
@@ -329,6 +359,8 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
             hc.hud[1] = static_cast<float>(n);
             hc.hud[2] = static_cast<float>(std::max(3, height_ / 160));  // ~34 px tall text at 1080p
             hc.hud[3] = hdr_ ? 2.5f : 1.0f;
+            for (int k = 0; k < 32; ++k) hc.graph[k] = graph_[k];
+            hc.graphInfo[0] = static_cast<float>(graphCount_);
             std::memcpy(m.pData, &hc, sizeof(hc));
             ctx_->Unmap(hudCb_.Get(), 0);
             hudDirty_ = false;
