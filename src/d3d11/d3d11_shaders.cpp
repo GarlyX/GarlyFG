@@ -615,6 +615,25 @@ float2 SelectVector(float2 p, float t, float t1, uint2 id, out bool isStatic)
         if (length(cands[i] - prevV) < 0.5) e -= 0.05;
         if (e < bestErr) { bestErr = e; v = cands[i]; }
     }
+    // Edge refinement (same as the CPU reference): at a motion edge try the chosen vector moved by
+    // half a pixel in 8 directions; a refinement must win by 0.04.
+    if (numCands == 13)
+    {
+        const float2 rf[8] = { float2(0.5, 0), float2(-0.5, 0), float2(0, 0.5), float2(0, -0.5),
+                               float2(0.5, 0.5), float2(-0.5, 0.5), float2(0.5, -0.5), float2(-0.5, -0.5) };
+        const float2 base = v;
+        [loop] for (int j = 0; j < 8; ++j)
+        {
+            float2 cv = base + rf[j];
+            float2 qa = p - cv * t;
+            float2 qb = p + cv * t1;
+            float e = 0.04;
+            [unroll] for (int k = 0; k < 5; ++k)
+                e += abs(LumAt(gLumA, qa + st[k]) - LumAt(gLumB, qb + st[k]));
+            if (length(cv - prevV) < 0.5) e -= 0.05;
+            if (e < bestErr) { bestErr = e; v = cv; }
+        }
+    }
     // Static overlay pixel (Phase 7): keep it in place.
     isStatic = gStatic.Load(int3(id, 0)) > 0.5;
     if (isStatic) v = float2(0.0, 0.0);
