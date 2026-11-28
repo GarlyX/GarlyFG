@@ -71,6 +71,14 @@ bool WgcCapture::startItem(ID3D11Device* device, HWND window, HMONITOR monitor, 
                            int bufferCount, bool hdr) {
     stop();
     try {
+        // Keep the process MTA alive for good: every live session runs on its own thread, and when the last MTA
+        // thread exits COM tears the apartment down - C++/WinRT's cached activation factories then dangle and the
+        // next session (game mode toggled off and on) crashes in GraphicsCaptureSession::IsSupported().
+        static const bool mtaPinned = [] {
+            CO_MTA_USAGE_COOKIE cookie{};
+            return SUCCEEDED(CoIncrementMTAUsage(&cookie));  // never decremented: lives until the process exits
+        }();
+        (void)mtaPinned;
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (const winrt::hresult_error&) {
