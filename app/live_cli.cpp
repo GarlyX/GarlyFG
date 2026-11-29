@@ -95,7 +95,8 @@ int runCapture(const CliOptions& o) {
     }
     const LiveStats s = live.stats();
     if (!live.stop()) {
-        const std::string msg = "oyun modu 3 saniyede durmadı (\"" + s.status + "\" adımında takılı), arka planda bırakıldı";
+        const std::string msg = "oyun modu 3 saniyede durmadı (\"" + s.status + "\" adımında, " + live.stuckIn() +
+                                " çağrısında takılı), arka planda bırakıldı";
         std::fprintf(stderr, "UYARI: %s\n", msg.c_str());
         journal.warning(msg);
     }

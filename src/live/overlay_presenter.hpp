@@ -29,7 +29,9 @@ public:
     // Draws srv stretched over the whole back buffer (format conversion + scaling).
     bool draw(ID3D11ShaderResourceView* srv);
     // tag: arrival time (seconds, QPC clock) of the real frame shown by this present, < 0 for generated frames.
+    // Never blocks: a frame the swap chain cannot take right now is dropped (busyPresents() counts them).
     bool present(double tag = -1.0);
+    uint64_t busyPresents() const { return busyPresents_; }
     // Display latency of real frames: DXGI frame statistics tell at which refresh (SyncQPCTime) a present
     // reached the screen; latency = that time - tag. Adds the samples seen since the last call.
     void pollDisplayLatency(double& sumMs, int& count);
@@ -85,6 +87,7 @@ private:
     ComPtr<ID3D11PixelShader> ps_;
     ComPtr<ID3D11SamplerState> sampler_;
     RECT rect_{0, 0, 0, 0};
+    uint64_t busyPresents_ = 0;
     int width_ = 0, height_ = 0;
     bool visible_ = false;
     bool hdr_ = false;

@@ -191,7 +191,8 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
 
 void App::stopLive() {
         if (!live_.stop(3000))
-            log("HATA: oyun modu 3 saniyede durmadı (\"" + lastLiveStatus_ + "\" adımında takılı); arka planda bırakıldı. "
+            log("HATA: oyun modu 3 saniyede durmadı (\"" + lastLiveStatus_ + "\" adımında, " + live_.stuckIn() +
+                " çağrısında takılı); arka planda bırakıldı. "
                 "Sorun sürerse GarlyFG'yi kapatıp yeniden açın.");
         liveHwnd_ = 0;
         autoSuppress_ = liveProcess_;  // do not auto-start it again while it stays in front

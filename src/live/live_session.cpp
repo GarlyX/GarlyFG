@@ -99,6 +99,8 @@ struct LiveSession::Impl {
     std::atomic<bool> stop{false};
     std::atomic<bool> running{false};
     std::atomic<bool> counterVisible{true};
+    // The (potentially blocking) call the session thread is in: reported when stop() has to abandon it.
+    std::atomic<const char*> phase{"başlatma"};
     mutable std::mutex mutex;
     LiveStats stats;
 
@@ -367,7 +369,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         }
         Timer pt;
         if (visible) {
+            phase = "overlay.present";
             overlay.present(tag);
+            phase = "overlay.pollDisplayLatency";
             overlay.pollDisplayLatency(dispLatSum, dispLatCount);
         }
         presentSum += pt.ms();
@@ -406,16 +410,19 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             pacer.reset(m);
             lastFlowChange = nowSeconds();
         }
+        phase = "overlay.pumpMessages";
         overlay.pumpMessages();
         if (!IsWindow(target) || capture.closed()) {
             setStatus("hedef pencere kapandı");
             break;
         }
         const bool visible = haveFrame && (cfg.alwaysShow || GetForegroundWindow() == target);
+        phase = "overlay.track";
         overlay.track(target, visible);
 
         live::WgcCapture::Frame frame;
         Timer acq;
+        phase = "capture.acquire";
         const bool got = capture.acquire(frame, 50);
         if (got) {
             acquireSum += acq.ms();
@@ -459,6 +466,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         if (sample) lastSampleTime = nowSeconds();
         fg.setGpuTiming(sample || !cfg.asyncGpu);
         Timer proc;
+        phase = "fg.pushTexture";
         fg.pushTexture(frame.texture.Get());
         const double processing = proc.seconds();
         if (!sample) {  // sampled frames wait for the GPU; only the asynchronous hand-off is the push cost
@@ -485,6 +493,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             if (stop) break;
             const bool generated = std::fabs(slot.t - 1.0f) > 0.001f;  // t = 1: the real frame
             if (generated) {
+                phase = "fg.interpolate";
                 fg.interpolate(slot.t, nullptr);
                 interpSum += fg.stats().interpMs;
                 ++interpCount;
@@ -492,10 +501,12 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             } else {
                 overlay.draw(fg.newestFrameSRV());
             }
+            phase = "overlay.draw / bekleme";
             waitUntil(slot.time, stop);
             presentFrame(overlay.visible(), generated ? -1.0 : arrival);
         }
 
+        phase = "istatistik";
         const double t = nowSeconds();
         std::lock_guard<std::mutex> lk(mutex);
         stats.running = true;
@@ -521,6 +532,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         if (t - windowStart >= 1.0) {
             stats.captureFps = windowCaptures / (t - windowStart);
             stats.outputFps = windowPresents / (t - windowStart);
+            phase = "displayRefreshHz";
             stats.refreshHz = displayRefreshHz(target);
             if (adaptive && stats.refreshHz != refreshNow) {
                 refreshNow = stats.refreshHz;  // monitor / refresh rate changed
@@ -553,7 +565,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.warning = diagnose(stats, expectedOut);
             if (stats.warning.empty()) stats.warning = captureNote;
             stats.flowLevel = flowLevel;
+            phase = "processVideoMemoryUsage";
             stats.vramMb = static_cast<double>(processVideoMemoryUsage()) / (1024.0 * 1024.0);
+            phase = "istatistik";
             stats.autoFlow = autoFlow;
             stats.powerSaver = cfg.powerSaver;
             stats.integratedGpu = integratedGpu;
@@ -587,8 +601,11 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             windowCaptures = windowPresents = 0;
         }
     }
+    phase = "overlay.destroy";
     overlay.destroy();
+    phase = "capture.stop";
     capture.stop();
+    phase = "cihaz kapatılıyor";  // D3D11 device, capture and vblank objects go out of scope next
     return restart;
 }
 
@@ -612,11 +629,14 @@ bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
         impl_->stats.status = "başlatılıyor";
     }
     impl_->running = true;
-    impl_->thread = std::thread([this] {
-        impl_->run();
-        std::lock_guard<std::mutex> lk(impl_->mutex);
-        impl_->stats.running = false;
-        impl_->running = false;
+    // The thread works on its own Impl: stop() may abandon it and give this session a fresh Impl, which the
+    // finishing thread must not touch.
+    Impl* im = impl_.get();
+    im->thread = std::thread([im] {
+        im->run();
+        std::lock_guard<std::mutex> lk(im->mutex);
+        im->stats.running = false;
+        im->running = false;
     });
     return true;
 }
@@ -631,6 +651,7 @@ bool LiveSession::stop(int timeoutMs) {
             if (impl_->running) {
                 // The session thread is stuck inside a system call (it checks `stop` between steps): leave it
                 // behind with its own state instead of freezing the caller, and start the next session fresh.
+                stuckIn_ = impl_->phase.load();
                 impl_->thread.detach();
                 (void)impl_.release();  // intentionally leaked: the abandoned thread still uses it
                 impl_ = std::make_unique<Impl>();

@@ -423,7 +423,13 @@ void OverlayPresenter::setHudLayout(int corner, float scale) {
 
 bool OverlayPresenter::present(double tag) {
     if (!swapChain_) return false;
-    const HRESULT hr = swapChain_->Present(0, 0);
+    // DO_NOT_WAIT: a blocking Present was seen to hang for seconds at session end (stop() then had to abandon
+    // the thread). draw() already waits (bounded) for the frame latency object, so a busy queue is rare.
+    const HRESULT hr = swapChain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        ++busyPresents_;
+        return false;
+    }
     UINT pc = 0;
     if (SUCCEEDED(hr) && SUCCEEDED(swapChain_->GetLastPresentCount(&pc))) tags_[pc % 128] = {pc, tag};
     return SUCCEEDED(hr);

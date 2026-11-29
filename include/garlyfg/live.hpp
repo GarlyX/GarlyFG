@@ -167,10 +167,13 @@ public:
     LiveStats stats() const;
     // Show / hide the overlay counter while running (in-game shortcut).
     void setCounterVisible(bool visible);
+    // After stop() returned false: the call the abandoned session was blocked in (e.g. "overlay.present").
+    const char* stuckIn() const { return stuckIn_; }
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    const char* stuckIn_ = "";
 };
 
 }  // namespace gfg
