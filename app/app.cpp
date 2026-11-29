@@ -190,7 +190,9 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
     }
 
 void App::stopLive() {
-        if (!live_.stop(3000))
+        const bool stopped = live_.stop(3000);
+        if (!stopped && !live_.stuckStack().empty()) log("Takılan çağrı yığını: " + live_.stuckStack());
+        if (!stopped)
             log("HATA: oyun modu 3 saniyede durmadı (\"" + lastLiveStatus_ + "\" adımında, " + live_.stuckIn() +
                 " çağrısında takılı); arka planda bırakıldı. "
                 "Sorun sürerse GarlyFG'yi kapatıp yeniden açın.");

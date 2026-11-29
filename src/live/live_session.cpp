@@ -1,12 +1,15 @@
 #include "garlyfg/live.hpp"
 
 #include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 #include <dxgi1_6.h>
 #include <dwmapi.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cmath>
 #include <mutex>
@@ -91,6 +94,57 @@ bool liveModeSupported(std::string* reason) {
         return false;
     }
     return true;
+}
+
+// Modules on the call stack of a (stuck) thread, innermost first: tells which component a blocking call waits in
+// (system DLL, driver, or a third-party overlay hook) without symbols. The thread is suspended while walked.
+std::string threadModuleStack(HANDLE thread) {
+    std::string out;
+    if (SuspendThread(thread) == static_cast<DWORD>(-1)) return out;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(thread, &ctx)) {
+        static bool symInit = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE;
+        (void)symInit;
+        STACKFRAME64 f{};
+        f.AddrPC.Offset = ctx.Rip;
+        f.AddrPC.Mode = AddrModeFlat;
+        f.AddrFrame.Offset = ctx.Rbp;
+        f.AddrFrame.Mode = AddrModeFlat;
+        f.AddrStack.Offset = ctx.Rsp;
+        f.AddrStack.Mode = AddrModeFlat;
+        std::string last;
+        for (int i = 0; i < 48; ++i) {
+            if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, GetCurrentProcess(), thread, &f, &ctx, nullptr,
+                             SymFunctionTableAccess64, SymGetModuleBase64, nullptr) ||
+                f.AddrPC.Offset == 0)
+                break;
+            HMODULE mod = nullptr;
+            char name[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCSTR>(f.AddrPC.Offset), &mod) && mod) {
+                char path[MAX_PATH];
+                if (GetModuleFileNameA(mod, path, MAX_PATH)) {
+                    const char* base = std::strrchr(path, '\\');
+                    std::snprintf(name, sizeof(name), "%s", base ? base + 1 : path);
+                }
+            }
+            // Function names where the PDB / export table has them (dbghelp falls back to exports).
+            char symBuf[sizeof(SYMBOL_INFO) + 128] = {};
+            auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+            sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+            sym->MaxNameLen = 127;
+            DWORD64 disp = 0;
+            std::string entry = name;
+            if (SymFromAddr(GetCurrentProcess(), f.AddrPC.Offset, &disp, sym)) entry += std::string("!") + sym->Name;
+            if (entry == last) continue;
+            last = entry;
+            if (!out.empty()) out += " > ";
+            out += entry;
+        }
+    }
+    ResumeThread(thread);
+    return out;
 }
 
 struct LiveSession::Impl {
@@ -652,6 +706,7 @@ bool LiveSession::stop(int timeoutMs) {
                 // The session thread is stuck inside a system call (it checks `stop` between steps): leave it
                 // behind with its own state instead of freezing the caller, and start the next session fresh.
                 stuckIn_ = impl_->phase.load();
+                stuckStack_ = threadModuleStack(static_cast<HANDLE>(impl_->thread.native_handle()));
                 impl_->thread.detach();
                 (void)impl_.release();  // intentionally leaked: the abandoned thread still uses it
                 impl_ = std::make_unique<Impl>();

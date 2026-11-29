@@ -169,11 +169,14 @@ public:
     void setCounterVisible(bool visible);
     // After stop() returned false: the call the abandoned session was blocked in (e.g. "overlay.present").
     const char* stuckIn() const { return stuckIn_; }
+    // ... and the modules on its call stack at that moment, innermost first (e.g. "win32u > dxgi > garlyfg").
+    const std::string& stuckStack() const { return stuckStack_; }
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     const char* stuckIn_ = "";
+    std::string stuckStack_;
 };
 
 }  // namespace gfg

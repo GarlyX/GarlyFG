@@ -99,6 +99,10 @@ int runCapture(const CliOptions& o) {
                                 " çağrısında takılı), arka planda bırakıldı";
         std::fprintf(stderr, "UYARI: %s\n", msg.c_str());
         journal.warning(msg);
+        if (!live.stuckStack().empty()) {
+            std::fprintf(stderr, "  çağrı yığını: %s\n", live.stuckStack().c_str());
+            journal.warning("çağrı yığını: " + live.stuckStack());
+        }
     }
     SessionSummary summary;
     summary.averageCaptureFps = samples ? sumCapture / samples : 0.0;
