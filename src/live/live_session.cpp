@@ -47,15 +47,21 @@ void waitUntil(double t, const std::atomic<bool>& stop) {
 std::string diagnose(const LiveStats& s, double expectedOut) {
     if (s.outputFps <= 1.0 || s.captureFps <= 1.0) return {};
     const double frameMs = 1000.0 / s.outputFps;
-    // Present() itself eats most of each output frame: the driver throttles our (background) window.
-    // Measured on NVIDIA: "Background Application Max Frame Rate" pins Present to its limit while the
-    // game, not the overlay, owns the foreground.
-    if (s.presentMs > 0.6 * frameMs && s.outputFps < expectedOut * 0.9) {
-        char b[256];
+    // Present() takes far longer than usual (< 1 ms) and the output falls short. Two causes look the same from here:
+    // - the GPU is saturated by the game: Present waits behind the game's work and generated frames miss their
+    //   slot (The Last of Us Part I, 1080p, GPU 85-89 % without GarlyFG: 60 -> 75 FPS at 2x, Present 4-14 ms);
+    //   frame generation needs headroom, which a frame rate cap in the game gives;
+    // - a driver frame cap on background applications (NVIDIA "Background Application Max Frame Rate"), which
+    //   pins Present while the game, not the overlay, owns the foreground.
+    // The earlier text blamed only the driver cap, also on machines where it is off.
+    if ((s.presentMs > 2.0 || s.presentMs > 0.6 * frameMs) && s.outputFps < expectedOut * 0.85) {
+        const int cap = std::max(20, static_cast<int>(s.captureFps * 0.85 / 5.0) * 5);
+        char b[512];
         std::snprintf(b, sizeof(b),
-                      "Sunum sürücü tarafından ~%.0f FPS'e kısılıyor. NVIDIA: Denetim Masası > 3B ayarlarını yönet > "
-                      "'Arka Plan Uygulaması Maks. Kare Hızı' = Kapalı",
-                      s.outputFps);
+                      "Sunum %.1f ms sürüyor, çıkış %.0f / %.0f FPS: ekran kartı oyunla dolu olabilir (oyunda FPS "
+                      "sınırı koyun, ör. %d) ya da sürücünün arka plan FPS sınırı açık (NVIDIA: 3B ayarları > "
+                      "'Arka Plan Uygulaması Maks. Kare Hızı' = Kapalı)",
+                      s.presentMs, s.outputFps, expectedOut, cap);
         return b;
     }
     // No warning when the output exceeds the display refresh: the multiplier is the user's choice.
