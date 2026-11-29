@@ -76,9 +76,12 @@ MotionParams resolveMotionParams(const FGSettings& s, int width, int height) {
 
     switch (s.quality) {
         case QualityPreset::Performance:
+            // Quarter-resolution flow. A small rescue search and the full candidate set: rotation at 30 FPS
+            // went from 0.5 dB under blending to 1.5 dB over it (+2 to +5 dB elsewhere) for +19-27 % GPU work,
+            // still 12-18 % under Balanced. The light path stays for the power saver (FGSettings::lightInterp).
             p.finestLevel = 2;
             p.refineRadius = 1;
-            p.rescueRadius = 0;
+            p.rescueRadius = 4;
             break;
         case QualityPreset::Balanced:
             p.finestLevel = 1;
@@ -93,7 +96,7 @@ MotionParams resolveMotionParams(const FGSettings& s, int width, int height) {
     }
     if (s.flowLevel >= 0) p.finestLevel = std::min(s.flowLevel, 3);
     p.finestLevel = std::min(p.finestLevel, p.levels - 1);
-    p.light = s.quality == QualityPreset::Performance;
+    p.light = s.lightInterp;
     p.coarseRadius = 4;
     p.lambda = 0.004f;
     return p;

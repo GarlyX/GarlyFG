@@ -344,6 +344,7 @@ int main(int argc, char** argv) {
     else if (args.has("aa")) SyntheticScene::setDefaultAntiAlias(args.getInt("aa", 2));
     if (args.has("hud-protect")) base.hudProtection = args.get("hud-protect") != "off";
     if (args.has("neural")) base.neuralRefine = true;
+    if (args.has("light")) base.lightInterp = true;  // power saver path
     if (args.has("fallback")) base.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
     if (args.has("hud")) {
         float x = 0, y = 0, w = 0, h = 0;

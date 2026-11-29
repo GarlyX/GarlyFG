@@ -62,9 +62,12 @@ struct FGSettings {
     // frame by (1 - confidence) * fallbackStrength: judder instead of ghosting where motion is unreliable.
     // 0 = off (default: lowers PSNR on every synthetic scene), 0.5 = normal, 1 = high.
     float fallbackStrength = 0.0f;
-    // Phase 16 (experimental): tiny residual CNN applied to every generated frame (SDR only, not in the
-    // Performance preset). Trained on synthetic scenes; off by default.
+    // Phase 16 (experimental): tiny residual CNN applied to every generated frame (SDR only, not with
+    // lightInterp). Trained on synthetic scenes; off by default.
     bool neuralRefine = false;
+    // Cheapest interpolation path (5 candidates, bilinear fetches, coarse-level shortcut). Set by the power
+    // saver; the Performance preset no longer implies it (it lost to plain blending on rotation at 20-30 FPS).
+    bool lightInterp = false;
     float fallbackCost0 = 0.03f;
     float fallbackCost1 = 0.08f;
     float hudStaticTau = 0.01f;  // max |luma difference| of an unchanged pixel

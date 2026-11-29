@@ -177,6 +177,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
 
     FGSettings s = cfg.settings;
+    s.lightInterp = s.lightInterp || cfg.powerSaver;  // battery: cheapest interpolation path
     s.backend = BackendType::D3D11;
     // Async: stages are queued without waiting for the GPU (lower latency under heavy game load);
     // every 30th real frame is measured synchronously for the statistics.

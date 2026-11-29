@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
                 s.profileStages = args.has("stages");
                 s.flowLevel = args.getInt("flow-level", -1);
                 s.neuralRefine = args.has("neural");
+                s.lightInterp = args.has("light");  // power saver path
                 std::string err;
                 // VRAM of this instance: the process' local video memory grows by its resources (device + buffers).
                 const uint64_t vramBefore = processVideoMemoryUsage();
