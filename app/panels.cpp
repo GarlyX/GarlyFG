@@ -409,6 +409,7 @@ void App::drawLiveStats(Canvas& c, int x, int y, int w, int h) {
         row("Present", fmt("%.2f ms", s.presentMs), s.presentMs > 10 ? theme::kBad : theme::kText);
         row("Yakalama yolu", fmt("bekleme %.2f ms", s.acquireMs) + fmt(" · aktarım %.2f ms (CPU)", s.pushMs));
         row("Akış ölçeği", std::string(flowLevelName(s.flowLevel)) + (s.autoFlow ? " (otomatik)" : ""));
+        if (s.vramMb > 0) row("VRAM", fmt("%.0f MB (GarlyFG süreci)", s.vramMb));
         if (s.powerSaver)
             row("Güç tasarrufu", s.integratedGpu ? std::string("açık · tümleşik GPU: Performans") : std::string("açık"));
         row("Yakalama", (s.captureApi.empty() ? std::string("-") : s.captureApi) + (s.hdr ? " · HDR (scRGB)" : "") +

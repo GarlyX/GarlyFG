@@ -3,7 +3,7 @@
 #if defined(GARLYFG_HAS_D3D11)  // DXGI adapter enumeration needs the D3D11 / DXGI libraries
 #include <windows.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 #endif
 
@@ -90,9 +90,27 @@ std::vector<AdapterInfo> enumerateAdapters() {
     return list;
 }
 
+uint64_t processVideoMemoryUsage() {
+    using Microsoft::WRL::ComPtr;
+    static ComPtr<IDXGIFactory1> factory;  // created once: the live session asks every second
+    if (!factory && FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return 0;
+    uint64_t total = 0;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        ComPtr<IDXGIAdapter3> a3;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(adapter.As(&a3)) &&
+            SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+            total += info.CurrentUsage;
+        adapter.Reset();
+    }
+    return total;
+}
+
 #else
 
 std::vector<AdapterInfo> enumerateAdapters() { return {}; }
+uint64_t processVideoMemoryUsage() { return 0; }
 
 #endif
 

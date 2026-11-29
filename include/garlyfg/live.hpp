@@ -123,6 +123,7 @@ struct LiveStats {
     int displayDrops = 0;       // generated frames skipped because they would share a refresh
     bool overlayVisible = false;
     bool sceneChange = false;
+    double vramMb = 0;          // video memory used by this process (all adapters, local segments)
     uint64_t realFrames = 0;
     uint64_t generatedFrames = 0;
     uint64_t droppedCaptures = 0;  // capture frames skipped because a newer one was available

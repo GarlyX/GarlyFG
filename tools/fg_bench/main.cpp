@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
 
     if (!json) std::printf("GarlyFG benchmark (%s)\n\n", GARLYFG_VERSION_STRING);
     tools::Table table({"Backend", "Cihaz", "Çözünürlük", "Kalite", "Çarpan", "Yükleme ms", "Hareket ms",
-                        "Ara kare ms", "İş yükü ms", "Duvar ms", "Maks temel FPS", "Maks çıkış FPS"});
+                        "Ara kare ms", "İş yükü ms", "Duvar ms", "Maks temel FPS", "Maks çıkış FPS", "VRAM MB"});
     std::FILE* csv = nullptr;
     if (args.has("csv")) {
         csv = std::fopen(args.get("csv").c_str(), "w");
@@ -74,6 +74,8 @@ int main(int argc, char** argv) {
                 s.flowLevel = args.getInt("flow-level", -1);
                 s.neuralRefine = args.has("neural");
                 std::string err;
+                // VRAM of this instance: the process' local video memory grows by its resources (device + buffers).
+                const uint64_t vramBefore = processVideoMemoryUsage();
                 auto fg = createAndInitialize(s, r.w, r.h, &err);
                 if (!fg) {
                     std::fprintf(stderr, "[%s] %dx%d başlatılamadı: %s\n", toString(b), r.w, r.h, err.c_str());
@@ -83,6 +85,9 @@ int main(int argc, char** argv) {
                 const int iters = args.getInt("iters", fg->type() == BackendType::CPU ? 4 : 60);
                 for (int m : mults) {
                     const BenchResult br = benchmark(*fg, m, iters, &pool, benchScene);
+                    const uint64_t vramNow = processVideoMemoryUsage();
+                    const double vramMb =
+                        vramNow > vramBefore ? static_cast<double>(vramNow - vramBefore) / (1024.0 * 1024.0) : 0.0;
                     const InterpStats& st = br.stages;
                     const double motionStages = st.stageMotionSetupMs + st.stagePyramidMs + st.stageFlowFwdMs +
                                                 st.stageFlowBwdMs + st.stageConsistencyMs + st.stageStaticMaskMs;
@@ -127,7 +132,8 @@ int main(int argc, char** argv) {
                                toString(q), std::to_string(m) + "x", tools::f2(br.uploadMs, "%.3f"),
                                tools::f2(br.motionMs, "%.3f"), tools::f2(br.interpMs, "%.3f"),
                                tools::f2(br.perRealFrameMs, "%.3f"), tools::f2(br.wallPerRealMs, "%.3f"),
-                               tools::f2(br.maxBaseFps, "%.0f"), tools::f2(br.maxOutputFps, "%.0f")});
+                               tools::f2(br.maxBaseFps, "%.0f"), tools::f2(br.maxOutputFps, "%.0f"),
+                               fg->type() == BackendType::CPU ? std::string("-") : tools::f2(vramMb, "%.0f")});
                     if (csv)
                         std::fprintf(csv, "%s,\"%s\",%d,%d,%s,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.1f,%d\n",
                                      toString(fg->type()), fg->deviceName().c_str(), r.w, r.h, toString(q), m,

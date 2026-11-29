@@ -3,6 +3,7 @@
 
 #if defined(GARLYFG_HAS_LIVE)
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -65,20 +66,22 @@ int runCapture(const CliOptions& o) {
     const double start = nowSeconds();
     double sumCapture = 0, sumOutput = 0, sumLatency = 0, sumDisplayLatency = 0;
     int samples = 0;
+    double peakVramMb = 0;
     std::vector<double> outputSamples;
     std::string lastWarning;
     while (live.running() && !g_ctrlC && (o.seconds <= 0 || nowSeconds() - start < o.seconds)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | %s\n",
+                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | VRAM %.0f MB | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.status.c_str());
+                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.vramMb, s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning)) {
             std::printf("  UYARI: %s\n", s.warning.c_str());
             journal.warning(s.warning);
         }
         lastWarning = s.warning;
+        peakVramMb = std::max(peakVramMb, s.vramMb);
         std::fflush(stdout);
         if (s.captureFps > 0) {
             sumCapture += s.captureFps;
@@ -125,6 +128,7 @@ int runCapture(const CliOptions& o) {
                 summary.averageLatencyMs, s.recoveries);
     std::printf("Yakalama yolu (%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | present %.2f ms\n", s.captureApi.c_str(),
                 s.acquireMs, s.pushMs, s.presentMs);
+    if (peakVramMb > 0) std::printf("VRAM (GarlyFG süreci): en çok %.0f MB\n", peakVramMb);
     if (s.powerSaver)
         std::printf("Güç tasarrufu: açık%s | son akış ölçeği %s\n",
                     s.integratedGpu ? " (tümleşik GPU: Performans ön ayarı)" : "", flowLevelName(s.flowLevel));

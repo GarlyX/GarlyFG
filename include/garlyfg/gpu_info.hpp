@@ -21,6 +21,10 @@ struct AdapterInfo {
 };
 
 std::vector<AdapterInfo> enumerateAdapters();
+
+// Video memory this process uses on its local (dedicated) segments, summed over all adapters, in bytes
+// (IDXGIAdapter3::QueryVideoMemoryInfo; includes swap chains and every device of the process). 0 if unknown.
+uint64_t processVideoMemoryUsage();
 const char* vendorName(uint32_t vendorId);
 
 }  // namespace gfg

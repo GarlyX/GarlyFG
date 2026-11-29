@@ -14,6 +14,7 @@
 
 #include "d3d11/d3d11_interpolator.hpp"
 #include "garlyfg/frame_pacer.hpp"
+#include "garlyfg/gpu_info.hpp"
 #include "garlyfg/timer.hpp"
 #include "live/overlay_presenter.hpp"
 #include "live/dxgi_capture.hpp"
@@ -513,6 +514,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
             stats.warning = diagnose(stats, expectedOut);
             stats.flowLevel = flowLevel;
+            stats.vramMb = static_cast<double>(processVideoMemoryUsage()) / (1024.0 * 1024.0);
             stats.autoFlow = autoFlow;
             stats.powerSaver = cfg.powerSaver;
             stats.integratedGpu = integratedGpu;
