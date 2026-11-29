@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "d3d11/game3d_gpu.hpp"
+#include "ui_canvas.hpp"
 
 class GpuPresenter {
 public:
@@ -24,8 +25,12 @@ public:
     bool startGame(const gfg::Game3D& scene, std::string* error);
     // Uploads the RGBA8 image, runs the frame's GPU load and presents.
     void present(const uint8_t* rgba, int rowPitch);
-    // Renders the scene on the GPU, runs the extra load and presents.
+    // Renders the scene on the GPU with the UI layer (uploadUi), runs the extra load and presents.
     void presentGame(const gfg::Game3DGpu::View& view);
+    // Uploads the UI layer's changed rectangles (same size as the render target).
+    void uploadUi(UiCanvas& ui);
+    // The last frame rendered by presentGame (RGBA8, render size): screenshots, recordings.
+    bool readLastFrame(std::vector<uint8_t>& rgba);
     // Game mode: new swap chain / render size (window resized, fullscreen, render scale).
     bool resize(int width, int height, std::string* error);
     void setVsync(bool on) { vsync_ = on; }
@@ -53,6 +58,9 @@ private:
     ComPtr<ID3D11Texture2D> upload_;
     ComPtr<ID3D11Texture2D> render_;
     ComPtr<ID3D11UnorderedAccessView> renderUav_;
+    ComPtr<ID3D11Texture2D> ui_;
+    ComPtr<ID3D11ShaderResourceView> uiSrv_;
+    bool uiUsed_ = false;
     gfg::Game3DGpu game_;
     bool haveGame_ = false;
     ComPtr<ID3D11ComputeShader> cs_;

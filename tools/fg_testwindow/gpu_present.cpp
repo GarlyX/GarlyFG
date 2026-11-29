@@ -112,6 +112,9 @@ bool GpuPresenter::start(HWND hwnd, int width, int height, double fps, double lo
 bool GpuPresenter::createRenderTarget(std::string* error) {
     renderUav_.Reset();
     render_.Reset();
+    uiSrv_.Reset();
+    ui_.Reset();
+    uiUsed_ = false;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(width_);
     td.Height = static_cast<UINT>(height_);
@@ -126,7 +129,43 @@ bool GpuPresenter::createRenderTarget(std::string* error) {
         if (error) *error = "çizim dokusu oluşturulamadı";
         return false;
     }
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, &ui_)) || FAILED(dev_->CreateShaderResourceView(ui_.Get(), nullptr, &uiSrv_))) {
+        if (error) *error = "arayüz dokusu oluşturulamadı";
+        return false;
+    }
     return true;
+}
+
+bool GpuPresenter::readLastFrame(std::vector<uint8_t>& rgba) {
+    if (!render_) return false;
+    D3D11_TEXTURE2D_DESC td{};
+    render_->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, &staging))) return false;
+    ctx_->CopyResource(staging.Get(), render_.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    rgba.resize(static_cast<size_t>(width_) * height_ * 4);
+    for (int y = 0; y < height_; ++y)
+        std::memcpy(&rgba[static_cast<size_t>(y) * width_ * 4], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
+                    static_cast<size_t>(width_) * 4);
+    ctx_->Unmap(staging.Get(), 0);
+    return true;
+}
+
+void GpuPresenter::uploadUi(UiCanvas& ui) {
+    if (!ui_ || ui.width() != width_ || ui.height() != height_) return;
+    for (const UiCanvas::Box& b : ui.takeDirty()) {
+        const D3D11_BOX box{static_cast<UINT>(b.x), static_cast<UINT>(b.y), 0, static_cast<UINT>(b.x + b.w),
+                            static_cast<UINT>(b.y + b.h), 1};
+        ctx_->UpdateSubresource(ui_.Get(), 0, &box, ui.pixels() + (static_cast<size_t>(b.y) * width_ + b.x) * 4,
+                                static_cast<UINT>(width_ * 4), 0);
+    }
+    uiUsed_ = true;
 }
 
 bool GpuPresenter::startGame(const gfg::Game3D& scene, std::string* error) {
@@ -247,7 +286,9 @@ void GpuPresenter::present(const uint8_t* rgba, int rowPitch) {
 
 void GpuPresenter::presentGame(const gfg::Game3DGpu::View& view) {
     beginFrame();
-    game_.render(ctx_.Get(), renderUav_.Get(), width_, height_, view);
+    gfg::Game3DGpu::View v = view;
+    if (uiUsed_) v.overlay = uiSrv_.Get();
+    game_.render(ctx_.Get(), renderUav_.Get(), width_, height_, v);
     runLoad();
     endFrame(render_.Get());
 }

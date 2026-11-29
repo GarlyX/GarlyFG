@@ -1,15 +1,18 @@
-// fg_testwindow - a stand-in "game": a window that plays a synthetic scene at a fixed
-// (optionally jittery) frame rate. Use it to test live mode without a real game:
+// fg_testwindow - the test game: a window that plays a synthetic scene at a fixed (optionally jittery) frame rate,
+// so live mode can be tested without a real game:
 //
 //   fg_testwindow [--fps 30] [--scene game3d|objects|pan|rotate|fast|scenecut|veryfast|hudalpha|fade] [--res 1280x720]
-//                 [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE] [--interactive]
+//                 [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE] [--interactive] [--fullscreen]
 //   --scene game3d (default): a 3D courtyard seen by a first-person camera that walks, runs, strafes and flicks the
-//              view like a mouse (30 s loop); the world runs in real time, so a slow or jittery frame rate shows
-//              the motion a game would. --interactive: walk yourself (WASD, Shift runs, mouse looks, Esc quits).
+//              view like a mouse; the world runs in real time, so a slow or jittery frame rate shows the motion a
+//              game would. --interactive (or C in the window): walk yourself (WASD, Shift runs, mouse looks).
 //   Presentation: a D3D11 flip-model swap chain like a game; game3d is rendered on the GPU (d3d11/game3d_gpu, the
 //   same scene as the CPU reference; --cpu-render: CPU ray caster, ~6 FPS at 720p). --gpu-load 0.9: GPU work per
 //   frame (rendering + an extra load) as a share of the frame interval: a game keeps the GPU busy, which delays
 //   GarlyFG's GPU work and presents. --gdi: old GDI path (CPU rendering).
+//   Keys (game3d on the GPU): F1 info panel, 1-8 frame rate cap, G GPU load, V V-Sync, P pause, C free camera,
+//   F11 / Alt+Enter borderless fullscreen, F12 screenshot (BMP), Esc quits. Every change is printed to the console.
+//   --shot FILE --shot-at 2.0: save the frame shown 2 s after the start (checks without a screen capture).
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
 //   --flash-patch: only a 64x64 white square in the centre flashes (the frame is not a scene cut, so
@@ -17,13 +20,20 @@
 //   garlyfg --capture "GarlyFG Test" -m 2
 
 #include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <windows.h>
 #include <timeapi.h>
 
+#include <deque>
 #include <random>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include "garlyfg/image_io.hpp"
 #include "tool_common.hpp"
 #if defined(GARLYFG_TESTWINDOW_GPU)
 #include "game3d.hpp"
@@ -40,6 +50,8 @@ bool g_resized = false;           // WM_SIZE: the GPU renderer follows the clien
 bool g_toggleFullscreen = false;  // F11 / Alt+Enter
 bool g_fullscreen = false;
 WINDOWPLACEMENT g_windowed{sizeof(WINDOWPLACEMENT)};
+long g_mouseDx = 0, g_mouseDy = 0;  // raw mouse movement since the last frame (free camera)
+std::vector<UINT> g_keys;           // key presses for the main loop (no auto-repeat)
 
 // Borderless fullscreen like a game's "fullscreen window" mode: a popup covering the monitor.
 void setFullscreen(HWND h, bool on) {
@@ -58,7 +70,6 @@ void setFullscreen(HWND h, bool on) {
         SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
     }
 }
-long g_mouseDx = 0, g_mouseDy = 0;  // raw mouse movement since the last frame (interactive mode)
 
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -86,10 +97,12 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_toggleFullscreen = true;
                 return 0;
             }
+            if (wp == VK_F10) return 0;
             return DefWindowProcW(h, msg, wp, lp);
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) { g_quit = true; DestroyWindow(h); }
-            if (wp == VK_F11) g_toggleFullscreen = true;
+            else if (wp == VK_F11) g_toggleFullscreen = true;
+            else if (!(lp & (1 << 30))) g_keys.push_back(static_cast<UINT>(wp));
             return 0;
         default: return DefWindowProcW(h, msg, wp, lp);
     }
@@ -104,6 +117,30 @@ void waitUntil(double t) {
     }
 }
 
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string fmt(const char* f, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(buf, sizeof(buf), f, ap);
+    va_end(ap);
+    return buf;
+}
+
+void say(const std::string& s) {
+    std::printf("%s\n", s.c_str());
+    std::fflush(stdout);
+}
+
+constexpr double kFpsCaps[] = {30, 40, 45, 60, 90, 120, 144, 0};  // keys 1-8 (0 = unlimited)
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -114,17 +151,21 @@ int main(int argc, char** argv) {
         std::printf("fg_testwindow [--fps 30] [--scene game3d|objects|pan|rotate|fast|scenecut|veryfast|hudalpha|fade] [--res 1280x720]\n"
                     "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE [--flash-patch]] [--tiny] [--interactive]\n"
                     "  --scene game3d (varsayılan): 3B avlu, yürüyen / koşan / fareyle hızla dönen birinci şahıs kamera\n"
-                    "  --interactive: game3d'de kendiniz gezin (WASD, Shift koşar, fare bakar, Esc çıkar)\n"
+                    "  --interactive: game3d'de kendiniz gezin (WASD, Shift koşar, fare bakar; pencerede C ile de)\n"
                     "  --gpu-load 0.9: her karede kare süresinin bu payı kadar GPU işi (çizim + ek yük; oyun gibi GPU'yu doldurur)\n"
                     "  --cpu-render: game3d'yi GPU yerine CPU'da çiz (referans, yavaş)\n"
                     "  --fullscreen: kenarlıksız tam ekran (F11 / Alt+Enter geçiş); pencere boyutlanabilir\n"
                     "  --vsync: dikey eşitlemeyle sun; --render-scale 1.0: çizim çözünürlüğü / pencere (0.25-2)\n"
+                    "  --no-info: bilgi paneli kapalı başlar (F1)\n"
+                    "  --shot DOSYA [--shot-at 2.0]: başlangıçtan bu kadar sonraki kareyi BMP olarak kaydet (F12 de kaydeder)\n"
                     "  --gdi: D3D11 takas zinciri yerine eski GDI çizimi\n"
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
-                    "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
+                    "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
+                    "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
+                    "        C serbest kamera, F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
         return 0;
     }
-    const double fps = args.getDouble("fps", 30.0);
+    double fps = args.getDouble("fps", 30.0);
     const double jitter = args.getDouble("jitter", 0.0);
     const int flashEvery = args.getInt("flash", 0);
     const bool flashPatch = args.has("flash-patch");
@@ -163,32 +204,33 @@ int main(int argc, char** argv) {
     // Live tests need the frame rate: aliased by default (--aa N for anti-aliased content).
     SyntheticScene::setDefaultAntiAlias(args.getInt("aa", 1));
     SyntheticScene sc(scene, res.w, res.h, 11);
-    sc.setFrameRate(fps);
+    const double sceneRate = fps > 0 ? fps : 60.0;  // CPU scenes: scene time in frames at this rate
+    sc.setFrameRate(sceneRate);
     const bool game = scene == SceneType::Game3D;
-    const bool interactive = game && args.has("interactive");
-    SyntheticScene::CameraPose pose = sc.scriptedCamera(0.0);
-    if (interactive) {
-        RAWINPUTDEVICE rid{0x01, 0x02, 0, hwnd};  // generic desktop mouse
+    bool freeCam = game && args.has("interactive");
+    SyntheticScene::CameraPose pose = sc.scriptedCamera(3.7);
+    if (game) {
+        RAWINPUTDEVICE rid{0x01, 0x02, 0, hwnd};  // generic desktop mouse (free camera)
         RegisterRawInputDevices(&rid, 1, sizeof(rid));
-        std::printf("Etkileşimli: WASD yürü, Shift koş, fare ile bak, Esc çık\n");
     }
-    double lastMove = nowSeconds();
+    if (freeCam) std::printf("Serbest kamera: WASD yürü, Shift koş, fare ile bak, C senaryoya döner, Esc çık\n");
+    double loadShare = std::clamp(args.getDouble("gpu-load", 0.9), 0.0, 3.0);
+    bool vsync = args.has("vsync");
 #if defined(GARLYFG_TESTWINDOW_GPU)
     GpuPresenter gpu;
     bool useGpu = !args.has("gdi");
-    const double gpuLoad = std::clamp(args.getDouble("gpu-load", 0.9), 0.0, 3.0);
     if (useGpu) {
         std::string gerr;
-        if (!gpu.start(hwnd, res.w, res.h, fps, gpuLoad, &gerr)) {
+        if (!gpu.start(hwnd, res.w, res.h, sceneRate, loadShare, &gerr)) {
             std::fprintf(stderr, "UYARI: %s - GDI ile devam\n", gerr.c_str());
             useGpu = false;
         } else {
-            std::printf("Sunum: D3D11 takas zinciri (flip), GPU yükü kare süresinin %%%.0f'i (%.1f ms)\n", gpuLoad * 100,
+            std::printf("Sunum: D3D11 takas zinciri (flip), GPU yükü kare süresinin %%%.0f'i (%.1f ms)\n", loadShare * 100,
                         gpu.targetMs());
         }
     }
     bool reportedLoad = false;
-    Game3D world(11);  // same seed as the CPU scene below
+    Game3D world(11);  // same seed as the CPU scene
     bool gpuGame = false;
     if (useGpu && game && !tiny && !args.has("cpu-render")) {
         std::string gerr;
@@ -196,7 +238,15 @@ int main(int argc, char** argv) {
         if (!gpuGame) std::fprintf(stderr, "UYARI: GPU çizici: %s - CPU ile çizilir\n", gerr.c_str());
         else std::printf("Çizim: GPU (game3d)\n");
     }
+    if (useGpu) gpu.setVsync(vsync);
+    UiCanvas ui;
 #endif
+    bool showInfo = !args.has("no-info");
+    std::string shotPath = args.get("shot");
+    const double shotAt = args.getDouble("shot-at", 2.0);
+    int shotCount = 0;
+    bool shotNow = false;
+    bool paused = false;
     ImageRGBA8 img;
     std::vector<uint8_t> bgra(static_cast<size_t>(res.w) * res.h * 4);
     BITMAPINFO bmi{};
@@ -208,9 +258,6 @@ int main(int argc, char** argv) {
     bmi.bmiHeader.biCompression = BI_RGB;
 
     const double renderScale = std::clamp(args.getDouble("render-scale", 1.0), 0.25, 2.0);
-#if defined(GARLYFG_TESTWINDOW_GPU)
-    if (useGpu) gpu.setVsync(args.has("vsync"));
-#endif
     if (args.has("fullscreen")) setFullscreen(hwnd, true);
     g_resized = true;
     std::printf("fg_testwindow: %dx%d, %s, %.1f FPS (jitter %.0f%%) - Esc ile kapat\n", res.w, res.h, toString(scene),
@@ -219,7 +266,12 @@ int main(int argc, char** argv) {
     std::normal_distribution<double> gauss(0.0, 1.0);
     const double start = nowSeconds();
     double next = start;
-    long long frame = 0;
+    double lastLoop = start, lastPresent = 0.0;
+    double worldSeconds = 3.7;  // game3d time: SyntheticScene starts its script 3.7 s in (the fast flick)
+    long long frame = 0, sceneFrame = 0;
+    std::deque<double> intervals;  // recent present intervals (seconds), for the info panel
+    double infoUpdated = 0.0;
+    bool infoDirty = true;
     MSG msg;
     while (!g_quit) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -228,13 +280,64 @@ int main(int argc, char** argv) {
             DispatchMessageW(&msg);
         }
         if (g_quit) break;
-        if (seconds > 0 && nowSeconds() - start > seconds) break;
+        const double now = nowSeconds();
+        if (seconds > 0 && now - start > seconds) break;
+        const double loopDt = std::min(0.25, now - lastLoop);
+        lastLoop = now;
+        if (!paused) worldSeconds += loopDt;
         if (g_toggleFullscreen) {
             g_toggleFullscreen = false;
             setFullscreen(hwnd, !g_fullscreen);
-            std::printf("%s\n", g_fullscreen ? "Tam ekran (kenarlıksız)" : "Pencere");
-            std::fflush(stdout);
+            say(g_fullscreen ? "Tam ekran (kenarlıksız)" : "Pencere");
+            infoDirty = true;
         }
+
+        // --- keys ---
+        for (UINT k : g_keys) {
+            if (k >= '1' && k <= '8') {
+                fps = kFpsCaps[k - '1'];
+                say(fps > 0 ? fmt("FPS sınırı: %.0f", fps) : std::string("FPS sınırı: yok"));
+#if defined(GARLYFG_TESTWINDOW_GPU)
+                if (useGpu) gpu.setLoad(fps, loadShare);
+                reportedLoad = false;
+#endif
+            } else if (k == 'G') {
+                loadShare = loadShare < 0.25 ? 0.5 : loadShare < 0.75 ? 0.9 : 0.0;
+                say(fmt("GPU yükü: kare süresinin %%%.0f'i", loadShare * 100));
+#if defined(GARLYFG_TESTWINDOW_GPU)
+                if (useGpu) gpu.setLoad(fps, loadShare);
+                reportedLoad = false;
+#endif
+            } else if (k == 'V') {
+                vsync = !vsync;
+#if defined(GARLYFG_TESTWINDOW_GPU)
+                if (useGpu) gpu.setVsync(vsync);
+#endif
+                say(vsync ? "V-Sync: açık" : "V-Sync: kapalı");
+            } else if (k == 'P') {
+                paused = !paused;
+                say(paused ? "Duraklatıldı (aynı kare tekrar sunulur)" : "Devam");
+            } else if (k == 'C' && game) {
+                freeCam = !freeCam;
+                if (freeCam) {
+                    pose = sc.scriptedCamera(worldSeconds);
+                    say("Kamera: serbest (WASD, Shift koş, fare bak)");
+                } else {
+                    ClipCursor(nullptr);
+                    g_hideCursor = false;
+                    sc.setCamera(nullptr);
+                    say("Kamera: senaryo");
+                }
+            } else if (k == VK_F12) {
+                shotNow = true;
+            } else if (k == VK_F1) {
+                showInfo = !showInfo;
+                say(showInfo ? "Bilgi paneli: açık" : "Bilgi paneli: kapalı");
+            }
+            infoDirty = true;
+        }
+        g_keys.clear();
+
 #if defined(GARLYFG_TESTWINDOW_GPU)
         if (g_resized && gpuGame) {
             g_resized = false;
@@ -243,30 +346,25 @@ int main(int argc, char** argv) {
             if (cr.right > 0 && cr.bottom > 0) {
                 const int rw = std::max(64, static_cast<int>(cr.right * renderScale + 0.5));
                 const int rh = std::max(64, static_cast<int>(cr.bottom * renderScale + 0.5));
-                if (rw != gpu.width() || rh != gpu.height()) {
+                if (rw != gpu.width() || rh != gpu.height() || ui.width() != rw || ui.height() != rh) {
                     std::string rerr;
                     if (!gpu.resize(rw, rh, &rerr)) std::fprintf(stderr, "UYARI: %s\n", rerr.c_str());
-                    else std::printf("Çizim çözünürlüğü: %dx%d\n", rw, rh);
-                    std::fflush(stdout);
+                    else if (ui.width() > 1) say(fmt("Çizim çözünürlüğü: %dx%d", rw, rh));
+                    ui.resize(gpu.width(), gpu.height());
+                    infoDirty = true;
                 }
             }
         }
         if (gpuGame && IsIconic(hwnd)) {  // minimised: a game keeps running without presenting
-            next += 1.0 / fps;
+            next += 1.0 / (fps > 0 ? fps : 60.0);
             if (nowSeconds() - next > 0.25) next = nowSeconds();
             waitUntil(next);
             continue;
         }
 #endif
 
-        const bool flash = flashEvery > 0 && frame > 0 && frame % flashEvery == 0;
-        // --tiny: static picture, only a 6x6 px square moves (tests that capture notices small changes).
-        // game3d: the world runs in real time (a late or jittery frame shows the later moment, like a game).
-        const double sceneTime = game ? (nowSeconds() - start) * fps : static_cast<double>(frame);
-        if (interactive) {
-            const double now = nowSeconds();
-            const float dt = static_cast<float>(std::min(0.1, now - lastMove));
-            lastMove = now;
+        // --- free camera ---
+        if (freeCam) {
             const bool focused = GetForegroundWindow() == hwnd;
             g_hideCursor = focused;
             if (focused) {
@@ -283,20 +381,24 @@ int main(int argc, char** argv) {
                 if (GetAsyncKeyState('D') & 0x8000) fx += 1;
                 if (GetAsyncKeyState('A') & 0x8000) fx -= 1;
                 const float sy = std::sin(pose.yaw), cy = std::cos(pose.yaw);
+                const float dt = paused ? 0.0f : static_cast<float>(loopDt);
                 pose.x = std::clamp(pose.x + (fz * sy + fx * cy) * speed * dt, -23.0f, 21.0f);
                 pose.z = std::clamp(pose.z + (fz * cy - fx * sy) * speed * dt, -29.0f, 23.0f);
             } else {
                 ClipCursor(nullptr);
             }
-            g_mouseDx = g_mouseDy = 0;
             sc.setCamera(&pose);
         }
+        g_mouseDx = g_mouseDy = 0;
+
+        const bool flash = flashEvery > 0 && frame > 0 && frame % flashEvery == 0;
+        double presentTime = 0.0;
 #if defined(GARLYFG_TESTWINDOW_GPU)
         if (gpuGame) {
             Game3DGpu::View view;
-            view.seconds = 3.7 + sceneTime / fps;  // SyntheticScene's game3d time
-            view.cam = world.scriptedCamera(view.seconds);
-            if (interactive) {
+            view.seconds = worldSeconds;
+            view.cam = world.scriptedCamera(worldSeconds);
+            if (freeCam) {
                 view.cam.pos = Vec3{pose.x, pose.y, pose.z};
                 view.cam.yaw = pose.yaw;
                 view.cam.pitch = pose.pitch;
@@ -304,87 +406,167 @@ int main(int argc, char** argv) {
             view.aa = sc.antiAlias();
             view.flash = flash ? (flashPatch ? 2 : 1) : 0;
             view.frame = static_cast<uint32_t>(frame);
-            const double presentTime = nowSeconds();
-            gpu.presentGame(view);
-            if (!reportedLoad && gpu.calibrated()) {
-                std::printf("GPU yükü ayarlandı: kare başına %.1f ms çizim + %.1f ms ek iş (hedef %.1f ms)\n",
-                            gpu.renderMs(), gpu.loadMs(), gpu.targetMs());
-                std::fflush(stdout);
-                reportedLoad = true;
-            }
-            if (flash && flashLog) {
-                std::fprintf(flashLog, "%.7f\n", presentTime);
-                std::fflush(flashLog);
-            }
-            ++frame;
-            double dt = 1.0 / fps;
-            if (jitter > 0) dt *= std::max(0.3, 1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
-            next += dt;
-            if (nowSeconds() - next > 0.25) next = nowSeconds();  // fell behind: resync
-            waitUntil(next);
-            continue;
-        }
-#endif
-        if (!tiny || frame == 0) sc.render(tiny ? 0.0 : sceneTime, img, &pool);
-        if (tiny) {
-            static int px = -1, py = -1;
-            auto square = [&](int x0, int y0, bool on) {
-                for (int y = y0; y < y0 + 6 && y < img.height; ++y)
-                    for (int x = x0; x < x0 + 6 && x < img.width; ++x) {
-                        uint8_t* d = img.at(x, y);
-                        d[0] = d[1] = d[2] = on ? 255 : static_cast<uint8_t>(d[0] ^ 0);
+
+            // --- info panel (top right): text 4 times a second, the frame time graph every frame ---
+            const float s = static_cast<float>(ui.height()) / 720.0f;
+            const int px = std::max(10, static_cast<int>(14 * s)), line = px + std::max(3, static_cast<int>(4 * s));
+            const int smallPx = std::max(9, static_cast<int>(11 * s)), smallLine = smallPx + std::max(2, static_cast<int>(3 * s));
+            const int pad = static_cast<int>(10 * s), pw = static_cast<int>(410 * s), gh = static_cast<int>(54 * s);
+            const int x0 = ui.width() - pw - static_cast<int>(12 * s), y0 = static_cast<int>(12 * s);
+            const int gx = x0 + pad, gw = pw - 2 * pad;
+            static int panelH = 0, gy = 0;
+            if (!showInfo) {
+                if (panelH > 0) ui.clear(x0 - 4, y0 - 4, pw + 8, panelH + 8);
+                panelH = 0;
+            } else {
+                if (infoDirty || now - infoUpdated > 0.25 || panelH == 0) {
+                    infoDirty = false;
+                    infoUpdated = now;
+                    double sum = 0.0;
+                    int n = 0;
+                    for (auto it = intervals.rbegin(); it != intervals.rend() && sum < 0.5; ++it, ++n) sum += *it;
+                    const double meas = n > 0 && sum > 0 ? n / sum : 0.0;
+                    std::vector<std::pair<std::string, uint32_t>> lines;
+                    lines.push_back({fmt("FPS %.1f  ·  kare %.1f ms  ·  sınır %s", meas, meas > 0 ? 1000.0 / meas : 0.0,
+                                         fps > 0 ? fmt("%.0f", fps).c_str() : "yok"),
+                                     0xFFFFFF});
+                    lines.push_back({fmt("GPU %.1f ms / kare (çizim %.1f + ek %.1f)  ·  yük %%%.0f", gpu.totalMs(),
+                                         gpu.renderMs(), gpu.loadMs(), loadShare * 100),
+                                     0xFFFFFF});
+                    lines.push_back({fmt("%dx%d  ·  %s  ·  V-Sync %s", ui.width(), ui.height(),
+                                         g_fullscreen ? "tam ekran" : "pencere", vsync ? "açık" : "kapalı"),
+                                     0xFFFFFF});
+                    lines.push_back({paused ? std::string("DURAKLATILDI (P)")
+                                            : freeCam ? std::string("Kamera: serbest (WASD + fare, C)")
+                                                      : std::string("Kamera: senaryo (C: serbest)"),
+                                     paused ? 0xFF7070u : 0xFFFFFFu});
+                    const int newH = 2 * pad + line * (1 + static_cast<int>(lines.size())) + static_cast<int>(10 * s) + gh +
+                                     2 * smallLine;
+                    ui.clear(x0 - 4, y0 - 4, pw + 8, std::max(panelH, newH) + 8);
+                    panelH = newH;
+                    ui.fillRect(x0, y0, pw, panelH, 0x000000, 0.58f);
+                    int y = y0 + pad;
+                    ui.text(x0 + pad, y, L"GarlyFG test oyunu", px, 0xFFD27A, 1.0f, 0, true);
+                    for (const auto& l : lines) {
+                        y += line;
+                        ui.text(x0 + pad, y, widen(l.first), px, l.second);
                     }
-            };
-            if (px >= 0) { sc.render(0.0, tiny0, &pool); for (int y = py; y < py + 6; ++y) std::memcpy(img.at(px, y), tiny0.at(px, y), 24); }
-            px = 100 + static_cast<int>(frame % 600);
-            py = img.height / 3;
-            square(px, py, true);
-        }
-        if (flash && !flashPatch) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
-        if (flash && flashPatch) {
-            const int x0 = img.width / 2 - 32, y0 = img.height / 2 - 32;
-            for (int y = std::max(0, y0); y < std::min(img.height, y0 + 64); ++y)
-                std::memset(img.at(std::max(0, x0), y), 255, static_cast<size_t>(std::min(64, img.width - std::max(0, x0))) * 4);
-        }
-        double presentTime = 0.0;
-#if defined(GARLYFG_TESTWINDOW_GPU)
-        if (useGpu) {
+                    gy = y + line + static_cast<int>(4 * s);
+                    int fy = gy + gh + static_cast<int>(6 * s);
+                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS sınırı · G GPU yükü · V V-Sync · P duraklat", smallPx, 0xB0B0B0);
+                    ui.text(x0 + pad, fy + smallLine, L"C serbest kamera · F11 tam ekran · F12 ekran görüntüsü · Esc çık",
+                            smallPx, 0xB0B0B0);
+                }
+                // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.
+                ui.clear(gx, gy, gw, gh);
+                ui.fillRect(gx, gy, gw, gh, 0x000000, 0.58f);
+                const double scaleMs = 50.0;
+                const int bars = std::min<int>(static_cast<int>(intervals.size()), gw / 3);
+                const double target = fps > 0 ? 1.0 / fps : 0.0;
+                for (int i = 0; i < bars; ++i) {
+                    const double v = intervals[intervals.size() - bars + i];
+                    const int bh = std::clamp(static_cast<int>(v * 1000.0 / scaleMs * gh), 1, gh);
+                    const bool slow = target > 0 && v > target * 1.25;
+                    ui.fillRect(gx + gw - (bars - i) * 3, gy + gh - bh, 2, bh, slow ? 0xFF5050 : 0x60E070, 0.9f);
+                }
+                if (target > 0) {
+                    const int ty = gy + gh - std::clamp(static_cast<int>(target * 1000.0 / scaleMs * gh), 1, gh);
+                    ui.fillRect(gx, ty, gw, 1, 0xFFFFFF, 0.5f);
+                }
+            }
+            gpu.uploadUi(ui);
             presentTime = nowSeconds();
-            gpu.present(img.pixels.data(), img.width * 4);
-            if (!reportedLoad && gpu.calibrated() && gpu.targetMs() > 0.0) {
-                std::printf("GPU yükü ayarlandı: kare başına %.1f ms GPU işi\n", gpu.loadMs());
-                std::fflush(stdout);
+            gpu.presentGame(view);
+            if (shotNow || (!shotPath.empty() && now - start >= shotAt)) {
+                const std::string path = shotNow ? fmt("fg_testwindow_%03d.bmp", ++shotCount) : shotPath;
+                shotNow = false;
+                if (path == shotPath) shotPath.clear();
+                ImageRGBA8 shot(gpu.width(), gpu.height());
+                std::vector<uint8_t> px8;
+                std::string serr;
+                if (gpu.readLastFrame(px8)) {
+                    shot.pixels = std::move(px8);
+                    if (saveBMP(path, shot, &serr)) say("Ekran görüntüsü: " + path);
+                    else std::fprintf(stderr, "UYARI: %s\n", serr.c_str());
+                }
+            }
+            if (!reportedLoad && gpu.calibrated()) {
+                say(fmt("GPU yükü ayarlandı: kare başına %.1f ms çizim + %.1f ms ek iş (hedef %.1f ms)", gpu.renderMs(),
+                        gpu.loadMs(), gpu.targetMs()));
                 reportedLoad = true;
             }
         } else
 #endif
         {
-            for (size_t i = 0; i < bgra.size(); i += 4) {
-                bgra[i] = img.pixels[i + 2];
-                bgra[i + 1] = img.pixels[i + 1];
-                bgra[i + 2] = img.pixels[i];
-                bgra[i + 3] = 255;
+            // --tiny: static picture, only a 6x6 px square moves (tests that capture notices small changes).
+            // game3d: the world runs in real time (a late or jittery frame shows the later moment, like a game).
+            const double sceneTime = game ? (worldSeconds - 3.7) * sceneRate : static_cast<double>(sceneFrame);
+            if (!tiny || frame == 0) sc.render(tiny ? 0.0 : sceneTime, img, &pool);
+            if (tiny) {
+                static int tx = -1, ty = -1;
+                auto square = [&](int x0, int y0) {
+                    for (int y = y0; y < y0 + 6 && y < img.height; ++y)
+                        for (int x = x0; x < x0 + 6 && x < img.width; ++x) {
+                            uint8_t* d = img.at(x, y);
+                            d[0] = d[1] = d[2] = 255;
+                        }
+                };
+                if (tx >= 0) { sc.render(0.0, tiny0, &pool); for (int y = ty; y < ty + 6; ++y) std::memcpy(img.at(tx, y), tiny0.at(tx, y), 24); }
+                tx = 100 + static_cast<int>(sceneFrame % 600);
+                ty = img.height / 3;
+                square(tx, ty);
             }
-            RECT cr;
-            GetClientRect(hwnd, &cr);
-            HDC dc = GetDC(hwnd);
-            presentTime = nowSeconds();
-            StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, res.w, res.h, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
-            ReleaseDC(hwnd, dc);
+            if (flash && !flashPatch) std::fill(img.pixels.begin(), img.pixels.end(), static_cast<uint8_t>(255));
+            if (flash && flashPatch) {
+                const int x0 = img.width / 2 - 32, y0 = img.height / 2 - 32;
+                for (int y = std::max(0, y0); y < std::min(img.height, y0 + 64); ++y)
+                    std::memset(img.at(std::max(0, x0), y), 255, static_cast<size_t>(std::min(64, img.width - std::max(0, x0))) * 4);
+            }
+#if defined(GARLYFG_TESTWINDOW_GPU)
+            if (useGpu) {
+                presentTime = nowSeconds();
+                gpu.present(img.pixels.data(), img.width * 4);
+                if (!reportedLoad && gpu.calibrated() && gpu.targetMs() > 0.0) {
+                    say(fmt("GPU yükü ayarlandı: kare başına %.1f ms GPU işi", gpu.totalMs()));
+                    reportedLoad = true;
+                }
+            } else
+#endif
+            {
+                for (size_t i = 0; i < bgra.size(); i += 4) {
+                    bgra[i] = img.pixels[i + 2];
+                    bgra[i + 1] = img.pixels[i + 1];
+                    bgra[i + 2] = img.pixels[i];
+                    bgra[i + 3] = 255;
+                }
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                HDC dc = GetDC(hwnd);
+                presentTime = nowSeconds();
+                StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, res.w, res.h, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                ReleaseDC(hwnd, dc);
+            }
         }
         if (flash && flashLog) {
             std::fprintf(flashLog, "%.7f\n", presentTime);
             std::fflush(flashLog);
         }
+        if (lastPresent > 0.0) {
+            intervals.push_back(presentTime - lastPresent);
+            if (intervals.size() > 600) intervals.pop_front();
+        }
+        lastPresent = presentTime;
         ++frame;
+        if (!paused) ++sceneFrame;
 
+        if (fps <= 0) continue;  // unlimited
         double dt = 1.0 / fps;
         if (jitter > 0) dt *= std::max(0.3, 1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
         next += dt;
         if (nowSeconds() - next > 0.25) next = nowSeconds();  // fell behind: resync
         waitUntil(next);
     }
-    if (interactive) ClipCursor(nullptr);
+    ClipCursor(nullptr);
     const double elapsed = nowSeconds() - start;
     std::printf("fg_testwindow: %lld kare, %.1f sn, ort. %.1f FPS\n", frame, elapsed, frame / std::max(elapsed, 1e-3));
     if (flashLog) std::fclose(flashLog);

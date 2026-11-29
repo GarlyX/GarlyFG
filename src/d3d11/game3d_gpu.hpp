@@ -23,6 +23,8 @@ public:
         bool classicHud = true;   // crosshair, HUD box and subtitle strokes of SyntheticScene's game3d
         int flash = 0;            // 1: white frame, 2: white 64x64 patch in the centre (fg_latency)
         uint32_t frame = 0;       // frame counter (per-frame noise)
+        // UI layer composited over the scene: premultiplied RGBA8, same size as the target (nullptr = none).
+        ID3D11ShaderResourceView* overlay = nullptr;
     };
 
     bool init(ID3D11Device* device, const Game3D& scene, std::string* error);

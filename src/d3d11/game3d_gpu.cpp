@@ -18,6 +18,7 @@ constexpr int kMaxWalkers = 8;
 const char* const kShader = R"HLSL(
 struct Prim { float3 lo; int kind; float3 hi; int material; uint seed; int walker; uint2 pad; };
 StructuredBuffer<Prim> gPrims : register(t0);
+Texture2D<float4> gOverlay : register(t1);  // UI layer, premultiplied alpha
 RWTexture2D<unorm float4> gOut : register(u0);
 cbuffer Frame : register(b0)
 {
@@ -26,7 +27,7 @@ cbuffer Frame : register(b0)
     float3 gRight; float gTanY;
     float3 gUp;    uint gPrimCount;
     float3 gSun;   uint gSeed;
-    uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch
+    uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch, 8 UI layer
     float4 gWalker[8];
 };
 
@@ -308,6 +309,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         }
     c /= float(gAA * gAA);
     if (gFlags & 1u) c = classicHud(int(id.x), int(id.y), c);
+    if (gFlags & 8u)
+    {
+        float4 o = gOverlay.Load(int3(id.xy, 0));
+        c = c * (1.0 - o.a) + o.rgb;
+    }
     if (gFlags & 2u) c = float3(1, 1, 1);
     if (gFlags & 4u)
     {
@@ -424,23 +430,23 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
     cb.size[0] = static_cast<uint32_t>(width);
     cb.size[1] = static_cast<uint32_t>(height);
     cb.aa = static_cast<uint32_t>(std::clamp(v.aa, 1, 4));
-    cb.flags = (v.classicHud ? 1u : 0u) | (v.flash == 1 ? 2u : 0u) | (v.flash == 2 ? 4u : 0u);
+    cb.flags = (v.classicHud ? 1u : 0u) | (v.flash == 1 ? 2u : 0u) | (v.flash == 2 ? 4u : 0u) | (v.overlay ? 8u : 0u);
     for (int w = 0; w < scene_->walkerCount(); ++w) {
         const Vec3 o = scene_->walkerOffset(w, static_cast<float>(v.seconds));
         cb.walker[w][0] = o.x; cb.walker[w][1] = o.y; cb.walker[w][2] = o.z;
     }
     ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* cbs = cb_.Get();
-    ID3D11ShaderResourceView* srv = primsSrv_.Get();
+    ID3D11ShaderResourceView* srvs[2] = {primsSrv_.Get(), v.overlay};
     ctx->CSSetShader(cs_.Get(), nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, &cbs);
-    ctx->CSSetShaderResources(0, 1, &srv);
+    ctx->CSSetShaderResources(0, 2, srvs);
     ctx->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
     ctx->Dispatch(static_cast<UINT>((width + 7) / 8), static_cast<UINT>((height + 7) / 8), 1);
     ID3D11UnorderedAccessView* noUav = nullptr;
-    ID3D11ShaderResourceView* noSrv = nullptr;
+    ID3D11ShaderResourceView* noSrv[2] = {nullptr, nullptr};
     ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-    ctx->CSSetShaderResources(0, 1, &noSrv);
+    ctx->CSSetShaderResources(0, 2, noSrv);
 }
 
 }  // namespace gfg
