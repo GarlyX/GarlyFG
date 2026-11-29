@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "d3d11/game3d_gpu.hpp"
 
@@ -25,10 +26,18 @@ public:
     void present(const uint8_t* rgba, int rowPitch);
     // Renders the scene on the GPU, runs the extra load and presents.
     void presentGame(const gfg::Game3DGpu::View& view);
+    // Game mode: new swap chain / render size (window resized, fullscreen, render scale).
+    bool resize(int width, int height, std::string* error);
+    void setVsync(bool on) { vsync_ = on; }
+    // New GPU load target (share of 1 / fps); the extra work is calibrated again for 2 s.
+    void setLoad(double fps, double loadShare);
+    int width() const { return width_; }
+    int height() const { return height_; }
     double loadMs() const { return lastLoadMs_; }      // extra load's GPU time, measured a few frames late
     double renderMs() const { return lastRenderMs_; }  // scene rendering's GPU time
     double targetMs() const { return targetMs_; }
-    bool calibrated() const { return frozen_; }
+    bool calibrated() const { return calState_ == 2; }
+    double totalMs() const { return totalMs_; }  // GPU time per frame (smoothed), rendering + extra work
 
 private:
     template <class T>
@@ -37,6 +46,7 @@ private:
     void beginFrame();
     void runLoad();
     void endFrame(ID3D11Texture2D* source);
+    bool createRenderTarget(std::string* error);
     ComPtr<ID3D11Device> dev_;
     ComPtr<ID3D11DeviceContext> ctx_;
     ComPtr<IDXGISwapChain1> swap_;
@@ -52,6 +62,7 @@ private:
     struct Timing {
         ComPtr<ID3D11Query> disjoint, begin, mid, end;
         bool pending = false;
+        int state = 0;  // calibration state when issued
     };
     Timing timing_[4];
     Timing* current_ = nullptr;
@@ -59,6 +70,8 @@ private:
     int width_ = 0, height_ = 0;
     double targetMs_ = 0.0, lastLoadMs_ = 0.0, lastRenderMs_ = 0.0;
     double iterations_ = 64.0;
-    double startTime_ = 0.0;
-    bool frozen_ = false;
+    int calState_ = 0;  // 0 measure rendering, 1 calibrate the extra work, 2 fixed
+    std::vector<double> renderSamples_;
+    double calStart_ = 0.0, totalMs_ = 0.0;
+    bool vsync_ = false;
 };

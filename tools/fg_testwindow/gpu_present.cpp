@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "garlyfg/timer.hpp"
 
@@ -73,7 +75,7 @@ bool GpuPresenter::start(HWND hwnd, int width, int height, double fps, double lo
         if (error) *error = "yükleme dokusu oluşturulamadı";
         return false;
     }
-    if (targetMs_ > 0.0) {
+    {
         ComPtr<ID3DBlob> code, log;
         if (FAILED(D3DCompile(kLoad, std::strlen(kLoad), "load", nullptr, nullptr, "main", "cs_5_0",
                               D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &log)) ||
@@ -104,11 +106,12 @@ bool GpuPresenter::start(HWND hwnd, int width, int height, double fps, double lo
         dev_->CreateQuery(&qd, &t.mid);
         dev_->CreateQuery(&qd, &t.end);
     }
-    startTime_ = gfg::nowSeconds();
     return true;
 }
 
-bool GpuPresenter::startGame(const gfg::Game3D& scene, std::string* error) {
+bool GpuPresenter::createRenderTarget(std::string* error) {
+    renderUav_.Reset();
+    render_.Reset();
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(width_);
     td.Height = static_cast<UINT>(height_);
@@ -123,41 +126,77 @@ bool GpuPresenter::startGame(const gfg::Game3D& scene, std::string* error) {
         if (error) *error = "çizim dokusu oluşturulamadı";
         return false;
     }
+    return true;
+}
+
+bool GpuPresenter::startGame(const gfg::Game3D& scene, std::string* error) {
+    if (!createRenderTarget(error)) return false;
     if (!game_.init(dev_.Get(), scene, error)) return false;
     haveGame_ = true;
     return true;
 }
 
+bool GpuPresenter::resize(int width, int height, std::string* error) {
+    if (width == width_ && height == height_) return true;
+    ctx_->ClearState();
+    ctx_->Flush();
+    if (FAILED(swap_->ResizeBuffers(2, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_R8G8B8A8_UNORM, 0))) {
+        if (error) *error = "takas zinciri yeniden boyutlanamadı";
+        return false;
+    }
+    width_ = width;
+    height_ = height;
+    return createRenderTarget(error);
+}
+
+void GpuPresenter::setLoad(double fps, double loadShare) {
+    targetMs_ = loadShare > 0.0 && fps > 0.0 ? loadShare * 1000.0 / fps : 0.0;
+    calState_ = 0;
+    renderSamples_.clear();
+}
+
+// Calibration: (0) the frame's GPU time without extra work = the scene's rendering (median of 20 frames); (1) for
+// 2 s the extra work is scaled until rendering + extra work = the target; (2) then it stays fixed: once another
+// program (GarlyFG) shares the GPU the measured time grows, but a game's work per frame does not shrink because of
+// that. Only the whole frame is timed: the GPU overlaps the independent render and load dispatches, so a timestamp
+// between them does not split the time.
 void GpuPresenter::collect() {
     for (Timing& t : timing_) {
         if (!t.pending) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-        UINT64 b = 0, m = 0, e = 0;
+        UINT64 b = 0, e = 0;
         if (ctx_->GetData(t.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
             ctx_->GetData(t.begin.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-            ctx_->GetData(t.mid.Get(), &m, sizeof(m), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
             ctx_->GetData(t.end.Get(), &e, sizeof(e), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
             continue;
         t.pending = false;
-        if (dj.Disjoint || dj.Frequency == 0 || m < b || e < m) continue;
-        const double toMs = 1000.0 / static_cast<double>(dj.Frequency);
-        lastRenderMs_ = static_cast<double>(m - b) * toMs;
-        lastLoadMs_ = static_cast<double>(e - m) * toMs;
-        // Calibration for the first 2 s, then the work per frame stays fixed: once another program (GarlyFG) shares
-        // the GPU, the measured time grows, but a game's work per frame does not shrink because of that.
-        if (!frozen_ && cs_) {
-            const double extra = targetMs_ - lastRenderMs_;  // the scene's own rendering counts towards the load
-            if (extra < 0.1) {
-                iterations_ = 0.0;
-            } else if (lastLoadMs_ < 0.02 || iterations_ < 1.0) {
-                iterations_ = std::max(iterations_, 16.0);
-            } else {
-                const double ratio = std::clamp(extra / lastLoadMs_, 0.5, 2.0);
-                iterations_ = std::clamp(iterations_ * std::pow(ratio, 0.7), 1.0, 1e6);
+        if (dj.Disjoint || dj.Frequency == 0 || e < b || t.state != calState_) continue;
+        const double total = static_cast<double>(e - b) * 1000.0 / static_cast<double>(dj.Frequency);
+        totalMs_ = totalMs_ > 0.0 ? totalMs_ + (total - totalMs_) * 0.1 : total;
+        if (std::getenv("GARLYFG_TW_DEBUG")) std::printf("gpu %.2f state %d it %.0f\n", total, calState_, iterations_);
+        if (calState_ == 0) {
+            renderSamples_.push_back(total);
+            if (renderSamples_.size() >= 20) {
+                std::sort(renderSamples_.begin(), renderSamples_.end());
+                lastRenderMs_ = renderSamples_[renderSamples_.size() / 2];
+                if (targetMs_ - lastRenderMs_ < 0.1) {
+                    iterations_ = 0.0;
+                    lastLoadMs_ = 0.0;
+                    calState_ = 2;
+                } else {
+                    iterations_ = std::max(iterations_, 16.0);
+                    calState_ = 1;
+                    calStart_ = gfg::nowSeconds();
+                }
             }
+        } else if (calState_ == 1) {
+            const double extra = targetMs_ - lastRenderMs_, load = total - lastRenderMs_;
+            lastLoadMs_ = std::max(0.0, load);
+            const double ratio = load > 0.05 ? std::clamp(extra / load, 0.5, 2.0) : 2.0;
+            iterations_ = std::clamp(iterations_ * std::pow(ratio, 0.7), 1.0, 1e6);
+            if (gfg::nowSeconds() - calStart_ > 2.0) calState_ = 2;
         }
     }
-    if (!frozen_ && gfg::nowSeconds() - startTime_ > 2.0) frozen_ = true;
 }
 
 void GpuPresenter::beginFrame() {
@@ -165,6 +204,7 @@ void GpuPresenter::beginFrame() {
     Timing& t = timing_[timingIndex_];
     timingIndex_ = (timingIndex_ + 1) % 4;
     current_ = t.pending ? nullptr : &t;
+    if (current_) t.state = calState_;
     if (current_) {
         ctx_->Begin(t.disjoint.Get());
         ctx_->End(t.begin.Get());
@@ -173,7 +213,7 @@ void GpuPresenter::beginFrame() {
 
 void GpuPresenter::runLoad() {
     if (current_) ctx_->End(current_->mid.Get());
-    if (!cs_ || iterations_ < 1.0) return;
+    if (!cs_ || iterations_ < 1.0 || calState_ == 0) return;  // state 0 measures the rendering alone
     const UINT c[4] = {static_cast<UINT>(iterations_ / kDispatches + 0.5), 0, 0, 0};
     ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, c, 0, 0);
     ID3D11Buffer* cb = cb_.Get();
@@ -195,7 +235,7 @@ void GpuPresenter::endFrame(ID3D11Texture2D* source) {
     }
     ComPtr<ID3D11Texture2D> back;
     if (SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&back)))) ctx_->CopyResource(back.Get(), source);
-    swap_->Present(0, 0);
+    swap_->Present(vsync_ ? 1 : 0, 0);
 }
 
 void GpuPresenter::present(const uint8_t* rgba, int rowPitch) {

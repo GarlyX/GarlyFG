@@ -36,6 +36,28 @@ namespace {
 
 bool g_quit = false;
 bool g_hideCursor = false;
+bool g_resized = false;           // WM_SIZE: the GPU renderer follows the client size
+bool g_toggleFullscreen = false;  // F11 / Alt+Enter
+bool g_fullscreen = false;
+WINDOWPLACEMENT g_windowed{sizeof(WINDOWPLACEMENT)};
+
+// Borderless fullscreen like a game's "fullscreen window" mode: a popup covering the monitor.
+void setFullscreen(HWND h, bool on) {
+    if (on == g_fullscreen) return;
+    g_fullscreen = on;
+    if (on) {
+        GetWindowPlacement(h, &g_windowed);
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+        SetWindowLongW(h, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+    } else {
+        SetWindowLongW(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowPlacement(h, &g_windowed);
+        SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+    }
+}
 long g_mouseDx = 0, g_mouseDy = 0;  // raw mouse movement since the last frame (interactive mode)
 
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -58,7 +80,17 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return DefWindowProcW(h, msg, wp, lp);
         case WM_CLOSE: g_quit = true; DestroyWindow(h); return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
-        case WM_KEYDOWN: if (wp == VK_ESCAPE) { g_quit = true; DestroyWindow(h); } return 0;
+        case WM_SIZE: g_resized = true; return 0;
+        case WM_SYSKEYDOWN:
+            if (wp == VK_RETURN && (lp & (1 << 29))) {  // Alt+Enter
+                g_toggleFullscreen = true;
+                return 0;
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) { g_quit = true; DestroyWindow(h); }
+            if (wp == VK_F11) g_toggleFullscreen = true;
+            return 0;
         default: return DefWindowProcW(h, msg, wp, lp);
     }
 }
@@ -85,6 +117,8 @@ int main(int argc, char** argv) {
                     "  --interactive: game3d'de kendiniz gezin (WASD, Shift koşar, fare bakar, Esc çıkar)\n"
                     "  --gpu-load 0.9: her karede kare süresinin bu payı kadar GPU işi (çizim + ek yük; oyun gibi GPU'yu doldurur)\n"
                     "  --cpu-render: game3d'yi GPU yerine CPU'da çiz (referans, yavaş)\n"
+                    "  --fullscreen: kenarlıksız tam ekran (F11 / Alt+Enter geçiş); pencere boyutlanabilir\n"
+                    "  --vsync: dikey eşitlemeyle sun; --render-scale 1.0: çizim çözünürlüğü / pencere (0.25-2)\n"
                     "  --gdi: D3D11 takas zinciri yerine eski GDI çizimi\n"
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
@@ -173,6 +207,12 @@ int main(int argc, char** argv) {
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
+    const double renderScale = std::clamp(args.getDouble("render-scale", 1.0), 0.25, 2.0);
+#if defined(GARLYFG_TESTWINDOW_GPU)
+    if (useGpu) gpu.setVsync(args.has("vsync"));
+#endif
+    if (args.has("fullscreen")) setFullscreen(hwnd, true);
+    g_resized = true;
     std::printf("fg_testwindow: %dx%d, %s, %.1f FPS (jitter %.0f%%) - Esc ile kapat\n", res.w, res.h, toString(scene),
                 fps, jitter * 100);
     std::mt19937 rng(5);
@@ -189,6 +229,35 @@ int main(int argc, char** argv) {
         }
         if (g_quit) break;
         if (seconds > 0 && nowSeconds() - start > seconds) break;
+        if (g_toggleFullscreen) {
+            g_toggleFullscreen = false;
+            setFullscreen(hwnd, !g_fullscreen);
+            std::printf("%s\n", g_fullscreen ? "Tam ekran (kenarlıksız)" : "Pencere");
+            std::fflush(stdout);
+        }
+#if defined(GARLYFG_TESTWINDOW_GPU)
+        if (g_resized && gpuGame) {
+            g_resized = false;
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            if (cr.right > 0 && cr.bottom > 0) {
+                const int rw = std::max(64, static_cast<int>(cr.right * renderScale + 0.5));
+                const int rh = std::max(64, static_cast<int>(cr.bottom * renderScale + 0.5));
+                if (rw != gpu.width() || rh != gpu.height()) {
+                    std::string rerr;
+                    if (!gpu.resize(rw, rh, &rerr)) std::fprintf(stderr, "UYARI: %s\n", rerr.c_str());
+                    else std::printf("Çizim çözünürlüğü: %dx%d\n", rw, rh);
+                    std::fflush(stdout);
+                }
+            }
+        }
+        if (gpuGame && IsIconic(hwnd)) {  // minimised: a game keeps running without presenting
+            next += 1.0 / fps;
+            if (nowSeconds() - next > 0.25) next = nowSeconds();
+            waitUntil(next);
+            continue;
+        }
+#endif
 
         const bool flash = flashEvery > 0 && frame > 0 && frame % flashEvery == 0;
         // --tiny: static picture, only a 6x6 px square moves (tests that capture notices small changes).
