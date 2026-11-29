@@ -76,6 +76,7 @@ const char* toString(SceneType s) {
         case SceneType::HudAlpha: return "hudalpha";
         case SceneType::Fade: return "fade";
         case SceneType::Particles: return "particles";
+        case SceneType::Accel: return "accel";
         default: return "?";
     }
 }
@@ -164,6 +165,17 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
             L.panX = 24.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
             break;
+        case SceneType::Accel:
+            // Camera pan speeding up (2 -> 7 px/frame over 6 frames) and objects that speed up / slow down.
+            L.panX = 2.0f * s; L.panY = 0.5f * s;
+            L.accX = 0.8f * s; L.accY = 0.2f * s;
+            for (int i = 0; i < 6; ++i) {
+                addObj(i & 1, 3.0f, 8.0f, 30.0f, 80.0f, 0.0f);
+                const float ang = rng.uni(0.0f, 2.0f * kPi);
+                L.objects.back().ax = std::cos(ang) * 1.2f * s;
+                L.objects.back().ay = std::sin(ang) * 0.8f * s;
+            }
+            break;
         case SceneType::Particles:
             // Particle effects / transparent objects: many small blended sprites over each other and the world.
             L.panX = 3.0f * s; L.panY = 1.0f * s;
@@ -227,15 +239,15 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
         const Object& o = L.objects[i];
         const float margin = std::hypot(o.rx, o.ry) + 4.0f;
         const float pw = width_ + 2.0f * margin, ph = height_ + 2.0f * margin;
-        float cx = std::fmod(o.x0 + o.vx * ft + margin, pw);
+        float cx = std::fmod(o.x0 + o.vx * ft + 0.5f * o.ax * ft * ft + margin, pw);
         if (cx < 0) cx += pw;
-        float cy = std::fmod(o.y0 + o.vy * ft + margin, ph);
+        float cy = std::fmod(o.y0 + o.vy * ft + 0.5f * o.ay * ft * ft + margin, ph);
         if (cy < 0) cy += ph;
         const float a = o.angle0 + o.omega * ft;
         states[i] = {cx - margin, cy - margin, std::cos(a), std::sin(a)};
     }
 
-    const float panU = L.panX * ft, panV = L.panY * ft;
+    const float panU = L.panX * ft + 0.5f * L.accX * ft * ft, panV = L.panY * ft + 0.5f * L.accY * ft * ft;
     const float inv40 = 1.0f / (40.0f * s), inv10 = 1.0f / (10.0f * s), inv4 = 1.0f / (4.0f * s);
     const float grid = 64.0f * s;
     float baseR, baseG, baseB;

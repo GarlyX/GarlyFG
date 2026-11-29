@@ -23,6 +23,7 @@ enum class SceneType {
     HudAlpha,  // panning world under a semi-transparent HUD panel (alpha-blended box and text)
     Fade,      // objects scene fading to black (-12 % brightness per frame), HUD unaffected
     Particles, // 120 small semi-transparent (alpha 0.5) particles at 6-20 px/frame over a panning background
+    Accel,     // accelerating camera pan and objects (speed changes every frame: tests extrapolation models)
     Count
 };
 
@@ -65,10 +66,12 @@ private:
         uint32_t texSeed;
         float r, g, b;
         float alpha = 1.0f;  // opacity (particles: 0.5)
+        float ax = 0.0f, ay = 0.0f;  // acceleration, px per frame^2
     };
     struct Layer {
         uint32_t bgSeed;
         float panX, panY;  // px per frame
+        float accX = 0.0f, accY = 0.0f;  // pan acceleration, px per frame^2
         float hue;
         std::vector<Object> objects;
     };

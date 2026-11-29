@@ -135,6 +135,7 @@ inline constexpr const char* kOyunPencereliVeyaKenarliksiz = "Oyun pencereli vey
 inline constexpr const char* kOyunPenceresineGecinOverlay = ". Oyun penceresine geçin; overlay oyun öndeyken görünür.";
 inline constexpr const char* kOyundaAcKapat = "oyunda aç/kapat";
 inline constexpr const char* kParcaciklar = "Parçacıklar";
+inline constexpr const char* kIvmeliHareket = "İvmeli hareket";
 inline constexpr const char* kPencereBulunduSecEnter = " pencere bulundu. ↑↓ seç, Enter başlat, R yenile, Esc kapat.";
 inline constexpr const char* kPencereCokKucukEn = "Pencere çok küçük: en az 90x28 gerekli (";
 inline constexpr const char* kProfilAyarlariYuklendi = "Profil ayarları yüklendi: ";

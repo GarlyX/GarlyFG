@@ -568,7 +568,7 @@ void App::buildOptions(const CliOptions& cli) {
         options_[kMultiplier] = {txt::kCarpan, {"2x", "3x", "4x", "Ekrana uyarla"},
                                  cli.targetFps != 0.0 ? 3 : cli.settings.multiplier - 2};
         options_[kQuality] = {"Kalite", {"Performans", "Dengeli", "Kalite"}, static_cast<int>(cli.settings.quality)};
-        options_[kScene] = {"Sahne", {"Nesneler", txt::kKaydirma, txt::kDonme, txt::kHizliHareket, "Sahne kesmesi", txt::kCokHizliHareket, txt::kYariSaydamHud, "Solma", txt::kParcaciklar},
+        options_[kScene] = {"Sahne", {"Nesneler", txt::kKaydirma, txt::kDonme, txt::kHizliHareket, "Sahne kesmesi", txt::kCokHizliHareket, txt::kYariSaydamHud, "Solma", txt::kParcaciklar, txt::kIvmeliHareket},
                             static_cast<int>(cli.scene)};
         options_[kFps] = {"Temel FPS", {"24", "30", "40", "45", "60"}, 1};
         for (size_t i = 0; i < options_[kFps].values.size(); ++i)
