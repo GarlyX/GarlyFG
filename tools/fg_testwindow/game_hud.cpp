@@ -67,6 +67,11 @@ Weapon weaponAt(double t) {
 
 }  // namespace
 
+float muzzleFlash(double seconds) {
+    const Weapon w = weaponAt(seconds);
+    return w.firing && w.sinceShot < 0.05f ? 1.0f - w.sinceShot / 0.05f : 0.0f;
+}
+
 const char* hudModeId(HudMode m) { return kModeIds[static_cast<int>(m)]; }
 const char* hudModeName(HudMode m) { return kModeNames[static_cast<int>(m)]; }
 bool parseHudMode(const std::string& s, HudMode& out) {

@@ -29,7 +29,7 @@ cbuffer Frame : register(b0)
     float3 gSun;   uint gSeed;
     uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch, 8 UI layer
     float4 gWalker[8];
-    float4 gFx[4];  // [0].x damage vignette
+    float4 gFx[4];  // [0]: damage vignette, effects on, muzzle flash, night
 };
 
 #define MAX_PRIMS 256
@@ -119,8 +119,9 @@ float3 sky(float3 d)
     return c + glow * float3(1.0, 0.92, 0.75);
 }
 
-float3 material(int prim, float3 pw, float3 n)
+float3 material(int prim, float3 pw, float3 n, out bool glass)
 {
+    glass = false;
     if (prim < 0)
     {
         float tx = pw.x * 0.5, tz = pw.z * 0.5;
@@ -153,6 +154,7 @@ float3 material(int prim, float3 pw, float3 n)
         if (abs(n.y) < 0.5 && v > 1.5 && wu > 0.3 && wu < 0.7 && wv > 0.3 && wv < 0.78)
         {
             bool frame = wu < 0.33 || wu > 0.67 || wv < 0.34 || wv > 0.74 || abs(wu - 0.5) < 0.012;
+            glass = !frame;
             return frame ? float3(0.75, 0.72, 0.66) : float3(0.07, 0.09, 0.13);
         }
         float row = floor(v / 0.22);
@@ -208,18 +210,56 @@ float tone(float c)
     return pow(min(x, 1.0), 0.4545);
 }
 
-float3 shadeSample(float px, float py)
+)HLSL" R"HLSL(// --- Effects (test game, gFx[0].y): off, the image is the CPU reference's. ---
+// A burning barrel (smoke, sparks, a flickering light), an explosion every 11 s that lights the courtyard, puddles
+// reflecting the scene with moving ripples, window glass reflecting the sky, specular metal, the weapon's muzzle
+// flash. View-dependent reflections and semi-transparent particles move differently from the surfaces behind
+// them: motion vectors of the surface are wrong for them.
+static const float3 kBarrelLo = float3(6.15, 0.0, -15.85);
+static const float3 kBarrelHi = float3(6.85, 0.95, -15.15);
+static const float3 kFirePos = float3(6.5, 1.15, -15.5);
+static const float3 kBoomPos = float3(-17.0, 1.6, 17.0);
+#define SMOKE 24
+#define SPARKS 14
+
+float fireFlicker()
 {
-    float nx = (px + 0.5) / gSize.x * 2.0 - 1.0;
-    float ny = 1.0 - (py + 0.5) / gSize.y * 2.0;
-    float3 d = normalize(gFwd + gRight * (nx * gTanX) + gUp * (ny * gTanY));
-    float3 inv = 1.0 / float3(abs(d.x) > 1e-7 ? d.x : 1e-7, abs(d.y) > 1e-7 ? d.y : 1e-7, abs(d.z) > 1e-7 ? d.z : 1e-7);
-    float best = 1e30;
-    int hitPrim = -2;
-    float3 hitN = float3(0, 0, 0);
+    float t = gSeconds;
+    return 0.78 + 0.14 * sin(t * 13.0) * sin(t * 7.3 + 1.0) + 0.08 * (noise(t * 9.0, 0.5, gSeed + 40) * 2.0 - 1.0);
+}
+// Explosion every 11 s: x = phase (s), y = radius, z = brightness (0 = none).
+float3 boom()
+{
+    float e = fmod(gSeconds, 11.0);
+    if (e > 1.4) return float3(e, 0, 0);
+    float k = e < 0.08 ? e / 0.08 : exp(-(e - 0.08) * 3.5);
+    return float3(e, 0.3 + 2.8 * smoothstep(0.0, 0.35, e), k);
+}
+
+bool hitBox(float3 lo, float3 hi, float3 o, float3 d, float3 inv, float tMax, out float t, out float3 n)
+{
+    float3 t1 = (lo - o) * inv, t2 = (hi - o) * inv;
+    float3 a = min(t1, t2), b = max(t1, t2);
+    float tmin = max(a.x, max(a.y, a.z));
+    float tmax = min(b.x, min(b.y, b.z));
+    t = tmin;
+    n = float3(0, 0, 0);
+    if (tmax < tmin || tmin < 1e-4 || tmin >= tMax) return false;
+    if (tmin == a.x) n = float3(d.x > 0 ? -1.0 : 1.0, 0, 0);
+    else if (tmin == a.y) n = float3(0, d.y > 0 ? -1.0 : 1.0, 0);
+    else n = float3(0, 0, d.z > 0 ? -1.0 : 1.0);
+    return true;
+}
+
+// Closest hit: ground (-1), a primitive (>= 0), the fire barrel (-3, effects only); -2 nothing.
+void traceScene(float3 o, float3 d, float3 inv, bool fx, out float best, out int hitPrim, out float3 hitN)
+{
+    best = 1e30;
+    hitPrim = -2;
+    hitN = float3(0, 0, 0);
     if (d.y < -1e-5)
     {
-        best = -gPos.y / d.y;
+        best = -o.y / d.y;
         hitPrim = -1;
         hitN = float3(0, 1, 0);
     }
@@ -227,13 +267,99 @@ float3 shadeSample(float px, float py)
     {
         float t;
         float3 n;
-        if (intersectPrim(i, gPos, d, inv, best, t, n))
+        if (intersectPrim(i, o, d, inv, best, t, n))
         {
             best = t;
             hitPrim = int(i);
             hitN = n;
         }
     }
+    if (fx)
+    {
+        float t;
+        float3 n;
+        if (hitBox(kBarrelLo, kBarrelHi, o, d, inv, best, t, n))
+        {
+            best = t;
+            hitPrim = -3;
+            hitN = n;
+        }
+    }
+}
+
+float3 invDir(float3 d)
+{
+    return 1.0 / float3(abs(d.x) > 1e-7 ? d.x : 1e-7, abs(d.y) > 1e-7 ? d.y : 1e-7, abs(d.z) > 1e-7 ? d.z : 1e-7);
+}
+
+// Lit surface colour (linear, before fog) at a hit; `lit` returns the sun term.
+float3 shadeHit(int hitPrim, float3 p, float3 n, float3 d, bool fx, out float lit, out bool glass)
+{
+    float3 a;
+    if (hitPrim == -3)
+    {
+        glass = false;
+        float k = 0.8 + 0.4 * noise(p.x * 6.0 + p.z * 6.0, p.y * 6.0, gSeed + 30);
+        a = float3(0.20, 0.15, 0.12) * k;
+    }
+    else
+    {
+        a = material(hitPrim, p, n, glass);
+    }
+    float ndl = max(0.0, dot(n, gSun));
+    lit = ndl > 0.0 && !shadowed(p + n * 0.01) ? ndl : 0.0;
+    float amb = 0.20 + 0.10 * n.y;
+    float3 light = amb * float3(0.85, 0.92, 1.10) + 1.15 * lit * float3(1.0, 0.95, 0.85);
+    if (!fx) return a * light;
+    float3 L = kFirePos - p;
+    float dl = length(L);
+    light += float3(1.0, 0.55, 0.2) * fireFlicker() * 2.2 * max(0.0, dot(n, L / dl)) / (1.0 + dl * dl);
+    float3 b = boom();
+    if (b.z > 0.0)
+    {
+        float3 Lb = kBoomPos - p;
+        float db = length(Lb);
+        light += float3(1.0, 0.7, 0.35) * b.z * (6.0 * max(0.0, dot(n, Lb / db)) / (1.0 + 0.04 * db * db) + 0.35);
+    }
+    if (gFx[0].z > 0.0)
+    {
+        float3 mp = gPos + gRight * 0.25 - gUp * 0.15 + gFwd * 0.6;
+        float3 Lm = mp - p;
+        float dm = length(Lm);
+        light += float3(1.0, 0.75, 0.4) * gFx[0].z * 3.0 * max(0.0, dot(n, Lm / dm)) / (1.0 + 0.5 * dm * dm);
+    }
+    float3 c = a * light;
+    bool metal = hitPrim == -3 || (hitPrim >= 0 && sP[hitPrim].material == 4);
+    if (metal) c += 0.9 * pow(max(dot(n, normalize(gSun - d)), 0.0), 60.0) * lit * float3(1.0, 0.95, 0.85);
+    if (glass)
+    {
+        float3 r = reflect(d, n);
+        float f = 0.25 + 0.55 * pow(1.0 - saturate(dot(-d, n)), 3.0);
+        c = lerp(c, sky(r), f);
+    }
+    return c;
+}
+
+float3 fogged(float3 c, float dist) { return lerp(c, float3(0.62, 0.70, 0.80), 1.0 - exp(-dist / 240.0)); }
+
+float puddleMask(float3 p)
+{
+    float grass = noise(p.x * 0.09, p.z * 0.09, gSeed + 3);
+    if (grass > 0.5) return 0.0;
+    return smooth1(saturate((noise(p.x * 0.21, p.z * 0.21, gSeed + 21) - 0.58) / 0.08));
+}
+
+float3 shadeSample(float px, float py)
+{
+    float nx = (px + 0.5) / gSize.x * 2.0 - 1.0;
+    float ny = 1.0 - (py + 0.5) / gSize.y * 2.0;
+    float3 d = normalize(gFwd + gRight * (nx * gTanX) + gUp * (ny * gTanY));
+    float3 inv = invDir(d);
+    bool fx = gFx[0].y > 0.5;
+    float best;
+    int hitPrim;
+    float3 hitN;
+    traceScene(gPos, d, inv, fx, best, hitPrim, hitN);
     float3 c;
     if (hitPrim == -2)
     {
@@ -242,18 +368,92 @@ float3 shadeSample(float px, float py)
     else
     {
         float3 p = gPos + d * best;
-        float3 a = material(hitPrim, p, hitN);
-        float ndl = max(0.0, dot(hitN, gSun));
-        float lit = ndl > 0.0 && !shadowed(p + hitN * 0.01) ? ndl : 0.0;
-        float amb = 0.20 + 0.10 * hitN.y;
-        c = a * (amb * float3(0.85, 0.92, 1.10) + 1.15 * lit * float3(1.0, 0.95, 0.85));
-        float fog = 1.0 - exp(-best / 240.0);
-        c = lerp(c, float3(0.62, 0.70, 0.80), fog);
+        float lit;
+        bool glass;
+        c = shadeHit(hitPrim, p, hitN, d, fx, lit, glass);
+        if (fx && hitPrim == -1)
+        {
+            float m = puddleMask(p);
+            if (m > 0.0)
+            {
+                // Wet ground: darker, a rippled mirror of the scene (a second ray).
+                float t = gSeconds;
+                float3 wn = normalize(float3(0.02 * sin(p.x * 9.0 + t * 2.1) + 0.012 * sin(p.z * 14.0 - t * 3.3), 1.0,
+                                             0.02 * sin(p.z * 8.0 + t * 1.7) + 0.012 * sin(p.x * 12.0 + t * 2.9)));
+                float3 r = reflect(d, wn);
+                float rb;
+                int rp;
+                float3 rn;
+                traceScene(p + wn * 0.01, r, invDir(r), true, rb, rp, rn);
+                float3 rc;
+                if (rp == -2) rc = sky(r);
+                else
+                {
+                    float rl;
+                    bool rg;
+                    rc = fogged(shadeHit(rp, p + r * rb, rn, r, true, rl, rg), best + rb);
+                }
+                float f = 0.35 + 0.5 * pow(1.0 - saturate(dot(-d, wn)), 4.0);
+                c = lerp(c * (1.0 - 0.35 * m), rc, f * m);
+                c += m * 1.5 * pow(max(dot(r, gSun), 0.0), 300.0) * float3(1.0, 0.95, 0.85);
+            }
+        }
+        c = fogged(c, best);
+    }
+    if (fx)
+    {
+        // Explosion fireball, the flame over the barrel, smoke and sparks (in front of the hit only).
+        float3 b = boom();
+        if (b.z > 0.0)
+        {
+            float3 oc = kBoomPos - gPos;
+            float tc = dot(oc, d);
+            if (tc > 0.0 && tc < best)
+            {
+                float dc = sqrt(max(0.0, dot(oc, oc) - tc * tc));
+                float a = saturate(1.0 - dc / b.y);
+                float3 col = lerp(float3(4.0, 3.6, 2.8), float3(3.0, 1.2, 0.3), saturate(b.x / 0.6)) * b.z;
+                c = lerp(c, col, saturate(a * a * 1.5) * saturate(b.z * 2.0));
+            }
+        }
+        float fl = fireFlicker();
+        float3 fc = kFirePos + float3(0.08 * sin(gSeconds * 11.0), 0.15 * fl, 0.06 * cos(gSeconds * 9.0));
+        float3 of = fc - gPos;
+        float tf = dot(of, d);
+        if (tf > 0.0 && tf < best)
+        {
+            float df2 = max(0.0, dot(of, of) - tf * tf);
+            c += float3(3.0, 1.4, 0.4) * fl * exp(-df2 / 0.07);
+        }
+        for (int i = 0; i < SMOKE; ++i)
+        {
+            float age = frac(gSeconds * 0.22 + i / float(SMOKE));
+            float3 cp = kFirePos + float3(2.7 * age * age + 0.3 * sin(i * 1.7 + age * 4.0), 0.4 + age * 5.5,
+                                          0.3 * cos(i * 2.3 + age * 3.0));
+            float rad = 0.25 + age * 1.1;
+            float3 oc = cp - gPos;
+            float tc = dot(oc, d);
+            if (tc < 0.0 || tc > best) continue;
+            float d2 = max(0.0, dot(oc, oc) - tc * tc);
+            float a = exp(-d2 / (rad * rad) * 1.6) * (1.0 - age) * 0.7 * smoothstep(0.0, 0.08, age);
+            float3 sc = lerp(float3(1.2, 0.55, 0.2) * fl, float3(0.30, 0.30, 0.32), saturate(age * 4.0));
+            c = lerp(c, sc, a);
+        }
+        for (int j = 0; j < SPARKS; ++j)
+        {
+            float age = frac(gSeconds * 0.9 + j * 0.37);
+            float3 cp = kFirePos + float3(0.5 * sin(j * 12.9) * age, 2.6 * age - 0.8 * age * age, 0.5 * cos(j * 7.1) * age);
+            float3 oc = cp - gPos;
+            float tc = dot(oc, d);
+            if (tc < 0.0 || tc > best) continue;
+            float d2 = max(0.0, dot(oc, oc) - tc * tc);
+            c += float3(4.0, 2.0, 0.6) * (1.0 - age) * exp(-d2 / 0.0025);
+        }
     }
     return float3(tone(c.x), tone(c.y), tone(c.z));
 }
 
-// SyntheticScene's game3d HUD: crosshair, HUD box with glyph cells, subtitle strokes (pixel exact).
+)HLSL" R"HLSL(// SyntheticScene's game3d HUD: crosshair, HUD box with glyph cells, subtitle strokes (pixel exact).
 float3 classicHud(int x, int y, float3 c)
 {
     int w = int(gSize.x), h = int(gSize.y);
@@ -309,6 +509,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
             c += shadeSample(float(id.x) + ox, float(id.y) + oy);
         }
     c /= float(gAA * gAA);
+    if (gFx[0].z > 0.0)
+    {
+        float2 q = (float2(id.xy) + 0.5) / float2(gSize) - float2(0.64, 0.80);
+        q.x *= float(gSize.x) / float(gSize.y);
+        c += float3(1.0, 0.8, 0.5) * gFx[0].z * 1.4 * exp(-dot(q, q) * 90.0);
+    }
     if (gFx[0].x > 0.0)
     {
         float2 q = (float2(id.xy) + 0.5) / float2(gSize) * 2.0 - 1.0;
@@ -444,6 +650,8 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
         cb.walker[w][0] = o.x; cb.walker[w][1] = o.y; cb.walker[w][2] = o.z;
     }
     cb.fx[0][0] = v.damage;
+    cb.fx[0][1] = v.effects ? 1.0f : 0.0f;
+    cb.fx[0][2] = v.effects ? v.muzzle : 0.0f;
     ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* cbs = cb_.Get();
     ID3D11ShaderResourceView* srvs[2] = {primsSrv_.Get(), v.overlay};

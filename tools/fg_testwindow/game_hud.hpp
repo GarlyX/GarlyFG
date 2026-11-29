@@ -17,6 +17,8 @@ enum class HudMode { Full, Minimal, Classic, Off, Count };
 const char* hudModeId(HudMode m);    // full, minimal, classic, off
 const char* hudModeName(HudMode m);  // Turkish
 bool parseHudMode(const std::string& s, HudMode& out);
+// Muzzle flash strength (0-1) of the HUD weapon's shots at a world time (the scene's effects light it).
+float muzzleFlash(double seconds);
 
 class GameHud {
 public:

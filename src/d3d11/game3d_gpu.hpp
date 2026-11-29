@@ -24,6 +24,8 @@ public:
         int flash = 0;            // 1: white frame, 2: white 64x64 patch in the centre (fg_latency)
         uint32_t frame = 0;       // frame counter (per-frame noise)
         float damage = 0.0f;      // red damage vignette at the screen edges (0-1)
+        bool effects = false;     // burning barrel, smoke, sparks, explosions, puddles, reflections (test game)
+        float muzzle = 0.0f;      // muzzle flash (0-1, with effects)
         // UI layer composited over the scene: premultiplied RGBA8, same size as the target (nullptr = none).
         ID3D11ShaderResourceView* overlay = nullptr;
     };
