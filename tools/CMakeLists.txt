@@ -16,6 +16,12 @@ if(WIN32)
     # Animated synthetic test "game" window for live mode (capture + overlay) testing.
     garlyfg_tool(fg_testwindow)
     target_link_libraries(fg_testwindow PRIVATE winmm)  # timeBeginPeriod (also without the D3D11 backend)
+    if(GARLYFG_ENABLE_D3D11)
+        # Game-like presentation: flip-model swap chain + GPU load (GDI without the D3D11 backend).
+        target_sources(fg_testwindow PRIVATE fg_testwindow/gpu_present.cpp)
+        target_compile_definitions(fg_testwindow PRIVATE GARLYFG_TESTWINDOW_GPU)
+        target_link_libraries(fg_testwindow PRIVATE d3d11 dxgi d3dcompiler)
+    endif()
 endif()
 if(GARLYFG_ENABLE_D3D11)
     # Phase 1 measurement tools (window recording, end-to-end latency) - need live mode (D3D11)

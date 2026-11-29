@@ -2,7 +2,7 @@
 // (capture backends, multipliers, target FPS, latency modes, HDR pipeline, WARP as frame generation GPU,
 // power saver, refresh-locked pacing) and prints one summary table.
 //
-//   fg_livecheck [--seconds 6] [--fps 60] [--only wgc2,dxgi3,...] [--list]
+//   fg_livecheck [--seconds 6] [--fps 60] [--scene game3d] [--only wgc2,dxgi3,...] [--list]
 //
 // The test window is closed at the end (also on Ctrl+C). Rows that need hardware this machine may not
 // have (a real HDR monitor, a second GPU, moving the window between monitors) are listed as "kullanıcıda".
@@ -115,12 +115,13 @@ void closeTestWindow() {
     }
 }
 
-bool startTestWindow(double fps, std::string* error) {
+bool startTestWindow(double fps, const std::string& scene, std::string* error) {
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring dir(exe);
     dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
-    std::wstring cmd = L"\"" + dir + L"fg_testwindow.exe\" --fps " + std::to_wstring(static_cast<int>(fps));
+    std::wstring cmd = L"\"" + dir + L"fg_testwindow.exe\" --fps " + std::to_wstring(static_cast<int>(fps)) +
+                       L" --scene " + std::wstring(scene.begin(), scene.end());
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     std::vector<wchar_t> buf(cmd.begin(), cmd.end());
@@ -233,7 +234,7 @@ int main(int argc, char** argv) {
     tools::Args args(argc, argv);
     const auto all = scenarios();
     if (args.has("help") || args.has("list")) {
-        std::printf("fg_livecheck [--seconds 6] [--fps 60] [--only kimlik,kimlik,...] [--list]\n\nSenaryolar:\n");
+        std::printf("fg_livecheck [--seconds 6] [--fps 60] [--scene game3d] [--only kimlik,kimlik,...] [--list]\n\nSenaryolar:\n");
         for (const auto& s : all) std::printf("  %-8s %s\n", s.id, s.title);
         return 0;
     }
@@ -254,7 +255,7 @@ int main(int argc, char** argv) {
     }
     SetConsoleCtrlHandler([](DWORD) -> BOOL { g_stop = true; return TRUE; }, TRUE);
     std::string err;
-    if (!startTestWindow(fps, &err)) {
+    if (!startTestWindow(fps, args.get("scene", "game3d"), &err)) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
         return 1;
     }
