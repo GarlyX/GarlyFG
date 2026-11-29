@@ -24,7 +24,19 @@ public:
         float yaw = 0, pitch = 0;  // radians; yaw 0 looks along +z, positive yaw turns right
         float fovY = 62.0f;        // vertical field of view, degrees (~95 horizontal at 16:9)
     };
-    Camera scriptedCamera(double seconds) const;
+    // extended = false: the classic 30 s route (the CPU reference, quality gates); true: 62 s, the classic route
+    // followed by a sprint, aiming down sights (field of view zoom), jumps, crouching, a slow 360 degree pan, a
+    // circle strafe, a run along the fence and the way back (the test game).
+    Camera scriptedCamera(double seconds, bool extended = false) const;
+
+    // Named parts of the route (test game: info panel, --segment, [ / ] keys). Times in route seconds.
+    struct Segment {
+        float t0, t1;
+        const char* id;    // ASCII, for the command line
+        const char* name;  // Turkish, UTF-8
+    };
+    static const std::vector<Segment>& segments(bool extended);
+    static float routeLength(bool extended) { return extended ? 62.0f : 30.0f; }
 
     // Everything that depends on the instant and the image size, computed once per rendered image.
     struct Frame {

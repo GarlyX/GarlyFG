@@ -80,7 +80,71 @@ void scriptPos(float s, float& x, float& z) {
     z = catmull(key(i - 1).z, key(i).z, key(i + 1).z, key(i + 2).z, u);
 }
 
+// Extended route (30-62 s), after the classic loop. Positions interpolate linearly between keys (constant speed,
+// like a player holding a key) or eased (stop and go); the view eases between keys like the classic route.
+struct PosKey2 {
+    float t, x, z;
+    bool ease;  // ease from this key to the next
+};
+const PosKey2 kPos2[] = {{30, 0, -22, false},  {33, 0, -1, false},    {36, 0, -1, true},     {39, 0, 2, true},
+                         {42, -4, -0.5f, false}, {48, -4, -0.5f, false}, {54, -4, -0.5f, true}, {55, 1, 3.5f, false},
+                         {57, 14, 3.5f, false},  {59.5f, 15, -10, true}, {62, 0, -22, false}};
+const LookKey kLook2[] = {
+    {30, 0, 0},       {33, 0, -2},      {33.4f, 20, 1},   {36, 20, 1},       // sprint, then aim at the fence
+    {37, 0, -4},      {39, -30, 0},     {39.5f, -122, 0}, {41.5f, -122, 0},  // jumps, turn into the crouch walk
+    {42, 0, 0},       {48, 360, 0},                                          // slow 360 degree pan
+    {54, 0, 0},       {54.4f, 51, -2},  {55, 35, 0},      {57, 35, 0},       // (circle 48-54 is analytic)
+    {57.3f, 176, 0},  {59.5f, 176, 0},  {60, 231, 0},     {62, 360, 0}};
+constexpr float kCircleX = -4.0f, kCircleZ = 4.0f, kCircleR = 4.5f;  // around the crate at (-4, 4)
+
+void extendedPos(float l, float& x, float& z) {
+    if (l >= 48.0f && l < 54.0f) {  // circle strafe around the crate, eased start and stop
+        const float phi = 2.0f * kPi * smooth((l - 48.0f) / 6.0f);
+        x = kCircleX + kCircleR * std::sin(phi);
+        z = kCircleZ - kCircleR * std::cos(phi);
+        return;
+    }
+    constexpr int n = static_cast<int>(sizeof(kPos2) / sizeof(kPos2[0]));
+    int i = 0;
+    while (i + 2 < n && kPos2[i + 1].t <= l) ++i;
+    const PosKey2& a = kPos2[i];
+    const PosKey2& b = kPos2[i + 1];
+    float u = std::clamp((l - a.t) / (b.t - a.t), 0.0f, 1.0f);
+    if (a.ease) u = smooth(u);
+    x = mix(a.x, b.x, u);
+    z = mix(a.z, b.z, u);
+}
+
 }  // namespace
+
+const std::vector<Game3D::Segment>& Game3D::segments(bool extended) {
+    static const std::vector<Segment> classic = {
+        {0.0f, 3.5f, "walk", "Yürüyüş"},
+        {3.5f, 4.0f, "flick90", "Hızlı dönüş: sağa 90° (0.5 sn)"},
+        {4.0f, 5.0f, "walk2", "Yürüyüş"},
+        {5.0f, 5.4f, "flick125", "Hızlı dönüş: sola 125° (0.4 sn)"},
+        {5.4f, 9.0f, "strafe", "Yan adım ve yürüyüş"},
+        {9.0f, 11.0f, "pan", "Yavaş tarama"},
+        {11.0f, 12.2f, "reversals", "Hızlı sağ-sol dönüşler"},
+        {12.2f, 16.0f, "colonnade", "Revak boyunca yürüyüş"},
+        {16.0f, 18.0f, "updown", "Yukarı / aşağı bakış"},
+        {18.0f, 21.0f, "run", "Koşu ve dönüş"},
+        {21.0f, 21.5f, "flickback", "Koşarken geri dönüş (90°)"},
+        {21.5f, 30.0f, "tour", "Avlu turu"}};
+    static const std::vector<Segment> all = [] {
+        std::vector<Segment> v = classic;
+        v.insert(v.end(), {{30.0f, 33.0f, "sprint", "Düz koşu (ileri)"},
+                           {33.0f, 36.0f, "zoom", "Nişan alma: yakınlaştırma (FOV 62° → 28°)"},
+                           {36.0f, 39.0f, "jump", "Zıplama ×2"},
+                           {39.0f, 42.0f, "crouch", "Çömelerek yürüyüş"},
+                           {42.0f, 48.0f, "pan360", "Yavaş 360° tarama"},
+                           {48.0f, 54.0f, "circle", "Sandık çevresinde daire (yan adım)"},
+                           {54.0f, 57.0f, "fence", "Çit boyunca koşu"},
+                           {57.0f, 62.0f, "return", "Başa dönüş"}});
+        return v;
+    }();
+    return extended ? all : classic;
+}
 
 Game3D::Game3D(uint32_t seed) : seed_(seed) {
     sun_ = normalize(v3(-0.45f, 0.75f, 0.35f));
@@ -191,7 +255,57 @@ Vec3 Game3D::walkerOffset(int w, float seconds) const {
     return k.a + (k.b - k.a) * s;
 }
 
-Game3D::Camera Game3D::scriptedCamera(double seconds) const {
+Game3D::Camera Game3D::scriptedCamera(double seconds, bool extended) const {
+    if (extended) {
+        const float l = static_cast<float>(seconds - std::floor(seconds / 62.0) * 62.0);
+        if (l >= 30.0f) {
+            Camera c;
+            float x, z, xa, za, xb, zb;
+            extendedPos(l, x, z);
+            extendedPos(std::max(30.0f, l - 0.05f), xa, za);
+            extendedPos(std::min(61.99f, l + 0.05f), xb, zb);
+            const float speed = std::hypot(xb - xa, zb - za) / 0.1f;
+            // Jumps (36.3 s and 37.8 s, 0.75 s, 0.9 m) and crouching (39-42 s, eyes 0.6 m lower).
+            float lift = 0.0f;
+            for (float j0 : {36.3f, 37.8f})
+                if (l >= j0 && l < j0 + 0.75f) {
+                    const float u = (l - j0) / 0.75f;
+                    lift = 0.9f * 4.0f * u * (1.0f - u);
+                }
+            const float crouch = l < 39.0f || l >= 42.0f ? 0.0f
+                                 : l < 39.4f            ? smooth((l - 39.0f) / 0.4f)
+                                 : l > 41.6f            ? smooth((42.0f - l) / 0.4f)
+                                                        : 1.0f;
+            const float bob = lift > 0.0f ? 0.0f : 0.035f * std::sin(2.0f * kPi * 1.8f * l) * std::clamp(speed / 3.0f, 0.0f, 1.0f);
+            c.pos = v3(x, 1.65f - 0.6f * crouch + lift + bob, z);
+            float yaw, pitch;
+            if (l >= 48.0f && l < 54.0f) {  // circle strafe: always looking at the crate
+                yaw = -360.0f * smooth((l - 48.0f) / 6.0f);
+                pitch = -6.0f;
+            } else {
+                constexpr int n = static_cast<int>(sizeof(kLook2) / sizeof(kLook2[0]));
+                int i = 0;
+                while (i + 2 < n && kLook2[i + 1].t <= l) ++i;
+                const LookKey& a = kLook2[i];
+                const LookKey& b = kLook2[i + 1];
+                const float u = smooth(std::clamp((l - a.t) / (b.t - a.t), 0.0f, 1.0f));
+                yaw = mix(a.yaw, b.yaw, u);
+                pitch = mix(a.pitch, b.pitch, u);
+            }
+            // Aiming down sights: field of view 62 -> 28 degrees in 0.25 s, a small sway while aimed, back at 35.5 s.
+            const float zoom = l < 33.5f || l >= 35.75f ? 0.0f
+                               : l < 33.75f          ? smooth((l - 33.5f) / 0.25f)
+                               : l > 35.5f           ? smooth((35.75f - l) / 0.25f)
+                                                     : 1.0f;
+            c.fovY = mix(62.0f, 28.0f, zoom);
+            yaw += zoom * 0.4f * std::sin(2.0f * kPi * 1.3f * l);
+            pitch += zoom * 0.25f * std::sin(2.0f * kPi * 0.9f * l);
+            c.yaw = yaw * kPi / 180.0f;
+            c.pitch = pitch * kPi / 180.0f;
+            return c;
+        }
+        seconds = l;
+    }
     const float s = static_cast<float>(seconds);
     Camera c;
     float x, z;

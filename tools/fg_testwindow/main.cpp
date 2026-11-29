@@ -17,6 +17,10 @@
 //   (a 60-250 ms stall every 3-7 s, like shader compilation or streaming), varying (the frame rate follows the
 //   scene's load between 62 % and 100 % of the cap over 9 s) or single dropped frames (5 % of frames take twice as
 //   long). The world runs in real time, so a late frame shows a larger step.
+//   Camera route (game3d on the GPU): 62 s, the classic 30 s route of the CPU reference followed by a sprint, aiming
+//   down sights (zoom), jumps, crouching, a 360 degree pan, a circle strafe, a run along the fence and the way back
+//   (--route classic: only the first 30 s). Every part is named (info panel, console); [ and ] jump to the previous /
+//   next part, L loops the current one, --segment ID starts looping that part (--list-segments).
 //   --shot FILE --shot-at 2.0: save the frame shown 2 s after the start (checks without a screen capture).
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
@@ -167,6 +171,8 @@ int main(int argc, char** argv) {
                     "  --fullscreen: kenarlıksız tam ekran (F11 / Alt+Enter geçiş); pencere boyutlanabilir\n"
                     "  --vsync: dikey eşitlemeyle sun; --render-scale 1.0: çizim çözünürlüğü / pencere (0.25-2)\n"
                     "  --no-info: bilgi paneli kapalı başlar (F1)\n"
+                    "  --route classic: yalnız klasik 30 sn'lik rota (varsayılan: 62 sn, zoom / zıplama / çömelme / daire ile)\n"
+                    "  --segment ID: bu bölümü döngüyle oynat (--list-segments: bölümler); pencerede [ ] bölüm, L döngü\n"
                     "  --pacing steady|jitter|hitch|varying|drops: kare zamanlaması (sabit, titreşimli, takılmalı,\n"
                     "             değişken FPS, tek kare düşmeleri); pencerede T ile değişir\n"
                     "  --shot DOSYA [--shot-at 2.0]: başlangıçtan bu kadar sonraki kareyi BMP olarak kaydet (F12 de kaydeder)\n"
@@ -174,7 +180,15 @@ int main(int argc, char** argv) {
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
                     "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
-                    "        C serbest kamera, T kare zamanlaması, F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
+                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, F11 / Alt+Enter tam ekran,\n"
+                    "        F12 ekran görüntüsü, Esc çık\n");
+        return 0;
+    }
+    const bool extendedRoute = args.get("route") != "classic";
+    const auto& segments = Game3D::segments(extendedRoute);
+    const double routeLen = Game3D::routeLength(extendedRoute);
+    if (args.has("list-segments")) {
+        for (const auto& sg : segments) std::printf("  %-10s %5.1f-%5.1f sn  %s\n", sg.id, sg.t0, sg.t1, sg.name);
         return 0;
     }
     double fps = args.getDouble("fps", 30.0);
@@ -284,6 +298,19 @@ int main(int argc, char** argv) {
     double next = start;
     double lastLoop = start, lastPresent = 0.0;
     double worldSeconds = 3.7;  // game3d time: SyntheticScene starts its script 3.7 s in (the fast flick)
+    double camSeconds = 3.7;    // route time in [0, routeLen): jumps between parts, loops one part
+    int loopSegment = -1, shownSegment = -1;
+    if (args.has("segment")) {
+        for (size_t i = 0; i < segments.size(); ++i)
+            if (args.get("segment") == segments[i].id) loopSegment = static_cast<int>(i);
+        if (loopSegment < 0) std::fprintf(stderr, "UYARI: bilinmeyen bölüm %s (--list-segments)\n", args.get("segment").c_str());
+        else camSeconds = std::max(0.0, segments[static_cast<size_t>(loopSegment)].t0 - 0.5);
+    }
+    auto segmentAt = [&](double t) {
+        for (size_t i = 0; i < segments.size(); ++i)
+            if (t >= segments[i].t0 && t < segments[i].t1) return static_cast<int>(i);
+        return static_cast<int>(segments.size()) - 1;
+    };
     long long frame = 0, sceneFrame = 0;
     std::deque<double> intervals;  // recent present intervals (seconds), for the info panel
     double infoUpdated = 0.0;
@@ -300,7 +327,15 @@ int main(int argc, char** argv) {
         if (seconds > 0 && now - start > seconds) break;
         const double loopDt = std::min(0.25, now - lastLoop);
         lastLoop = now;
-        if (!paused) worldSeconds += loopDt;
+        if (!paused) {
+            worldSeconds += loopDt;
+            camSeconds += loopDt;
+            if (loopSegment >= 0) {  // loop one part with 0.5 s before and 0.3 s after it
+                const auto& sg = segments[static_cast<size_t>(loopSegment)];
+                if (camSeconds > std::min(routeLen, sg.t1 + 0.3)) camSeconds = std::max(0.0, sg.t0 - 0.5);
+            }
+            camSeconds = std::fmod(camSeconds, routeLen);
+        }
         if (g_toggleFullscreen) {
             g_toggleFullscreen = false;
             setFullscreen(hwnd, !g_fullscreen);
@@ -336,7 +371,12 @@ int main(int argc, char** argv) {
             } else if (k == 'C' && game) {
                 freeCam = !freeCam;
                 if (freeCam) {
+#if defined(GARLYFG_TESTWINDOW_GPU)
+                    const Game3D::Camera c = world.scriptedCamera(camSeconds, extendedRoute);
+                    pose = {c.pos.x, c.pos.y, c.pos.z, c.yaw, c.pitch};
+#else
                     pose = sc.scriptedCamera(worldSeconds);
+#endif
                     say("Kamera: serbest (WASD, Shift koş, fare bak)");
                 } else {
                     ClipCursor(nullptr);
@@ -348,6 +388,15 @@ int main(int argc, char** argv) {
                 pacing = static_cast<Pacing>((static_cast<int>(pacing) + 1) % static_cast<int>(Pacing::Count));
                 nextHitch = 0.0;
                 say(std::string("Kare zamanlaması: ") + kPacingNames[static_cast<int>(pacing)]);
+            } else if (k == VK_OEM_4 || k == VK_OEM_6) {  // [ ]: previous / next part of the route
+                const int cur = segmentAt(camSeconds), cnt = static_cast<int>(segments.size());
+                const int to = k == VK_OEM_6 ? (cur + 1) % cnt : (camSeconds - segments[static_cast<size_t>(cur)].t0 > 1.0 ? cur : (cur + cnt - 1) % cnt);
+                camSeconds = segments[static_cast<size_t>(to)].t0;
+                if (loopSegment >= 0) loopSegment = to;
+            } else if (k == 'L') {
+                loopSegment = loopSegment >= 0 ? -1 : segmentAt(camSeconds);
+                say(loopSegment >= 0 ? std::string("Bölüm döngüsü: ") + segments[static_cast<size_t>(loopSegment)].name
+                                     : std::string("Bölüm döngüsü: kapalı"));
             } else if (k == VK_F12) {
                 shotNow = true;
             } else if (k == VK_F1) {
@@ -417,7 +466,13 @@ int main(int argc, char** argv) {
         if (gpuGame) {
             Game3DGpu::View view;
             view.seconds = worldSeconds;
-            view.cam = world.scriptedCamera(worldSeconds);
+            view.cam = world.scriptedCamera(camSeconds, extendedRoute);
+            const int segment = segmentAt(camSeconds);
+            if (!freeCam && segment != shownSegment) {
+                shownSegment = segment;
+                say(fmt("> %s", segments[static_cast<size_t>(segment)].name));
+                infoDirty = true;
+            }
             if (freeCam) {
                 view.cam.pos = Vec3{pose.x, pose.y, pose.z};
                 view.cam.yaw = pose.yaw;
@@ -459,6 +514,10 @@ int main(int argc, char** argv) {
                     lines.push_back({fmt("%dx%d  ·  %s  ·  V-Sync %s", ui.width(), ui.height(),
                                          g_fullscreen ? "tam ekran" : "pencere", vsync ? "açık" : "kapalı"),
                                      0xFFFFFF});
+                    if (!freeCam)
+                        lines.push_back({fmt("Bölüm %d/%d: %s%s", segment + 1, static_cast<int>(segments.size()),
+                                             segments[static_cast<size_t>(segment)].name, loopSegment >= 0 ? "  ·  döngü" : ""),
+                                         0x9FD8FFu});
                     lines.push_back({paused ? std::string("DURAKLATILDI (P)")
                                             : freeCam ? std::string("Kamera: serbest (WASD + fare, C)")
                                                       : std::string("Kamera: senaryo (C: serbest)"),
@@ -476,8 +535,8 @@ int main(int argc, char** argv) {
                     }
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
-                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS sınırı · G GPU yükü · V V-Sync · P duraklat", smallPx, 0xB0B0B0);
-                    ui.text(x0 + pad, fy + smallLine, L"C serbest kamera · T zamanlama · F11 tam ekran · F12 görüntü · Esc",
+                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G GPU yükü · V V-Sync · P dur · T zamanlama", smallPx, 0xB0B0B0);
+                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · F11 tam ekran · F12 görüntü",
                             smallPx, 0xB0B0B0);
                 }
                 // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.
