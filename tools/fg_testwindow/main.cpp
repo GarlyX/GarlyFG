@@ -24,6 +24,8 @@
 //   --hud full|minimal|classic|off (H cycles): a game HUD (minimap rotating with the view, compass, health,
 //   stamina, ammo changing during bursts, objective distance, subtitles with an outline, hit markers, damage
 //   vignette), only crosshair + subtitles, the CPU reference's pixel HUD, or none.
+//   --night (N): a moonlit night with stars, three street lamps (one broken, flickering), lit windows (one
+//   flickering like a television) and a flashlight (F) that follows the view a little late and casts shadows.
 //   --camera X,Z,YAW[,PITCH] (metres, degrees): a fixed free camera; --world-time T: start the world at T seconds
 //   (walkers, explosions, HUD timeline) - reproducible views for screenshots and recordings.
 //   --effects on|off (E): a burning barrel with smoke, sparks and a flickering light, an explosion every 11 s,
@@ -183,6 +185,7 @@ int main(int argc, char** argv) {
                     "             CPU referansının HUD'u ya da yok; pencerede H ile değişir\n"
                     "  --effects on|off: duman, kıvılcım, ateş ışığı, patlama, su birikintisi yansımaları, cam yansıması,\n"
                     "             namlu ışığı (varsayılan açık); pencerede E ile değişir\n"
+                    "  --night: gece (ay, yıldızlar, sokak lambaları, yanan pencereler, el feneri); pencerede N gece, F fener\n"
                     "  --camera X,Z,YAW[,PITCH]: sabit serbest kamera (metre, derece); --world-time T: dünya saati T sn'den başlar\n"
                     "  --route classic: yalnız klasik 30 sn'lik rota (varsayılan: 62 sn, zoom / zıplama / çömelme / daire ile)\n"
                     "  --segment ID: bu bölümü döngüyle oynat (--list-segments: bölümler); pencerede [ ] bölüm, L döngü\n"
@@ -193,7 +196,7 @@ int main(int argc, char** argv) {
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
                     "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
-                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, H HUD, E efektler,\n"
+                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, H HUD, E efektler, N gece, F fener,\n"
                     "        F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
         return 0;
     }
@@ -285,6 +288,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "UYARI: bilinmeyen HUD %s (full, minimal, classic, off)\n", args.get("hud").c_str());
     Vec3 lastCamPos{};
     bool effects = args.get("effects", "on") != "off";
+    bool night = args.has("night"), flashlight = true;
+    Vec3 lightDir{0.0f, 0.0f, 1.0f};
 #endif
     bool showInfo = !args.has("no-info");
     Pacing pacing = Pacing::Steady;
@@ -431,6 +436,12 @@ int main(int argc, char** argv) {
             } else if (k == 'E') {
                 effects = !effects;
                 say(effects ? "Efektler: açık" : "Efektler: kapalı");
+            } else if (k == 'N') {
+                night = !night;
+                say(night ? "Gece" : "Gündüz");
+            } else if (k == 'F') {
+                flashlight = !flashlight;
+                say(flashlight ? "El feneri: açık" : "El feneri: kapalı");
 #endif
             } else if (k == VK_F12) {
                 shotNow = true;
@@ -519,6 +530,19 @@ int main(int argc, char** argv) {
             view.frame = static_cast<uint32_t>(frame);
             view.classicHud = hud == HudMode::Classic;
             view.effects = effects;
+            view.night = night;
+            view.flashlight = flashlight;
+            {
+                // The flashlight follows the view with a short lag (70 ms), like a hand-held light.
+                const Game3D::Camera& c = view.cam;
+                const Vec3 fwd{std::sin(c.yaw) * std::cos(c.pitch), std::sin(c.pitch), std::cos(c.yaw) * std::cos(c.pitch)};
+                const float k = 1.0f - std::exp(-static_cast<float>(loopDt) / 0.07f);
+                lightDir = Vec3{lightDir.x + (fwd.x - lightDir.x) * k, lightDir.y + (fwd.y - lightDir.y) * k,
+                                lightDir.z + (fwd.z - lightDir.z) * k};
+                const float l = std::sqrt(lightDir.x * lightDir.x + lightDir.y * lightDir.y + lightDir.z * lightDir.z);
+                if (l > 1e-4f) lightDir = Vec3{lightDir.x / l, lightDir.y / l, lightDir.z / l};
+                view.lightDir = lightDir;
+            }
             view.muzzle = hud == HudMode::Full ? muzzleFlash(worldSeconds) : 0.0f;
             {
                 GameHud::State hs;
@@ -567,7 +591,8 @@ int main(int argc, char** argv) {
                         lines.push_back({fmt("Bölüm %d/%d: %s%s", segment + 1, static_cast<int>(segments.size()),
                                              segments[static_cast<size_t>(segment)].name, loopSegment >= 0 ? "  ·  döngü" : ""),
                                          0x9FD8FFu});
-                    lines.push_back({std::string("HUD: ") + hudModeName(hud) + "  ·  efektler " + (effects ? "açık" : "kapalı"),
+                    lines.push_back({std::string("HUD: ") + hudModeName(hud) + "  ·  efektler " + (effects ? "açık" : "kapalı") +
+                                         (night ? std::string("  ·  gece") + (flashlight ? " + fener" : "") : std::string()),
                                      0xFFFFFFu});
                     lines.push_back({paused ? std::string("DURAKLATILDI (P)")
                                             : freeCam ? std::string("Kamera: serbest (WASD + fare, C)")
@@ -586,7 +611,7 @@ int main(int argc, char** argv) {
                     }
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
-                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G GPU yükü · V V-Sync · P dur · T zamanlama", smallPx, 0xB0B0B0);
+                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G yük · V V-Sync · P dur · T zamanlama · N gece · F fener", smallPx, 0xB0B0B0);
                     ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · E efekt · F11 · F12",
                             smallPx, 0xB0B0B0);
                 }

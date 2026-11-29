@@ -29,7 +29,7 @@ cbuffer Frame : register(b0)
     float3 gSun;   uint gSeed;
     uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch, 8 UI layer
     float4 gWalker[8];
-    float4 gFx[4];  // [0]: damage vignette, effects on, muzzle flash, night
+    float4 gFx[4];  // [0]: damage vignette, effects on, muzzle flash, night; [1]: flashlight direction, on
 };
 
 #define MAX_PRIMS 256
@@ -102,8 +102,35 @@ bool shadowed(float3 p)
     return false;
 }
 
+// Night (gFx[0].w): a dark sky with stars fixed to directions (a few twinkle) and the moon (gSun holds its
+// direction at night, so the moon casts the shadows); clouds hide the stars.
+float3 nightSky(float3 d)
+{
+    float up = sqrt(max(d.y, 0.0));
+    float3 c = lerp(float3(0.025, 0.03, 0.05), float3(0.004, 0.006, 0.016), up);
+    if (d.y > 0.0)
+    {
+        float2 g = float2(atan2(d.x, d.z), asin(saturate(d.y))) * (180.0 / 3.14159265);
+        float h = hashF(int(floor(g.x)), int(floor(g.y)), gSeed + 50);
+        if (h > 0.985)
+        {
+            float2 f = frac(g) - 0.5;
+            float tw = 0.7 + 0.3 * sin(gSeconds * (3.0 + h * 40.0) + h * 100.0);
+            c += (h - 0.985) / 0.015 * 0.9 * tw * exp(-dot(f, f) * 40.0);
+        }
+        float u = d.x / max(d.y, 0.02) * 0.6 + 0.02 * gSeconds, v = d.z / max(d.y, 0.02) * 0.6;
+        float cl = 0.65 * noise(u, v, gSeed + 11) + 0.35 * noise(u * 3.1, v * 3.1, gSeed + 12);
+        float cover = smooth1(clamp((cl - 0.55) / 0.25, 0.0, 1.0)) * min(1.0, d.y * 4.0);
+        c = lerp(c, float3(0.05, 0.055, 0.07), cover);
+    }
+    float m = max(0.0, dot(d, gSun));
+    c += (m > 0.9993 ? float3(1.6, 1.6, 1.5) : float3(0, 0, 0)) + pow(m, 64.0) * float3(0.05, 0.06, 0.09);
+    return c;
+}
+
 float3 sky(float3 d)
 {
+    if (gFx[0].w > 0.5) return nightSky(d);
     float up = sqrt(max(d.y, 0.0));
     float3 c = float3(lerp(0.62, 0.16, up), lerp(0.70, 0.34, up), lerp(0.80, 0.72, up));
     if (d.y > 0.02)
@@ -251,7 +278,15 @@ bool hitBox(float3 lo, float3 hi, float3 o, float3 d, float3 inv, float tMax, ou
     return true;
 }
 
-// Closest hit: ground (-1), a primitive (>= 0), the fire barrel (-3, effects only); -2 nothing.
+// Night: three street lamps (lamp 1 is broken and flickers), a flashlight held at the camera's side.
+static const float3 kLamps[3] = {float3(-7.0, 3.4, -2.0), float3(12.0, 3.4, -6.0), float3(3.0, 3.4, 15.0)};
+float lampLevel(int k)
+{
+    return k == 1 ? 0.1 + 0.9 * step(0.3, noise(gSeconds * 7.0, 3.0, gSeed + 70)) : 1.0;
+}
+
+// Closest hit: ground (-1), a primitive (>= 0), the fire barrel (-3, effects only), a lamp post (-4) or lamp
+// head (-5, night only); -2 nothing.
 void traceScene(float3 o, float3 d, float3 inv, bool fx, out float best, out int hitPrim, out float3 hitN)
 {
     best = 1e30;
@@ -285,6 +320,27 @@ void traceScene(float3 o, float3 d, float3 inv, bool fx, out float best, out int
             hitN = n;
         }
     }
+    if (gFx[0].w > 0.5)
+    {
+        for (int k = 0; k < 3; ++k)
+        {
+            float3 b = float3(kLamps[k].x, 0.0, kLamps[k].z);
+            float t;
+            float3 n;
+            if (hitBox(b - float3(0.07, 0.0, 0.07), b + float3(0.07, 3.5, 0.07), o, d, inv, best, t, n))
+            {
+                best = t;
+                hitPrim = -4;
+                hitN = n;
+            }
+            if (hitBox(b + float3(-0.22, 3.5, -0.22), b + float3(0.22, 3.75, 0.22), o, d, inv, best, t, n))
+            {
+                best = t;
+                hitPrim = -5 - k;  // -5, -6, -7: which lamp
+                hitN = n;
+            }
+        }
+    }
 }
 
 float3 invDir(float3 d)
@@ -292,15 +348,70 @@ float3 invDir(float3 d)
     return 1.0 / float3(abs(d.x) > 1e-7 ? d.x : 1e-7, abs(d.y) > 1e-7 ? d.y : 1e-7, abs(d.z) > 1e-7 ? d.z : 1e-7);
 }
 
+float3 nightLights(float3 p, float3 n)
+{
+    float3 l = float3(0, 0, 0);
+    for (int k = 0; k < 3; ++k)
+    {
+        float3 L = kLamps[k] - p;
+        float d2 = dot(L, L);
+        float dl = sqrt(d2);
+        l += float3(1.0, 0.78, 0.45) * lampLevel(k) * 12.0 * max(0.0, dot(n, L / dl)) / (1.0 + d2);
+    }
+    if (gFx[1].w > 0.5)
+    {
+        // Flashlight: a cone with rings, following the view a little late (gFx[1].xyz), with shadows.
+        float3 o = gPos + gRight * 0.22 - gUp * 0.18;
+        float3 L = o - p;
+        float d2 = dot(L, L);
+        float dl = sqrt(d2);
+        float3 Ln = L / dl;
+        float cosA = dot(-Ln, gFx[1].xyz);
+        float cone = smoothstep(0.86, 0.97, cosA);
+        if (cone > 0.0)
+        {
+            float ring = 0.85 + 0.15 * sin(acos(saturate(cosA)) * 140.0);
+            float vis = 1.0;
+            float3 inv = invDir(Ln);
+            float t;
+            float3 nn;
+            for (uint i = 0; i < gPrimCount; ++i)
+                if (intersectPrim(i, p + n * 0.01, Ln, inv, dl, t, nn))
+                {
+                    vis = 0.0;
+                    break;
+                }
+            l += float3(1.0, 0.95, 0.85) * 30.0 * cone * ring * vis * max(0.0, dot(n, Ln)) / (1.0 + d2);
+        }
+    }
+    return l;
+}
+
+// Lit windows at night (warm, 30 % of them; one in thirty flickers like a television).
+float3 windowGlow(int prim, float3 p, float3 n)
+{
+    float u = abs(n.x) > 0.5 ? p.z : p.x;
+    float h = hashF(int(floor(u / 3.0)), int(floor(p.y / 3.5)), sP[prim].seed + 7);
+    if (h < 0.7) return float3(0, 0, 0);
+    float flick = h > 0.97 ? 0.3 + 0.7 * noise(gSeconds * 9.0, h * 50.0, gSeed + 60) : 1.0;
+    return float3(1.0, 0.62, 0.28) * (0.5 + 0.8 * (h - 0.7) / 0.3) * flick;
+}
+
 // Lit surface colour (linear, before fog) at a hit; `lit` returns the sun term.
 float3 shadeHit(int hitPrim, float3 p, float3 n, float3 d, bool fx, out float lit, out bool glass)
 {
     float3 a;
-    if (hitPrim == -3)
+    lit = 0.0;
+    if (hitPrim <= -5)  // lamp head: emissive
+    {
+        glass = false;
+        return float3(3.0, 2.4, 1.5) * lampLevel(-5 - hitPrim);
+    }
+    if (hitPrim == -3 || hitPrim == -4)
     {
         glass = false;
         float k = 0.8 + 0.4 * noise(p.x * 6.0 + p.z * 6.0, p.y * 6.0, gSeed + 30);
-        a = float3(0.20, 0.15, 0.12) * k;
+        a = (hitPrim == -3 ? float3(0.20, 0.15, 0.12) : float3(0.12, 0.13, 0.14)) * k;
     }
     else
     {
@@ -310,7 +421,14 @@ float3 shadeHit(int hitPrim, float3 p, float3 n, float3 d, bool fx, out float li
     lit = ndl > 0.0 && !shadowed(p + n * 0.01) ? ndl : 0.0;
     float amb = 0.20 + 0.10 * n.y;
     float3 light = amb * float3(0.85, 0.92, 1.10) + 1.15 * lit * float3(1.0, 0.95, 0.85);
-    if (!fx) return a * light;
+    bool night = gFx[0].w > 0.5;
+    if (night) light = amb * float3(0.02, 0.025, 0.045) + 1.15 * lit * float3(0.05, 0.065, 0.11) + nightLights(p, n);
+    if (!fx)
+    {
+        float3 cc = a * light;
+        if (night && glass) cc += windowGlow(hitPrim, p, n);
+        return cc;
+    }
     float3 L = kFirePos - p;
     float dl = length(L);
     light += float3(1.0, 0.55, 0.2) * fireFlicker() * 2.2 * max(0.0, dot(n, L / dl)) / (1.0 + dl * dl);
@@ -329,18 +447,22 @@ float3 shadeHit(int hitPrim, float3 p, float3 n, float3 d, bool fx, out float li
         light += float3(1.0, 0.75, 0.4) * gFx[0].z * 3.0 * max(0.0, dot(n, Lm / dm)) / (1.0 + 0.5 * dm * dm);
     }
     float3 c = a * light;
-    bool metal = hitPrim == -3 || (hitPrim >= 0 && sP[hitPrim].material == 4);
-    if (metal) c += 0.9 * pow(max(dot(n, normalize(gSun - d)), 0.0), 60.0) * lit * float3(1.0, 0.95, 0.85);
+    bool metal = hitPrim == -3 || hitPrim == -4 || (hitPrim >= 0 && sP[hitPrim].material == 4);
+    if (metal) c += 0.9 * pow(max(dot(n, normalize(gSun - d)), 0.0), 60.0) * lit * (night ? float3(0.1, 0.13, 0.22) : float3(1.0, 0.95, 0.85));
     if (glass)
     {
         float3 r = reflect(d, n);
         float f = 0.25 + 0.55 * pow(1.0 - saturate(dot(-d, n)), 3.0);
         c = lerp(c, sky(r), f);
+        if (night) c += windowGlow(hitPrim, p, n);
     }
     return c;
 }
 
-float3 fogged(float3 c, float dist) { return lerp(c, float3(0.62, 0.70, 0.80), 1.0 - exp(-dist / 240.0)); }
+float3 fogged(float3 c, float dist)
+{
+    return lerp(c, gFx[0].w > 0.5 ? float3(0.02, 0.025, 0.04) : float3(0.62, 0.70, 0.80), 1.0 - exp(-dist / 240.0));
+}
 
 float puddleMask(float3 p)
 {
@@ -449,6 +571,18 @@ float3 shadeSample(float px, float py)
             float d2 = max(0.0, dot(oc, oc) - tc * tc);
             c += float3(4.0, 2.0, 0.6) * (1.0 - age) * exp(-d2 / 0.0025);
         }
+    }
+    if (gFx[0].w > 0.5)
+    {
+        for (int k = 0; k < 3; ++k)  // halos around the lamps (light in the air)
+        {
+            float3 oc = kLamps[k] + float3(0, 0.25, 0) - gPos;
+            float tc = dot(oc, d);
+            if (tc < 0.0 || tc > best) continue;
+            float d2 = max(0.0, dot(oc, oc) - tc * tc);
+            c += float3(1.0, 0.75, 0.4) * lampLevel(k) * 0.35 * exp(-d2 / 0.5);
+        }
+        c *= 2.0;  // night exposure
     }
     return float3(tone(c.x), tone(c.y), tone(c.z));
 }
@@ -638,7 +772,9 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
     cb.tanY = std::tan(0.5f * cam.fovY * kPi / 180.0f);
     cb.tanX = cb.tanY * static_cast<float>(width) / static_cast<float>(height);
     cb.primCount = primCount_;
-    const Vec3 sun = scene_->sun();
+    // At night the moon takes the sun's place (direction for light, shadows and the sky).
+    const float ml = std::sqrt(0.35f * 0.35f + 0.55f * 0.55f + 0.6f * 0.6f);
+    const Vec3 sun = v.night ? Vec3{0.35f / ml, 0.55f / ml, -0.6f / ml} : scene_->sun();
     cb.sun[0] = sun.x; cb.sun[1] = sun.y; cb.sun[2] = sun.z;
     cb.seed = scene_->seed();
     cb.size[0] = static_cast<uint32_t>(width);
@@ -652,6 +788,11 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
     cb.fx[0][0] = v.damage;
     cb.fx[0][1] = v.effects ? 1.0f : 0.0f;
     cb.fx[0][2] = v.effects ? v.muzzle : 0.0f;
+    cb.fx[0][3] = v.night ? 1.0f : 0.0f;
+    cb.fx[1][0] = v.lightDir.x;
+    cb.fx[1][1] = v.lightDir.y;
+    cb.fx[1][2] = v.lightDir.z;
+    cb.fx[1][3] = v.night && v.flashlight ? 1.0f : 0.0f;
     ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* cbs = cb_.Get();
     ID3D11ShaderResourceView* srvs[2] = {primsSrv_.Get(), v.overlay};

@@ -26,6 +26,9 @@ public:
         float damage = 0.0f;      // red damage vignette at the screen edges (0-1)
         bool effects = false;     // burning barrel, smoke, sparks, explosions, puddles, reflections (test game)
         float muzzle = 0.0f;      // muzzle flash (0-1, with effects)
+        bool night = false;       // moonlit night, stars, street lamps, lit windows
+        bool flashlight = false;  // night: a flashlight cone along lightDir from the camera's side
+        Vec3 lightDir{0.0f, 0.0f, 1.0f};
         // UI layer composited over the scene: premultiplied RGBA8, same size as the target (nullptr = none).
         ID3D11ShaderResourceView* overlay = nullptr;
     };
