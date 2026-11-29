@@ -422,13 +422,23 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
-    // Auto latency: interpolation waits for the next real frame, so its latency grows with the game's frame interval
-    // (The Last of Us Part I at 31 FPS, "Ekrana uyarla": 40 ms to the display; with extrapolation 5 ms at the same
-    // output). Auto starts interpolating and switches to extrapolation while the game is slow, back when it is fast.
-    bool extrapolating = cfg.latency == LatencyMode::Ultra;
+    // Latency budget (every mode except Ultra, which always extrapolates): interpolation waits for the next real
+    // frame, so it holds each real frame for (1 - 1/ratio) of the game's frame interval (The Last of Us Part I at
+    // 38 FPS, 2x: 15 ms, 19 ms to the display; 3x: 22 / 30 ms). That cannot fit 10 ms below ~70 FPS, extrapolation
+    // can (5-9 ms to the display). So a session starts extrapolating and interpolates only while the game is fast
+    // enough for interpolation to stay inside the budget. GARLYFG_NO_LATENCY_BUDGET=1 keeps interpolation (A/B).
+    constexpr double kLatencyBudgetMs = 10.0;
+    const char* noBudgetEnv = std::getenv("GARLYFG_NO_LATENCY_BUDGET");
+    const bool latencyBudget = cfg.latency != LatencyMode::Ultra && !(noBudgetEnv && noBudgetEnv[0] == '1');
+    bool extrapolating = cfg.latency == LatencyMode::Ultra || latencyBudget;
+    double displayOverheadMs = 5.0;  // present -> shown, learned from the display statistics
     int slowWindows = 0, fastWindows = 0;
     const float userFallback = s.fallbackStrength;
     pacer.setExtrapolate(extrapolating);
+    if (latencyBudget) {  // starts extrapolating: same fallback as after a switch (see below)
+        s.fallbackStrength = std::max(userFallback, 0.5f);
+        fg.setFallbackStrength(s.fallbackStrength);
+    }
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     // Half refresh while the GPU is full ("Ekrana uyarla" only): at 200 Hz each frame has 5 ms, and with the game
     // saturating the GPU Present alone took 3-4 ms, so frames kept slipping to the next refresh (The Last of Us
@@ -500,6 +510,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         ++windowPresents;
     };
 
+    // A real frame that arrived while predicted frames of the previous one were still waiting (see the slot loop).
+    live::WgcCapture::Frame pendingFrame;
+    bool havePending = false;
     Restart restart = Restart::None;
     const HMONITOR startMonitor = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
     const double sessionStart = nowSeconds();
@@ -544,8 +557,12 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         live::WgcCapture::Frame frame;
         Timer acq;
         phase = "capture.acquire";
-        const bool got = capture.acquire(frame, 50);
-        if (got) {
+        const bool fromPending = havePending;
+        if (havePending) frame = pendingFrame;
+        havePending = false;
+        pendingFrame = {};
+        const bool got = fromPending || capture.acquire(frame, 50);
+        if (got && !fromPending) {
             acquireSum += acq.ms();
             ++acquireCount;
         }
@@ -589,7 +606,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         Timer proc;
         phase = "fg.pushTexture";
         fg.pushTexture(frame.texture.Get());
-        const double processing = proc.seconds();
+        // From the capture timestamp: a frame picked up late (the loop was still presenting) is ready only now.
+        const double processing = std::max(proc.seconds(), nowSeconds() - arrival);
         if (!sample) {  // sampled frames wait for the GPU; only the asynchronous hand-off is the push cost
             pushSum += processing * 1000.0;
             ++pushCount;
@@ -623,6 +641,18 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 overlay.draw(fg.newestFrameSRV());
             }
             phase = "overlay.draw / bekleme";
+            // Extrapolating, the slots after the real frame only predict ahead of it: when the next real frame comes
+            // in meanwhile, it is shown at once and the rest of the prediction is dropped. Waiting for the queue to
+            // drain held it back by up to a game frame (The Last of Us, uneven 30-40 FPS: 10.9-15.6 ms p90 to the
+            // display).
+            const double left = slot.time - nowSeconds();
+            if (generated && extrapolating && left > 0.003) {
+                phase = "capture.acquire (tahmin sırasında)";
+                if (capture.acquire(pendingFrame, static_cast<int>((left - 0.002) * 1000.0))) {
+                    havePending = true;
+                    break;
+                }
+            }
             waitUntil(slot.time, stop);
             presentFrame(overlay.visible(), generated ? -1.0 : arrival);
         }
@@ -697,9 +727,14 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             // Interpolation waits for the next real frame, so its latency grows with the game's frame interval: The
             // Last of Us Part I at 33 FPS gave 44-51 ms with "Ekrana uyarla" + Düşük, 7.5-9.7 ms with Ultra.
             const double shownLatency = std::max(stats.displayLatencyMs, stats.latencyMs);  // display stats can be missing
-            if (cfg.latency == LatencyMode::Auto && stats.captureFps > 1.0) {
+            if (latencyBudget && stats.captureFps > 1.0) {
+                if (stats.displayLatencyMs > 0.0)
+                    displayOverheadMs += (std::max(0.0, stats.displayLatencyMs - stats.latencyMs) - displayOverheadMs) * 0.3;
+                // What interpolation would cost now: the hold plus ~1 ms of work plus the way to the display.
+                const double interpLatency =
+                    (1.0 - 1.0 / std::max(1.0, stats.ratio)) * 1000.0 / stats.captureFps + 1.0 + displayOverheadMs;
                 if (!extrapolating) {
-                    slowWindows = (shownLatency > 30.0 || stats.captureFps < 40.0) ? slowWindows + 1 : 0;
+                    slowWindows = (shownLatency > kLatencyBudgetMs || interpLatency > kLatencyBudgetMs) ? slowWindows + 1 : 0;
                     if (slowWindows >= 2) {
                         extrapolating = true;
                         pacer.setExtrapolate(true);
@@ -710,7 +745,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                         fastWindows = 0;
                     }
                 } else {
-                    fastWindows = stats.captureFps > 55.0 ? fastWindows + 1 : 0;
+                    fastWindows = interpLatency < 0.8 * kLatencyBudgetMs ? fastWindows + 1 : 0;
                     if (fastWindows >= 5) {
                         extrapolating = false;
                         pacer.setExtrapolate(false);
@@ -721,7 +756,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 }
             }
             stats.extrapolating = extrapolating;
-            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && cfg.latency != LatencyMode::Auto &&
+            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && !latencyBudget &&
                 shownLatency > 30.0) {
                 char b[256];
                 std::snprintf(b, sizeof(b),

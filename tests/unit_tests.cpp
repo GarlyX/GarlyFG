@@ -239,6 +239,19 @@ GFG_TEST("pacer: extrapolate lowers real latency") {
     GFG_CHECK(interpolation.queueLatency() - extrapolation.queueLatency() > 0.008);
 }
 
+GFG_TEST("pacer: extrapolation shows an early real frame at once") {
+    FramePacer p(3);
+    p.setExtrapolate(true);
+    std::vector<PresentSlot> s;
+    double t = 1.0;
+    for (int i = 0; i < 60; ++i) {
+        t += (i % 2) ? 0.040 : 0.020;  // uneven 33 FPS game
+        p.onRealFrame(t, 0.001, s);
+        GFG_CHECK_NEAR(s.front().time, t + 0.001, 1e-9);
+        GFG_CHECK_NEAR(p.queueLatency(), 0.001, 1e-9);
+    }
+}
+
 GFG_TEST("pacer: invalid display period") {
     FramePacer p(2);
     p.setDisplay(0.0, 1.0, true);

@@ -102,6 +102,9 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
     if (start > ready) start -= (start - ready) * latencyBias_;
     const double span = adaptive() ? procInterval_ : interval_;
     if (start - ready > 1.5 * span) start = ready + span;
+    // Extrapolating, the real frame is shown as soon as it is ready and the predicted frames follow it: holding it
+    // for an even cadence cost up to half a game frame (The Last of Us, uneven 27-34 FPS: 14-20 ms to the display).
+    if (extrapolate_) start = ready;
     if (adaptive()) emitTarget(start, ready, slots);
     else emitFixed(start, slots);
     nextSlot_ = start + (adaptive() ? procInterval_ : interval_);
