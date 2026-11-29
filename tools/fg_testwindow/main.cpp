@@ -26,6 +26,9 @@
 //   vignette), only crosshair + subtitles, the CPU reference's pixel HUD, or none.
 //   --night (N): a moonlit night with stars, three street lamps (one broken, flickering), lit windows (one
 //   flickering like a television) and a flashlight (F) that follows the view a little late and casts shadows.
+//   --post off|film|full (B cycles): game post-processing over the scene, under the HUD: film = film grain that
+//   changes every frame, vignette and chromatic aberration; full = film + camera motion blur (4 sample times per
+//   pixel across a 180 degree shutter).
 //   --camera X,Z,YAW[,PITCH] (metres, degrees): a fixed free camera; --world-time T: start the world at T seconds
 //   (walkers, explosions, HUD timeline) - reproducible views for screenshots and recordings.
 //   --effects on|off (E): a burning barrel with smoke, sparks and a flickering light, an explosion every 11 s,
@@ -186,6 +189,8 @@ int main(int argc, char** argv) {
                     "  --effects on|off: duman, kıvılcım, ateş ışığı, patlama, su birikintisi yansımaları, cam yansıması,\n"
                     "             namlu ışığı (varsayılan açık); pencerede E ile değişir\n"
                     "  --night: gece (ay, yıldızlar, sokak lambaları, yanan pencereler, el feneri); pencerede N gece, F fener\n"
+                    "  --post off|film|full: son işlem: film (film greni, vinyet, renk sapması), full (+ hareket bulanıklığı);\n"
+                    "             pencerede B ile değişir\n"
                     "  --camera X,Z,YAW[,PITCH]: sabit serbest kamera (metre, derece); --world-time T: dünya saati T sn'den başlar\n"
                     "  --route classic: yalnız klasik 30 sn'lik rota (varsayılan: 62 sn, zoom / zıplama / çömelme / daire ile)\n"
                     "  --segment ID: bu bölümü döngüyle oynat (--list-segments: bölümler); pencerede [ ] bölüm, L döngü\n"
@@ -196,7 +201,7 @@ int main(int argc, char** argv) {
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
                     "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
-                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, H HUD, E efektler, N gece, F fener,\n"
+                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, H HUD, E efektler, N gece, F fener, B son işlem,\n"
                     "        F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
         return 0;
     }
@@ -289,6 +294,10 @@ int main(int argc, char** argv) {
     Vec3 lastCamPos{};
     bool effects = args.get("effects", "on") != "off";
     bool night = args.has("night"), flashlight = true;
+    int post = args.get("post") == "film" ? 1 : args.get("post") == "full" ? 2 : 0;  // off, film, full
+    const char* const postNames[] = {"kapalı", "film (gren, vinyet, renk sapması)", "film + hareket bulanıklığı"};
+    Game3D::Camera lastViewCam;
+    bool haveLastCam = false;
     Vec3 lightDir{0.0f, 0.0f, 1.0f};
 #endif
     bool showInfo = !args.has("no-info");
@@ -436,6 +445,9 @@ int main(int argc, char** argv) {
             } else if (k == 'E') {
                 effects = !effects;
                 say(effects ? "Efektler: açık" : "Efektler: kapalı");
+            } else if (k == 'B') {
+                post = (post + 1) % 3;
+                say(std::string("Son işlem: ") + postNames[post]);
             } else if (k == 'N') {
                 night = !night;
                 say(night ? "Gece" : "Gündüz");
@@ -531,6 +543,19 @@ int main(int argc, char** argv) {
             view.classicHud = hud == HudMode::Classic;
             view.effects = effects;
             view.night = night;
+            view.grain = view.vignette = view.chromatic = post >= 1;
+            if (post == 2 && haveLastCam) {
+                // No blur across a jump (route part change, loop): more than 2 m or 60 degrees in one frame.
+                const float dx = view.cam.pos.x - lastViewCam.pos.x, dy = view.cam.pos.y - lastViewCam.pos.y,
+                            dz = view.cam.pos.z - lastViewCam.pos.z;
+                const float dyaw = std::fabs(std::remainder(view.cam.yaw - lastViewCam.yaw, 6.2831853f));
+                if (dx * dx + dy * dy + dz * dz < 4.0f && dyaw < 1.05f) {
+                    view.motionBlur = 0.5f;
+                    view.prevCam = lastViewCam;
+                }
+            }
+            lastViewCam = view.cam;
+            haveLastCam = true;
             view.flashlight = flashlight;
             {
                 // The flashlight follows the view with a short lag (70 ms), like a hand-held light.
@@ -594,6 +619,7 @@ int main(int argc, char** argv) {
                     lines.push_back({std::string("HUD: ") + hudModeName(hud) + "  ·  efektler " + (effects ? "açık" : "kapalı") +
                                          (night ? std::string("  ·  gece") + (flashlight ? " + fener" : "") : std::string()),
                                      0xFFFFFFu});
+                    lines.push_back({std::string("Son işlem: ") + postNames[post], 0xFFFFFFu});
                     lines.push_back({paused ? std::string("DURAKLATILDI (P)")
                                             : freeCam ? std::string("Kamera: serbest (WASD + fare, C)")
                                                       : std::string("Kamera: senaryo (C: serbest)"),
@@ -612,7 +638,7 @@ int main(int argc, char** argv) {
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
                     ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G yük · V V-Sync · P dur · T zamanlama · N gece · F fener", smallPx, 0xB0B0B0);
-                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · E efekt · F11 · F12",
+                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · E efekt · B son işlem · F11 · F12",
                             smallPx, 0xB0B0B0);
                 }
                 // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.

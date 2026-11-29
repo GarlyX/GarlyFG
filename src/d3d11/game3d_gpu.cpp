@@ -29,8 +29,15 @@ cbuffer Frame : register(b0)
     float3 gSun;   uint gSeed;
     uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch, 8 UI layer
     float4 gWalker[8];
-    float4 gFx[4];  // [0]: damage vignette, effects on, muzzle flash, night; [1]: flashlight direction, on
+    float4 gFx[4];  // [0]: damage vignette, effects on, muzzle flash, night; [1]: flashlight direction, on;
+                    // [2]: motion blur shutter (share of the frame), film grain, vignette, chromatic aberration;
+                    // [3].x: frame counter
+    float4 gPrev[4];  // previous frame's camera: position, forward, right, up (motion blur)
 };
+Texture2D<float4> gScene : register(t2);  // post pass: the toned scene of the first pass
+
+// The camera of the current sample: the frame's camera, or with motion blur one between the previous and this one.
+static float3 vPos, vFwd, vRight, vUp;
 
 #define MAX_PRIMS 256
 groupshared Prim sP[MAX_PRIMS];
@@ -361,7 +368,7 @@ float3 nightLights(float3 p, float3 n)
     if (gFx[1].w > 0.5)
     {
         // Flashlight: a cone with rings, following the view a little late (gFx[1].xyz), with shadows.
-        float3 o = gPos + gRight * 0.22 - gUp * 0.18;
+        float3 o = vPos + vRight * 0.22 - vUp * 0.18;
         float3 L = o - p;
         float d2 = dot(L, L);
         float dl = sqrt(d2);
@@ -441,7 +448,7 @@ float3 shadeHit(int hitPrim, float3 p, float3 n, float3 d, bool fx, out float li
     }
     if (gFx[0].z > 0.0)
     {
-        float3 mp = gPos + gRight * 0.25 - gUp * 0.15 + gFwd * 0.6;
+        float3 mp = vPos + vRight * 0.25 - vUp * 0.15 + vFwd * 0.6;
         float3 Lm = mp - p;
         float dm = length(Lm);
         light += float3(1.0, 0.75, 0.4) * gFx[0].z * 3.0 * max(0.0, dot(n, Lm / dm)) / (1.0 + 0.5 * dm * dm);
@@ -475,13 +482,13 @@ float3 shadeSample(float px, float py)
 {
     float nx = (px + 0.5) / gSize.x * 2.0 - 1.0;
     float ny = 1.0 - (py + 0.5) / gSize.y * 2.0;
-    float3 d = normalize(gFwd + gRight * (nx * gTanX) + gUp * (ny * gTanY));
+    float3 d = normalize(vFwd + vRight * (nx * gTanX) + vUp * (ny * gTanY));
     float3 inv = invDir(d);
     bool fx = gFx[0].y > 0.5;
     float best;
     int hitPrim;
     float3 hitN;
-    traceScene(gPos, d, inv, fx, best, hitPrim, hitN);
+    traceScene(vPos, d, inv, fx, best, hitPrim, hitN);
     float3 c;
     if (hitPrim == -2)
     {
@@ -489,7 +496,7 @@ float3 shadeSample(float px, float py)
     }
     else
     {
-        float3 p = gPos + d * best;
+        float3 p = vPos + d * best;
         float lit;
         bool glass;
         c = shadeHit(hitPrim, p, hitN, d, fx, lit, glass);
@@ -528,7 +535,7 @@ float3 shadeSample(float px, float py)
         float3 b = boom();
         if (b.z > 0.0)
         {
-            float3 oc = kBoomPos - gPos;
+            float3 oc = kBoomPos - vPos;
             float tc = dot(oc, d);
             if (tc > 0.0 && tc < best)
             {
@@ -540,7 +547,7 @@ float3 shadeSample(float px, float py)
         }
         float fl = fireFlicker();
         float3 fc = kFirePos + float3(0.08 * sin(gSeconds * 11.0), 0.15 * fl, 0.06 * cos(gSeconds * 9.0));
-        float3 of = fc - gPos;
+        float3 of = fc - vPos;
         float tf = dot(of, d);
         if (tf > 0.0 && tf < best)
         {
@@ -553,7 +560,7 @@ float3 shadeSample(float px, float py)
             float3 cp = kFirePos + float3(2.7 * age * age + 0.3 * sin(i * 1.7 + age * 4.0), 0.4 + age * 5.5,
                                           0.3 * cos(i * 2.3 + age * 3.0));
             float rad = 0.25 + age * 1.1;
-            float3 oc = cp - gPos;
+            float3 oc = cp - vPos;
             float tc = dot(oc, d);
             if (tc < 0.0 || tc > best) continue;
             float d2 = max(0.0, dot(oc, oc) - tc * tc);
@@ -565,7 +572,7 @@ float3 shadeSample(float px, float py)
         {
             float age = frac(gSeconds * 0.9 + j * 0.37);
             float3 cp = kFirePos + float3(0.5 * sin(j * 12.9) * age, 2.6 * age - 0.8 * age * age, 0.5 * cos(j * 7.1) * age);
-            float3 oc = cp - gPos;
+            float3 oc = cp - vPos;
             float tc = dot(oc, d);
             if (tc < 0.0 || tc > best) continue;
             float d2 = max(0.0, dot(oc, oc) - tc * tc);
@@ -576,7 +583,7 @@ float3 shadeSample(float px, float py)
     {
         for (int k = 0; k < 3; ++k)  // halos around the lamps (light in the air)
         {
-            float3 oc = kLamps[k] + float3(0, 0.25, 0) - gPos;
+            float3 oc = kLamps[k] + float3(0, 0.25, 0) - vPos;
             float tc = dot(oc, d);
             if (tc < 0.0 || tc > best) continue;
             float d2 = max(0.0, dot(oc, oc) - tc * tc);
@@ -629,26 +636,49 @@ float3 classicHud(int x, int y, float3 c)
     return c;
 }
 
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+// Scene colour of a pixel (toned): n x n samples, with motion blur 4 sample times per pixel across the shutter.
+float3 sceneColor(uint3 id)
 {
-    for (uint k = gi; k < gPrimCount; k += 64) sP[k] = gPrims[k];
-    GroupMemoryBarrierWithGroupSync();
-    if (id.x >= gSize.x || id.y >= gSize.y) return;
+    uint blur = gFx[2].x > 0.0 ? 4u : 1u;
+    float jitter = blur > 1 ? hashF(int(id.x), int(id.y), gSeed + uint(gFx[3].x) * 7919u) : 0.0;
     float3 c = float3(0, 0, 0);
-    for (uint sy = 0; sy < gAA; ++sy)
-        for (uint sx = 0; sx < gAA; ++sx)
+    for (uint b = 0; b < blur; ++b)
+    {
+        if (blur == 1)
         {
-            float ox = (sx + 0.5) / gAA - 0.5, oy = (sy + 0.5) / gAA - 0.5;
-            c += shadeSample(float(id.x) + ox, float(id.y) + oy);
+            vPos = gPos;
+            vFwd = gFwd;
+            vRight = gRight;
+            vUp = gUp;
         }
-    c /= float(gAA * gAA);
+        else
+        {
+            float f = gFx[2].x * (b + jitter) / float(blur);  // share of the way back to the previous camera
+            vPos = lerp(gPos, gPrev[0].xyz, f);
+            vFwd = normalize(lerp(gFwd, gPrev[1].xyz, f));
+            vRight = normalize(lerp(gRight, gPrev[2].xyz, f));
+            vUp = normalize(lerp(gUp, gPrev[3].xyz, f));
+        }
+        for (uint sy = 0; sy < gAA; ++sy)
+            for (uint sx = 0; sx < gAA; ++sx)
+            {
+                float ox = (sx + 0.5) / gAA - 0.5, oy = (sy + 0.5) / gAA - 0.5;
+                c += shadeSample(float(id.x) + ox, float(id.y) + oy);
+            }
+    }
+    c /= float(gAA * gAA * blur);
     if (gFx[0].z > 0.0)
     {
         float2 q = (float2(id.xy) + 0.5) / float2(gSize) - float2(0.64, 0.80);
         q.x *= float(gSize.x) / float(gSize.y);
         c += float3(1.0, 0.8, 0.5) * gFx[0].z * 1.4 * exp(-dot(q, q) * 90.0);
     }
+    return c;
+}
+
+// Over the (post-processed) scene: damage vignette, HUD, UI layer, latency flashes.
+float3 finish(uint3 id, float3 c)
+{
     if (gFx[0].x > 0.0)
     {
         float2 q = (float2(id.xy) + 0.5) / float2(gSize) * 2.0 - 1.0;
@@ -667,7 +697,57 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         int x0 = int(gSize.x) / 2 - 32, y0 = int(gSize.y) / 2 - 32;
         if (int(id.x) >= x0 && int(id.x) < x0 + 64 && int(id.y) >= y0 && int(id.y) < y0 + 64) c = float3(1, 1, 1);
     }
-    gOut[id.xy] = float4(saturate(c), 1.0);
+    return c;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    for (uint k = gi; k < gPrimCount; k += 64) sP[k] = gPrims[k];
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x >= gSize.x || id.y >= gSize.y) return;
+    float3 c = sceneColor(id);
+    if (gFlags & 16u)  // post-processing follows in a second pass
+    {
+        gOut[id.xy] = float4(saturate(c), 1.0);
+        return;
+    }
+    gOut[id.xy] = float4(saturate(finish(id, c)), 1.0);
+}
+
+float3 sceneAt(float2 p)  // bilinear, p in pixels
+{
+    p = clamp(p - 0.5, float2(0, 0), float2(gSize) - 1.001);
+    int2 i = int2(floor(p));
+    float2 f = p - float2(i);
+    float3 a = gScene.Load(int3(i, 0)).rgb, b = gScene.Load(int3(i + int2(1, 0), 0)).rgb;
+    float3 c = gScene.Load(int3(i + int2(0, 1), 0)).rgb, d = gScene.Load(int3(i + int2(1, 1), 0)).rgb;
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Post-processing of games: chromatic aberration (red outwards, blue inwards, growing to the edges), vignette,
+// film grain that changes every frame (stronger in the mid tones); the HUD stays clean on top.
+[numthreads(8, 8, 1)]
+void post(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= gSize.x || id.y >= gSize.y) return;
+    float2 px = float2(id.xy) + 0.5;
+    float2 q = px / float2(gSize) * 2.0 - 1.0;
+    float3 c = gScene.Load(int3(id.xy, 0)).rgb;
+    if (gFx[2].w > 0.0)
+    {
+        float2 shift = q * dot(q, q) * 2.5 * (float(gSize.y) / 720.0);
+        c.r = sceneAt(px + shift).r;
+        c.b = sceneAt(px - shift).b;
+    }
+    if (gFx[2].z > 0.0) c *= 1.0 - 0.38 * smoothstep(0.35, 1.15, length(q * float2(1.0, 0.85)));
+    if (gFx[2].y > 0.0)
+    {
+        float g = hashF(int(id.x), int(id.y), gSeed + 101u + uint(gFx[3].x) * 7919u) - 0.5;
+        float lum = dot(c, float3(0.333, 0.334, 0.333));
+        c += g * 0.09 * (0.35 + lum * (1.0 - lum) * 2.6);
+    }
+    gOut[id.xy] = float4(saturate(finish(id, c)), 1.0);
 }
 )HLSL";
 
@@ -698,6 +778,7 @@ struct alignas(16) FrameCb {
     uint32_t flags;
     float walker[kMaxWalkers][4];
     float fx[4][4];
+    float prev[4][4];
 };
 
 }  // namespace
@@ -719,6 +800,15 @@ bool Game3DGpu::init(ID3D11Device* device, const Game3D& scene, std::string* err
         if (error) *error = "game3d: CreateComputeShader";
         return false;
     }
+    code.Reset();
+    log.Reset();
+    if (FAILED(D3DCompile(kShader, std::strlen(kShader), "game3d", nullptr, nullptr, "post", "cs_5_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &log)) ||
+        FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &postCs_))) {
+        if (error) *error = std::string("game3d post: ") + (log ? static_cast<const char*>(log->GetBufferPointer()) : "?");
+        return false;
+    }
+    device_ = device;
     std::vector<GpuPrim> data(prims.size());
     for (size_t i = 0; i < prims.size(); ++i) {
         const Game3D::Prim& p = prims[i];
@@ -760,10 +850,25 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
     constexpr float kPi = 3.14159265358979f;
     const Game3D::Camera& cam = v.cam;
     FrameCb cb{};
-    const float sy = std::sin(cam.yaw), cy = std::cos(cam.yaw), sp = std::sin(cam.pitch), cp = std::cos(cam.pitch);
-    const Vec3 fwd{sy * cp, sp, cy * cp};
-    const Vec3 right{cy, 0.0f, -sy};
-    const Vec3 up{fwd.y * right.z - fwd.z * right.y, fwd.z * right.x - fwd.x * right.z, fwd.x * right.y - fwd.y * right.x};
+    auto basis = [](const Game3D::Camera& c, Vec3& fwd, Vec3& right, Vec3& up) {
+        const float sy = std::sin(c.yaw), cy = std::cos(c.yaw), sp = std::sin(c.pitch), cp = std::cos(c.pitch);
+        fwd = Vec3{sy * cp, sp, cy * cp};
+        right = Vec3{cy, 0.0f, -sy};
+        up = Vec3{fwd.y * right.z - fwd.z * right.y, fwd.z * right.x - fwd.x * right.z, fwd.x * right.y - fwd.y * right.x};
+    };
+    Vec3 fwd, right, up;
+    basis(cam, fwd, right, up);
+    {
+        Vec3 pf, pr, pu;
+        const Game3D::Camera& pc = v.motionBlur > 0.0f ? v.prevCam : cam;
+        basis(pc, pf, pr, pu);
+        const Vec3 rows[4] = {pc.pos, pf, pr, pu};
+        for (int i = 0; i < 4; ++i) {
+            cb.prev[i][0] = rows[i].x;
+            cb.prev[i][1] = rows[i].y;
+            cb.prev[i][2] = rows[i].z;
+        }
+    }
     cb.pos[0] = cam.pos.x; cb.pos[1] = cam.pos.y; cb.pos[2] = cam.pos.z;
     cb.fwd[0] = fwd.x; cb.fwd[1] = fwd.y; cb.fwd[2] = fwd.z;
     cb.right[0] = right.x; cb.right[1] = right.y; cb.right[2] = right.z;
@@ -793,18 +898,57 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
     cb.fx[1][1] = v.lightDir.y;
     cb.fx[1][2] = v.lightDir.z;
     cb.fx[1][3] = v.night && v.flashlight ? 1.0f : 0.0f;
+    cb.fx[2][0] = std::clamp(v.motionBlur, 0.0f, 1.0f);
+    cb.fx[2][1] = v.grain ? 1.0f : 0.0f;
+    cb.fx[2][2] = v.vignette ? 1.0f : 0.0f;
+    cb.fx[2][3] = v.chromatic ? 1.0f : 0.0f;
+    cb.fx[3][0] = static_cast<float>(v.frame % 65536u);
+    const bool post = v.grain || v.vignette || v.chromatic;
+    if (post) {
+        D3D11_TEXTURE2D_DESC td{};
+        if (sceneTex_) sceneTex_->GetDesc(&td);
+        if (!sceneTex_ || td.Width != static_cast<UINT>(width) || td.Height != static_cast<UINT>(height)) {
+            sceneUav_.Reset();
+            sceneSrv_.Reset();
+            sceneTex_.Reset();
+            td = D3D11_TEXTURE2D_DESC{};
+            td.Width = static_cast<UINT>(width);
+            td.Height = static_cast<UINT>(height);
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(device_->CreateTexture2D(&td, nullptr, &sceneTex_)) ||
+                FAILED(device_->CreateUnorderedAccessView(sceneTex_.Get(), nullptr, &sceneUav_)) ||
+                FAILED(device_->CreateShaderResourceView(sceneTex_.Get(), nullptr, &sceneSrv_)))
+                sceneTex_.Reset();
+        }
+    }
+    const bool twoPass = post && sceneTex_;
+    if (twoPass) cb.flags |= 16u;
     ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* cbs = cb_.Get();
-    ID3D11ShaderResourceView* srvs[2] = {primsSrv_.Get(), v.overlay};
+    ID3D11ShaderResourceView* srvs[3] = {primsSrv_.Get(), v.overlay, nullptr};
+    ID3D11UnorderedAccessView* out = twoPass ? sceneUav_.Get() : target;
+    ID3D11UnorderedAccessView* noUav = nullptr;
+    ID3D11ShaderResourceView* noSrv[3] = {nullptr, nullptr, nullptr};
     ctx->CSSetShader(cs_.Get(), nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, &cbs);
-    ctx->CSSetShaderResources(0, 2, srvs);
-    ctx->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+    ctx->CSSetShaderResources(0, 3, srvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
     ctx->Dispatch(static_cast<UINT>((width + 7) / 8), static_cast<UINT>((height + 7) / 8), 1);
-    ID3D11UnorderedAccessView* noUav = nullptr;
-    ID3D11ShaderResourceView* noSrv[2] = {nullptr, nullptr};
+    if (twoPass) {  // post-processing: the first pass's image -> target
+        ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+        srvs[2] = sceneSrv_.Get();
+        ctx->CSSetShader(postCs_.Get(), nullptr, 0);
+        ctx->CSSetShaderResources(0, 3, srvs);
+        ctx->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+        ctx->Dispatch(static_cast<UINT>((width + 7) / 8), static_cast<UINT>((height + 7) / 8), 1);
+    }
     ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-    ctx->CSSetShaderResources(0, 2, noSrv);
+    ctx->CSSetShaderResources(0, 3, noSrv);
 }
 
 }  // namespace gfg

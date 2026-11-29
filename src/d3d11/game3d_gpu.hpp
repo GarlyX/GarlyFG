@@ -29,6 +29,11 @@ public:
         bool night = false;       // moonlit night, stars, street lamps, lit windows
         bool flashlight = false;  // night: a flashlight cone along lightDir from the camera's side
         Vec3 lightDir{0.0f, 0.0f, 1.0f};
+        // Post-processing like games: camera motion blur (share of the frame interval the shutter is open,
+        // towards prevCam, the previous frame's camera), film grain, vignette, chromatic aberration.
+        float motionBlur = 0.0f;
+        Game3D::Camera prevCam;
+        bool grain = false, vignette = false, chromatic = false;
         // UI layer composited over the scene: premultiplied RGBA8, same size as the target (nullptr = none).
         ID3D11ShaderResourceView* overlay = nullptr;
     };
@@ -41,7 +46,11 @@ private:
     template <class T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
     const Game3D* scene_ = nullptr;
-    ComPtr<ID3D11ComputeShader> cs_;
+    ComPtr<ID3D11ComputeShader> cs_, postCs_;
+    ID3D11Device* device_ = nullptr;
+    ComPtr<ID3D11Texture2D> sceneTex_;  // first pass's image when post-processing
+    ComPtr<ID3D11UnorderedAccessView> sceneUav_;
+    ComPtr<ID3D11ShaderResourceView> sceneSrv_;
     ComPtr<ID3D11Buffer> prims_, cb_;
     ComPtr<ID3D11ShaderResourceView> primsSrv_;
     uint32_t primCount_ = 0;
