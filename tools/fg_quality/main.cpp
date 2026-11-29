@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
                 for (int fps : fpsList)
                     for (int m : mults) {
                         const double step = 60.0 / std::max(1, fps);
-                        const QualityResult r = evaluateQuality(*fg, sc, m, pairs, &fpool, 7, false, false, step);
+                        const QualityResult r = evaluateQuality(*fg, sc, m, pairs, &fpool, 7, args.has("verbose"), false, step);
                         const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
                         if (sc != SceneType::SceneCut && gain < 0.0) ++bad;
                         ft.add({fg->name(), toString(sc), std::to_string(fps), std::to_string(m) + "x",
