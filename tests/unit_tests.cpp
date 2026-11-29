@@ -217,6 +217,18 @@ GFG_TEST("pacer: target mode latency is never negative") {
     }
 }
 
+GFG_TEST("pacer: target mode with extrapolation latency is never negative") {
+    // "Ekrana uyarla" + "Ultra (tahmin)": the slot showing t = 1 can be scheduled before the arrival.
+    FramePacer p(2);
+    p.setExtrapolate(true);
+    p.setTarget(200.0, 8.0);
+    std::vector<PresentSlot> s;
+    for (int i = 0; i < 120; ++i) {
+        p.onRealFrame(1.0 + i / 33.0, 0.002, s);
+        GFG_CHECK(p.queueLatency() >= 0.0);
+    }
+}
+
 GFG_TEST("pacer: extrapolate lowers real latency") {
     FramePacer interpolation(2), extrapolation(2);
     extrapolation.setExtrapolate(true);

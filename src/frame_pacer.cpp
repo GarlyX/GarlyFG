@@ -155,7 +155,9 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
         // Interpolated content at t belongs to arrival - (1 - t) * interval: in target-FPS mode the last slot is
         // often not t = 1 and may be scheduled before this arrival, so "time - arrival" alone could go negative.
         const double contentAge = extrapolate_ ? 0.0 : (1.0 - std::min(1.0f, real->t)) * span;
-        lastLatency_ = real->time - arrival + contentAge;
+        // A slot scheduled before the frame was ready is presented when it is ready (target-FPS mode with
+        // extrapolation put the t = 1 slot up to one step before the arrival: -2.6 ms in The Last of Us).
+        lastLatency_ = std::max(real->time, ready) - arrival + contentAge;
     }
     hasPrev_ = true;
 }

@@ -55,7 +55,7 @@ std::string diagnose(const LiveStats& s, double expectedOut) {
     //   pins Present while the game, not the overlay, owns the foreground.
     // The earlier text blamed only the driver cap, also on machines where it is off.
     if ((s.presentMs > 2.0 || s.presentMs > 0.6 * frameMs) && s.outputFps < expectedOut * 0.85) {
-        const int cap = std::max(20, static_cast<int>(s.captureFps * 0.85 / 5.0) * 5);
+        const int cap = std::max(30, static_cast<int>(s.captureFps * 0.85 / 5.0) * 5);  // early windows read low
         char b[512];
         std::snprintf(b, sizeof(b),
                       "Sunum %.1f ms sürüyor, çıkış %.0f / %.0f FPS: ekran kartı oyunla dolu olabilir (oyunda FPS "
@@ -650,6 +650,17 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
             stats.warning = diagnose(stats, expectedOut);
+            // Interpolation waits for the next real frame, so its latency grows with the game's frame interval: The
+            // Last of Us Part I at 33 FPS gave 44-51 ms with "Ekrana uyarla" + Düşük, 7.5-9.7 ms with Ultra.
+            const double shownLatency = std::max(stats.displayLatencyMs, stats.latencyMs);  // display stats can be missing
+            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && shownLatency > 30.0) {
+                char b[256];
+                std::snprintf(b, sizeof(b),
+                              "Gecikme yüksek (ekrana %.0f ms, oyun %.0f FPS): Ayarlar > Gecikme: Ultra (tahmin) ara "
+                              "kareleri ileriye tahmin eder (~5-10 ms)",
+                              shownLatency, stats.captureFps);
+                stats.warning = b;
+            }
             if (stats.warning.empty()) stats.warning = captureNote;
             stats.flowLevel = flowLevel;
             phase = "processVideoMemoryUsage";
