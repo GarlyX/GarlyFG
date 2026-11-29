@@ -18,7 +18,8 @@ if(WIN32)
     target_link_libraries(fg_testwindow PRIVATE winmm)  # timeBeginPeriod (also without the D3D11 backend)
     if(GARLYFG_ENABLE_D3D11)
         # Game-like presentation: flip-model swap chain + GPU load (GDI without the D3D11 backend).
-        target_sources(fg_testwindow PRIVATE fg_testwindow/gpu_present.cpp fg_testwindow/ui_canvas.cpp)
+        target_sources(fg_testwindow PRIVATE fg_testwindow/gpu_present.cpp fg_testwindow/ui_canvas.cpp
+                                             fg_testwindow/game_hud.cpp)
         target_compile_definitions(fg_testwindow PRIVATE GARLYFG_TESTWINDOW_GPU)
         target_include_directories(fg_testwindow PRIVATE ${CMAKE_SOURCE_DIR}/src)  # game3d, d3d11/game3d_gpu
         target_link_libraries(fg_testwindow PRIVATE d3d11 dxgi d3dcompiler)

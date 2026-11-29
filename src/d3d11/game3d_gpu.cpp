@@ -29,6 +29,7 @@ cbuffer Frame : register(b0)
     float3 gSun;   uint gSeed;
     uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch, 8 UI layer
     float4 gWalker[8];
+    float4 gFx[4];  // [0].x damage vignette
 };
 
 #define MAX_PRIMS 256
@@ -308,6 +309,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
             c += shadeSample(float(id.x) + ox, float(id.y) + oy);
         }
     c /= float(gAA * gAA);
+    if (gFx[0].x > 0.0)
+    {
+        float2 q = (float2(id.xy) + 0.5) / float2(gSize) * 2.0 - 1.0;
+        float edge = saturate((length(q * float2(1.0, 0.8)) - 0.55) / 0.6);
+        c = lerp(c, float3(0.55, 0.02, 0.02), gFx[0].x * 0.75 * edge * edge);
+    }
     if (gFlags & 1u) c = classicHud(int(id.x), int(id.y), c);
     if (gFlags & 8u)
     {
@@ -350,6 +357,7 @@ struct alignas(16) FrameCb {
     uint32_t aa;
     uint32_t flags;
     float walker[kMaxWalkers][4];
+    float fx[4][4];
 };
 
 }  // namespace
@@ -435,6 +443,7 @@ void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* targ
         const Vec3 o = scene_->walkerOffset(w, static_cast<float>(v.seconds));
         cb.walker[w][0] = o.x; cb.walker[w][1] = o.y; cb.walker[w][2] = o.z;
     }
+    cb.fx[0][0] = v.damage;
     ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* cbs = cb_.Get();
     ID3D11ShaderResourceView* srvs[2] = {primsSrv_.Get(), v.overlay};

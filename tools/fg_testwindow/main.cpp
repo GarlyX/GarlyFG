@@ -21,6 +21,9 @@
 //   down sights (zoom), jumps, crouching, a 360 degree pan, a circle strafe, a run along the fence and the way back
 //   (--route classic: only the first 30 s). Every part is named (info panel, console); [ and ] jump to the previous /
 //   next part, L loops the current one, --segment ID starts looping that part (--list-segments).
+//   --hud full|minimal|classic|off (H cycles): a game HUD (minimap rotating with the view, compass, health,
+//   stamina, ammo changing during bursts, objective distance, subtitles with an outline, hit markers, damage
+//   vignette), only crosshair + subtitles, the CPU reference's pixel HUD, or none.
 //   --shot FILE --shot-at 2.0: save the frame shown 2 s after the start (checks without a screen capture).
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
@@ -46,6 +49,7 @@
 #include "tool_common.hpp"
 #if defined(GARLYFG_TESTWINDOW_GPU)
 #include "game3d.hpp"
+#include "game_hud.hpp"
 #include "gpu_present.hpp"
 #endif
 
@@ -171,6 +175,8 @@ int main(int argc, char** argv) {
                     "  --fullscreen: kenarlıksız tam ekran (F11 / Alt+Enter geçiş); pencere boyutlanabilir\n"
                     "  --vsync: dikey eşitlemeyle sun; --render-scale 1.0: çizim çözünürlüğü / pencere (0.25-2)\n"
                     "  --no-info: bilgi paneli kapalı başlar (F1)\n"
+                    "  --hud full|minimal|classic|off: oyun HUD'u (mini harita, pusula, can, mermi, altyazı), sade,\n"
+                    "             CPU referansının HUD'u ya da yok; pencerede H ile değişir\n"
                     "  --route classic: yalnız klasik 30 sn'lik rota (varsayılan: 62 sn, zoom / zıplama / çömelme / daire ile)\n"
                     "  --segment ID: bu bölümü döngüyle oynat (--list-segments: bölümler); pencerede [ ] bölüm, L döngü\n"
                     "  --pacing steady|jitter|hitch|varying|drops: kare zamanlaması (sabit, titreşimli, takılmalı,\n"
@@ -180,7 +186,7 @@ int main(int argc, char** argv) {
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
                     "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
-                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, F11 / Alt+Enter tam ekran,\n"
+                    "        C serbest kamera, T kare zamanlaması, [ ] bölüm, L bölüm döngüsü, H HUD, F11 / Alt+Enter tam ekran,\n"
                     "        F12 ekran görüntüsü, Esc çık\n");
         return 0;
     }
@@ -266,6 +272,11 @@ int main(int argc, char** argv) {
     }
     if (useGpu) gpu.setVsync(vsync);
     UiCanvas ui;
+    GameHud gameHud(world);
+    HudMode hud = HudMode::Full;
+    if (args.has("hud") && !parseHudMode(args.get("hud"), hud))
+        std::fprintf(stderr, "UYARI: bilinmeyen HUD %s (full, minimal, classic, off)\n", args.get("hud").c_str());
+    Vec3 lastCamPos{};
 #endif
     bool showInfo = !args.has("no-info");
     Pacing pacing = Pacing::Steady;
@@ -397,6 +408,11 @@ int main(int argc, char** argv) {
                 loopSegment = loopSegment >= 0 ? -1 : segmentAt(camSeconds);
                 say(loopSegment >= 0 ? std::string("Bölüm döngüsü: ") + segments[static_cast<size_t>(loopSegment)].name
                                      : std::string("Bölüm döngüsü: kapalı"));
+#if defined(GARLYFG_TESTWINDOW_GPU)
+            } else if (k == 'H') {
+                hud = static_cast<HudMode>((static_cast<int>(hud) + 1) % static_cast<int>(HudMode::Count));
+                say(std::string("HUD: ") + hudModeName(hud));
+#endif
             } else if (k == VK_F12) {
                 shotNow = true;
             } else if (k == VK_F1) {
@@ -420,6 +436,7 @@ int main(int argc, char** argv) {
                     if (!gpu.resize(rw, rh, &rerr)) std::fprintf(stderr, "UYARI: %s\n", rerr.c_str());
                     else if (ui.width() > 1) say(fmt("Çizim çözünürlüğü: %dx%d", rw, rh));
                     ui.resize(gpu.width(), gpu.height());
+                    gameHud.forget();
                     infoDirty = true;
                 }
             }
@@ -481,6 +498,17 @@ int main(int argc, char** argv) {
             view.aa = sc.antiAlias();
             view.flash = flash ? (flashPatch ? 2 : 1) : 0;
             view.frame = static_cast<uint32_t>(frame);
+            view.classicHud = hud == HudMode::Classic;
+            {
+                GameHud::State hs;
+                hs.seconds = worldSeconds;
+                hs.cam = view.cam;
+                const float dx = view.cam.pos.x - lastCamPos.x, dz = view.cam.pos.z - lastCamPos.z;
+                hs.speed = loopDt > 0 ? static_cast<float>(std::sqrt(dx * dx + dz * dz) / loopDt) : 0.0f;
+                lastCamPos = view.cam.pos;
+                hs.mode = hud;
+                view.damage = gameHud.draw(ui, hs);
+            }
 
             // --- info panel (top right): text 4 times a second, the frame time graph every frame ---
             const float s = static_cast<float>(ui.height()) / 720.0f;
@@ -518,6 +546,7 @@ int main(int argc, char** argv) {
                         lines.push_back({fmt("Bölüm %d/%d: %s%s", segment + 1, static_cast<int>(segments.size()),
                                              segments[static_cast<size_t>(segment)].name, loopSegment >= 0 ? "  ·  döngü" : ""),
                                          0x9FD8FFu});
+                    lines.push_back({std::string("HUD: ") + hudModeName(hud), 0xFFFFFFu});
                     lines.push_back({paused ? std::string("DURAKLATILDI (P)")
                                             : freeCam ? std::string("Kamera: serbest (WASD + fare, C)")
                                                       : std::string("Kamera: senaryo (C: serbest)"),
@@ -536,7 +565,7 @@ int main(int argc, char** argv) {
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
                     ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G GPU yükü · V V-Sync · P dur · T zamanlama", smallPx, 0xB0B0B0);
-                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · F11 tam ekran · F12 görüntü",
+                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · F11 tam ekran · F12",
                             smallPx, 0xB0B0B0);
                 }
                 // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.
