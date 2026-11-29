@@ -317,6 +317,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     live::VblankTracker vblank;
     const bool vblankOk = wantVblank && vblank.start(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST));
     uint64_t pairIndex = 0;
+    const char* syncEnv = std::getenv("GARLYFG_SYNC_TIMING");
+    const bool syncTiming = syncEnv && syncEnv[0] == '1';
+    if (!syncTiming && cfg.asyncGpu) fg.setTimestampTiming(true);
     double lastMotionMs = 0, lastInterpMs = 0;
     double lastSampleTime = 0;
     std::vector<PresentSlot> slots;
@@ -332,8 +335,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     float graphRing[32] = {};
     int graphN = 0, graphHead = 0;
     double lastPresentAt = 0.0, lastGraphPush = 0.0;
+    std::vector<float> windowIntervals;  // present intervals of the current 1 s statistics window
     auto presentFrame = [&](bool visible, double tag = -1.0) {
         const double pnow = nowSeconds();
+        if (lastPresentAt > 0.0 && visible) windowIntervals.push_back(static_cast<float>((pnow - lastPresentAt) * 1000.0));
         if (lastPresentAt > 0.0) {
             graphRing[graphHead] = static_cast<float>((pnow - lastPresentAt) * 1000.0);
             graphHead = (graphHead + 1) % 32;
@@ -413,6 +418,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 stats.overlayVisible = overlay.visible();
                 windowStart = now;
                 windowCaptures = windowPresents = 0;
+                windowIntervals.clear();
             }
             continue;
         }
@@ -432,11 +438,13 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         const double now = nowSeconds();
         if (arrival <= 0.0 || std::abs(arrival - now) > 1.0) arrival = now;  // clock sanity
 
-        // Sample exact GPU timings every 30th frame; run asynchronously otherwise.
-        // ...and at least once per second, so auto flow scale reacts quickly even at low frame rates.
-        const bool sample = !cfg.asyncGpu || (pairIndex++ % 30) == 0 || nowSeconds() - lastSampleTime > 1.0;
+        // GPU timings come from timestamp queries read a few frames later: the loop never waits for the GPU.
+        // GARLYFG_SYNC_TIMING=1 restores the old sampling (every 30th frame and once a second the loop waited
+        // for the GPU after every pass, which delayed that frame's schedule and, under game load, also timed
+        // the wait behind the game's GPU work).
+        const bool sample = syncTiming && (!cfg.asyncGpu || (pairIndex++ % 30) == 0 || nowSeconds() - lastSampleTime > 1.0);
         if (sample) lastSampleTime = nowSeconds();
-        fg.setGpuTiming(sample);
+        fg.setGpuTiming(sample || !cfg.asyncGpu);
         Timer proc;
         fg.pushTexture(frame.texture.Get());
         const double processing = proc.seconds();
@@ -484,6 +492,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         if (sample) {
             lastMotionMs = fg.stats().motionMs;
             lastInterpMs = interpCount > 0 ? interpSum / interpCount : lastInterpMs;
+        } else if (!syncTiming && fg.stats().gpuTimes) {
+            lastMotionMs = fg.stats().motionMs;  // timestamp results of a recent frame
+            lastInterpMs = fg.stats().interpMs;
         }
         stats.motionMs = lastMotionMs;
         stats.interpMs = lastInterpMs;
@@ -510,6 +521,20 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             dispLatCount = 0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             stats.pushMs = pushCount ? pushSum / pushCount : 0.0;
+            stats.uneven = 0;
+            stats.worstIntervalMs = 0.0;
+            if (windowIntervals.size() >= 3) {
+                std::vector<float> sorted = windowIntervals;
+                std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+                const float median = sorted[sorted.size() / 2];
+                for (float v : windowIntervals) {
+                    if (v > 1.5f * median) ++stats.uneven;
+                    stats.worstIntervalMs = std::max(stats.worstIntervalMs, static_cast<double>(v));
+                }
+                stats.unevenTotal += static_cast<uint64_t>(stats.uneven);
+                stats.intervalsTotal += windowIntervals.size();
+            }
+            windowIntervals.clear();
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
             stats.warning = diagnose(stats, expectedOut);

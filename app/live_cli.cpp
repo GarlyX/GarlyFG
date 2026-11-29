@@ -73,9 +73,10 @@ int runCapture(const CliOptions& o) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | VRAM %.0f MB | %s\n",
+                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.vramMb, s.status.c_str());
+                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.uneven, s.worstIntervalMs,
+                    s.vramMb, s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning)) {
             std::printf("  UYARI: %s\n", s.warning.c_str());
             journal.warning(s.warning);
@@ -129,6 +130,9 @@ int runCapture(const CliOptions& o) {
     std::printf("Yakalama yolu (%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | present %.2f ms\n", s.captureApi.c_str(),
                 s.acquireMs, s.pushMs, s.presentMs);
     if (peakVramMb > 0) std::printf("VRAM (GarlyFG süreci): en çok %.0f MB\n", peakVramMb);
+    if (s.intervalsTotal > 0)
+        std::printf("Düzensiz sunum aralığı (> 1.5x medyan): %.1f%%\n",
+                    100.0 * static_cast<double>(s.unevenTotal) / static_cast<double>(s.intervalsTotal));
     if (s.powerSaver)
         std::printf("Güç tasarrufu: açık%s | son akış ölçeği %s\n",
                     s.integratedGpu ? " (tümleşik GPU: Performans ön ayarı)" : "", flowLevelName(s.flowLevel));

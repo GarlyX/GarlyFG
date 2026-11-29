@@ -438,6 +438,9 @@ void D3D11Interpolator::reset() {
     newest_ = 1;
     stats_ = InterpStats{};
     statsPending_ = false;
+    if (tsCur_ >= 0 && ts_[tsCur_].open) ctx_->End(ts_[tsCur_].disjoint.Get());  // never leave a bracket open
+    for (TsFrame& f : ts_) f.open = f.pending = false;
+    tsCur_ = -1;
     for (int i = 0; i < 2; ++i)
         if (selUav_[i]) {
             const UINT none[4] = {0x49742400u, 0x49742400u, 0x49742400u, 0x49742400u};  // 1e6f: no previous selection
@@ -604,6 +607,77 @@ void D3D11Interpolator::waitIdle() {
         std::this_thread::yield();
 }
 
+void D3D11Interpolator::setTimestampTiming(bool on) {
+    if (on && !ts_[0].disjoint && !createTimestamps()) on = false;
+    tsOn_ = on;
+}
+
+bool D3D11Interpolator::createTimestamps() {
+    if (!device_) return false;
+    const D3D11_QUERY_DESC dj{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, tq{D3D11_QUERY_TIMESTAMP, 0};
+    for (TsFrame& f : ts_) {
+        if (FAILED(device_->CreateQuery(&dj, &f.disjoint)) || FAILED(device_->CreateQuery(&tq, &f.motion0)) ||
+            FAILED(device_->CreateQuery(&tq, &f.motion1)))
+            return false;
+        for (int k = 0; k < kTsInterp; ++k)
+            if (FAILED(device_->CreateQuery(&tq, &f.interp0[k])) || FAILED(device_->CreateQuery(&tq, &f.interp1[k])))
+                return false;
+    }
+    return true;
+}
+
+// Reads every finished bracket without waiting; the newest one sets motionMs / interpMs.
+void D3D11Interpolator::tsCollect() {
+    for (int n = 1; n <= kTsFrames; ++n) {
+        TsFrame& f = ts_[(std::max(tsCur_, 0) + n) % kTsFrames];  // oldest first
+        if (!f.pending) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+        if (ctx_->GetData(f.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        f.pending = false;
+        if (dj.Disjoint || dj.Frequency == 0) continue;
+        auto ms = [&](ID3D11Query* a, ID3D11Query* b, double& out) {
+            UINT64 t0 = 0, t1 = 0;
+            if (ctx_->GetData(a, &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+                ctx_->GetData(b, &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK || t1 < t0)
+                return false;
+            out = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(dj.Frequency);
+            return true;
+        };
+        double m = 0.0;
+        if (ms(f.motion0.Get(), f.motion1.Get(), m)) {
+            stats_.motionMs = m;
+            stats_.gpuTimes = true;
+        }
+        double sum = 0.0;
+        int got = 0;
+        for (int k = 0; k < f.interps; ++k) {
+            double v = 0.0;
+            if (ms(f.interp0[k].Get(), f.interp1[k].Get(), v)) { sum += v; ++got; }
+        }
+        if (got > 0) stats_.interpMs = sum / got;
+    }
+}
+
+// Closes the previous real frame's bracket and opens one for this frame (skipped if the ring is still busy).
+void D3D11Interpolator::tsBeginFrame() {
+    if (tsCur_ >= 0 && ts_[tsCur_].open) {
+        ctx_->End(ts_[tsCur_].disjoint.Get());
+        ts_[tsCur_].open = false;
+        ts_[tsCur_].pending = true;
+    }
+    tsCollect();
+    const int next = (std::max(tsCur_, 0) + 1) % kTsFrames;
+    if (ts_[next].pending) {  // GPU more than 3 frames behind: skip timing this frame instead of waiting
+        tsCur_ = -1;
+        return;
+    }
+    tsCur_ = next;
+    TsFrame& f = ts_[tsCur_];
+    f.interps = 0;
+    f.open = true;
+    ctx_->Begin(f.disjoint.Get());
+}
+
 void D3D11Interpolator::resolveStats(bool wait) {
     if (!statsPending_) return;
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -660,6 +734,11 @@ bool D3D11Interpolator::afterUpload() {
         return false;
     }
     timer.reset();
+    const bool tsMode = tsOn_ && !settings_.gpuTiming;
+    if (tsMode) {
+        tsBeginFrame();
+        if (tsCur_ >= 0) ctx_->End(ts_[tsCur_].motion0.Get());
+    }
     Timer stage;  // profile mode: starts with the total, so every part of motionMs lands in a stage
     const bool prof = settings_.profileStages;
     // Clear before motion so the search passes can accumulate rescue counters; consistency adds [0]/[1] later.
@@ -712,6 +791,7 @@ bool D3D11Interpolator::afterUpload() {
     dispatch(csStatic_.Get(), {nullptr, nullptr, luma_[prev][0].srv.Get(), luma_[newest_][0].srv.Get(), medF16_.srv.Get()},
              {nullptr, nullptr, static_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
     lap(stats_.stageStaticMaskMs);
+    if (tsMode && tsCur_ >= 0) ctx_->End(ts_[tsCur_].motion1.Get());
     if (settings_.gpuTiming) {
         // The final profiled stage is already synchronized; a second event wait would only inflate the total.
         if (!prof) waitIdle();
@@ -756,6 +836,9 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         stage.reset();
     };
     stats_.stageInterpSetupMs = 0.0;
+    TsFrame* tsf = (tsOn_ && !settings_.gpuTiming && tsCur_ >= 0 && ts_[tsCur_].open &&
+                    ts_[tsCur_].interps < kTsInterp) ? &ts_[tsCur_] : nullptr;
+    if (tsf) ctx_->End(tsf->interp0[tsf->interps].Get());
     // Selection state ping-pong: read the previous frame's choices (t9), write this frame's (u3).
     selWrite_ ^= 1;
     ID3D11ShaderResourceView* selRead = selSrv_[selWrite_ ^ 1].Get();
@@ -794,6 +877,7 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         if (prof) lap(stats_.stageNeuralMs);
         final_ = &refined_;
     }
+    if (tsf) ctx_->End(tsf->interp1[tsf->interps++].Get());
     if (settings_.gpuTiming) {
         // Candidate/sample (or neural) already ended with a sync in profile mode.
         if (!prof) waitIdle();

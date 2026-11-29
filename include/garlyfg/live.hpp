@@ -124,6 +124,9 @@ struct LiveStats {
     bool overlayVisible = false;
     bool sceneChange = false;
     double vramMb = 0;          // video memory used by this process (all adapters, local segments)
+    int uneven = 0;             // last second: visible present intervals > 1.5x their median (graph: red)
+    double worstIntervalMs = 0; // last second: longest visible present interval
+    uint64_t unevenTotal = 0, intervalsTotal = 0;  // whole session
     uint64_t realFrames = 0;
     uint64_t generatedFrames = 0;
     uint64_t droppedCaptures = 0;  // capture frames skipped because a newer one was available

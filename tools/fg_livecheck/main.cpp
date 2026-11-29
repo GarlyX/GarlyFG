@@ -147,6 +147,7 @@ struct Result {
     bool ok = false;
     std::string error;
     double captureFps = 0, outputFps = 0, expected = 0, latencyMs = 0, displayLatencyMs = 0;
+    double unevenPct = 0, motionMs = 0, interpMs = 0;  // uneven: present intervals > 1.5x median (after warm-up)
     std::string api, device;
     bool hdr = false, cross = false;
     int recoveries = 0;
@@ -171,7 +172,8 @@ Result run(const Scenario& sc, uintptr_t hwnd, double seconds, double fps) {
     if (!live.start(cfg, &r.error)) return r;
     // Warm-up (capture start, adaptive flow scale), then average one-second windows.
     const double start = nowSeconds();
-    double sumCap = 0, sumOut = 0, sumLat = 0, sumDisp = 0;
+    double sumCap = 0, sumOut = 0, sumLat = 0, sumDisp = 0, sumMotion = 0, sumInterp = 0;
+    uint64_t uneven0 = 0, intervals0 = 0;
     int n = 0;
     while (!g_stop && nowSeconds() - start < seconds && live.running()) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -182,6 +184,12 @@ Result run(const Scenario& sc, uintptr_t hwnd, double seconds, double fps) {
         sumOut += s.outputFps;
         sumLat += s.latencyMs;
         sumDisp += s.displayLatencyMs;
+        sumMotion += s.motionMs;
+        sumInterp += s.interpMs;
+        if (n == 0) {
+            uneven0 = s.unevenTotal;
+            intervals0 = s.intervalsTotal;
+        }
         ++n;
     }
     const LiveStats s = live.stats();
@@ -197,6 +205,10 @@ Result run(const Scenario& sc, uintptr_t hwnd, double seconds, double fps) {
         r.outputFps = sumOut / n;
         r.latencyMs = sumLat / n;
         r.displayLatencyMs = sumDisp / n;
+        r.motionMs = sumMotion / n;
+        r.interpMs = sumInterp / n;
+        const uint64_t iv = s.intervalsTotal - intervals0;
+        r.unevenPct = iv ? 100.0 * static_cast<double>(s.unevenTotal - uneven0) / static_cast<double>(iv) : 0.0;
     }
     const double refresh = s.refreshHz > 1 ? s.refreshHz : 60.0;
     if (sc.targetFps != 0.0) {
@@ -262,7 +274,7 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     tools::Table table({"Senaryo", "Yakalama", "Gerçek FPS", "Çıkış FPS", "Beklenen", "Gecikme", "Ekran gecikmesi",
-                        "FG cihazı", "Durum"});
+                        "Düzensiz %", "Hareket/ara ms", "FG cihazı", "Durum"});
     int failures = 0;
     for (const auto& sc : chosen) {
         if (g_stop) break;
@@ -278,6 +290,7 @@ int main(int argc, char** argv) {
         table.add({sc.title, api, tools::f2(r.captureFps, "%.1f"), tools::f2(r.outputFps, "%.1f"),
                    tools::f2(r.expected, "%.0f"), tools::f2(r.latencyMs, "%.1f ms"),
                    r.displayLatencyMs > 0 ? tools::f2(r.displayLatencyMs, "%.1f ms") : std::string("-"),
+                   tools::f2(r.unevenPct, "%.1f"), tools::f2(r.motionMs, "%.2f") + "/" + tools::f2(r.interpMs, "%.2f"),
                    r.device.empty() ? std::string("-") : r.device.substr(0, 28),
                    r.ok ? "OK" : (r.error.empty() ? std::string("BAŞARISIZ") : "HATA: " + r.error.substr(0, 40))});
         std::this_thread::sleep_for(std::chrono::milliseconds(500));

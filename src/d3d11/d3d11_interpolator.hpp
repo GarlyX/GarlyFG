@@ -43,6 +43,9 @@ public:
     bool hasPair() const { return count_ >= 2; }
     // false = asynchronous (no GPU waits, stats only refreshed when sampled with true).
     void setGpuTiming(bool on) { settings_.gpuTiming = on; }
+    // Asynchronous GPU timing with timestamp queries: motionMs / interpMs are the GPU execution time of a
+    // recent pair, read a few frames later without ever waiting (live mode). Ignored while gpuTiming is on.
+    void setTimestampTiming(bool on);
 
 private:
     template <class T>
@@ -116,6 +119,21 @@ private:
     int selWrite_ = 0;
     ComPtr<ID3D11Query> event_;
     bool statsPending_ = false;
+
+    // Timestamp timing: one disjoint bracket per real frame (motion + its generated frames), ring of 4.
+    static constexpr int kTsFrames = 4, kTsInterp = 8;
+    struct TsFrame {
+        ComPtr<ID3D11Query> disjoint, motion0, motion1, interp0[kTsInterp], interp1[kTsInterp];
+        int interps = 0;
+        bool open = false;     // between Begin and End of the disjoint query
+        bool pending = false;  // ended, results not read yet
+    };
+    TsFrame ts_[kTsFrames];
+    int tsCur_ = -1;  // open bracket, -1 = none
+    bool tsOn_ = false;
+    bool createTimestamps();
+    void tsCollect();
+    void tsBeginFrame();
 
     DXGI_FORMAT colorFormat_ = DXGI_FORMAT_R8G8B8A8_UNORM;
     int newest_ = 1;
