@@ -328,7 +328,9 @@ void OverlayPresenter::track(HWND target, bool visible) {
     const bool moved = std::memcmp(&r, &rect_, sizeof(RECT)) != 0;
     if (moved) {
         rect_ = r;
-        if (w != width_ || h != height_) resize(w, h);
+        // A failed resize leaves no render target (draw() would fail silently): forget the rect so the next
+        // frame tries again instead of staying blank until the window changes size.
+        if ((w != width_ || h != height_ || !rtv_) && !resize(w, h)) rect_ = RECT{0, 0, 0, 0};
         SetWindowPos(hwnd_, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE);
     }
     if (visible != visible_) {
