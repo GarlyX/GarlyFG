@@ -39,6 +39,8 @@ struct CliOptions {
     std::string capture;
     std::string configFile;
     bool listWindows = false;
+    double maxRatio = 8.0;   // --max-ratio: adaptive mode, at most this many output frames per real frame
+    std::string measureFps;  // --measure-fps "title": the game's own FPS, no frame generation
     bool alwaysShow = false;
     bool noCounter = false;
     bool syncGpu = false;
@@ -52,7 +54,7 @@ struct CliOptions {
     double targetFps = 0.0;
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
-    LatencyMode latency = LatencyMode::Low;
+    LatencyMode latency = LatencyMode::Auto;
 #endif
     double seconds = 0.0;
 };
@@ -64,6 +66,7 @@ int runUiTest(const CliOptions& cli);
 int runInteractive(const CliOptions& cli);
 #if defined(GARLYFG_HAS_LIVE)
 int runListWindows();
+int runMeasureFps(const CliOptions& o);
 int runCapture(const CliOptions& o);
 #endif
 

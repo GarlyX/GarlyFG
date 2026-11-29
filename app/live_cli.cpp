@@ -20,6 +20,29 @@ int runListWindows() {
     return 0;
 }
 
+// The game's own frame rate without GarlyFG (capture only): baseline for what frame generation costs the game.
+int runMeasureFps(const CliOptions& o) {
+    const CaptureWindowInfo win = findCaptureWindow(o.measureFps);
+    if (!win.hwnd) {
+        std::fprintf(stderr, "HATA: '%s' içeren pencere bulunamadı\n", o.measureFps.c_str());
+        return 1;
+    }
+    std::vector<double> fps;
+    std::string err;
+    const double seconds = o.seconds > 0 ? o.seconds : 10.0;
+    if (!measureWindowFps(win.hwnd, seconds, fps, &err)) {
+        std::fprintf(stderr, "HATA: %s\n", err.c_str());
+        return 1;
+    }
+    double sum = 0;
+    for (size_t i = 0; i < fps.size(); ++i) {
+        std::printf("  [%3zus] oyun %5.1f FPS\n", i + 1, fps[i]);
+        sum += fps[i];
+    }
+    std::printf("Ortalama: %.1f FPS (%zu sn, Frame Gen yok)\n", fps.empty() ? 0.0 : sum / fps.size(), fps.size());
+    return 0;
+}
+
 std::atomic<bool> g_ctrlC{false};
 
 int runCapture(const CliOptions& o) {
@@ -36,6 +59,7 @@ int runCapture(const CliOptions& o) {
     cfg.asyncGpu = !o.syncGpu;
     cfg.vblankLock = o.vblankLock;
     cfg.targetFps = o.targetFps;
+    cfg.maxRatio = o.maxRatio;
     cfg.captureApi = o.captureApi;
     cfg.powerSaver = o.powerSaver;
     cfg.counterCorner = o.counterCorner;
@@ -73,9 +97,10 @@ int runCapture(const CliOptions& o) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
+                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s%s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.ratio, s.uneven, s.worstIntervalMs,
+                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel), s.extrapolating ? " | tahmin" : "", s.ratio, s.uneven,
+                    s.worstIntervalMs,
                     s.vramMb, s.status.c_str());
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning)) {
             std::printf("  UYARI: %s\n", s.warning.c_str());

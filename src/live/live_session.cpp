@@ -75,6 +75,7 @@ const char* toString(LatencyMode m) {
         case LatencyMode::Balanced: return "dengeli";
         case LatencyMode::Smooth: return "pürüzsüz";
         case LatencyMode::Ultra: return "ultra";
+        case LatencyMode::Auto: return "otomatik";
     }
     return "?";
 }
@@ -85,6 +86,7 @@ double latencyBias(LatencyMode m) {
         case LatencyMode::Balanced: return 0.12;
         case LatencyMode::Smooth: return 0.02;
         case LatencyMode::Ultra: return 0.5;
+        case LatencyMode::Auto: return 0.5;
     }
     return 0.12;
 }
@@ -170,7 +172,10 @@ int raiseGpuPriority(ID3D11Device* device) {
     Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi;
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))) return 0;
     dxgi->SetMaximumFrameLatency(1);
-    for (int p = 7; p > 0; --p)
+    // GARLYFG_GPU_PRIORITY=0..7 caps the priority (A/B; in The Last of Us 7 and 0 gave the same game FPS).
+    const char* env = std::getenv("GARLYFG_GPU_PRIORITY");
+    const int top = env ? std::clamp(std::atoi(env), 0, 7) : 7;
+    for (int p = top; p > 0; --p)
         if (SUCCEEDED(dxgi->SetGPUThreadPriority(p))) return p;
     return 0;
 }
@@ -415,7 +420,12 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
-    pacer.setExtrapolate(cfg.latency == LatencyMode::Ultra);
+    // Auto latency: interpolation waits for the next real frame, so its latency grows with the game's frame interval
+    // (The Last of Us Part I at 31 FPS, "Ekrana uyarla": 40 ms to the display; with extrapolation 5 ms at the same
+    // output). Auto starts interpolating and switches to extrapolation while the game is slow, back when it is fast.
+    bool extrapolating = cfg.latency == LatencyMode::Ultra;
+    int slowWindows = 0, fastWindows = 0;
+    pacer.setExtrapolate(extrapolating);
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     auto targetRate = [&](double refreshHz) {
         const double rate = cfg.targetFps > 0 ? cfg.targetFps : refreshHz > 1.0 ? refreshHz : 60.0;
@@ -653,7 +663,26 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             // Interpolation waits for the next real frame, so its latency grows with the game's frame interval: The
             // Last of Us Part I at 33 FPS gave 44-51 ms with "Ekrana uyarla" + Düşük, 7.5-9.7 ms with Ultra.
             const double shownLatency = std::max(stats.displayLatencyMs, stats.latencyMs);  // display stats can be missing
-            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && shownLatency > 30.0) {
+            if (cfg.latency == LatencyMode::Auto && stats.captureFps > 1.0) {
+                if (!extrapolating) {
+                    slowWindows = (shownLatency > 30.0 || stats.captureFps < 40.0) ? slowWindows + 1 : 0;
+                    if (slowWindows >= 2) {
+                        extrapolating = true;
+                        pacer.setExtrapolate(true);
+                        fastWindows = 0;
+                    }
+                } else {
+                    fastWindows = stats.captureFps > 55.0 ? fastWindows + 1 : 0;
+                    if (fastWindows >= 5) {
+                        extrapolating = false;
+                        pacer.setExtrapolate(false);
+                        slowWindows = 0;
+                    }
+                }
+            }
+            stats.extrapolating = extrapolating;
+            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && cfg.latency != LatencyMode::Auto &&
+                shownLatency > 30.0) {
                 char b[256];
                 std::snprintf(b, sizeof(b),
                               "Gecikme yüksek (ekrana %.0f ms, oyun %.0f FPS): Ayarlar > Gecikme: Ultra (tahmin) ara "

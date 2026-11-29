@@ -565,7 +565,8 @@ void App::buildOptions(const CliOptions& cli) {
             options_[kAdapter].values.push_back(adapters_[i].name);
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
         }
-        options_[kLatency] = {"Gecikme", {txt::kDusuk, "Dengeli", txt::kPuruzsuz, "Ultra (tahmin)"}, 0};
+        options_[kLatency] = {"Gecikme", {txt::kDusuk, "Dengeli", txt::kPuruzsuz, "Ultra (tahmin)", "Otomatik"},
+                              static_cast<int>(cli.latency)};
         options_[kFlow] = {txt::kAkisOlcegi, {"Otomatik", "%100", "%50", "%25", "%12.5"},
                            cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
         options_[kCounter] = {txt::kFpsSayaci, {txt::kAcik3, txt::kKapali3}, cli.noCounter ? 1 : 0};

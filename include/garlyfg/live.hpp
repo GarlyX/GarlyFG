@@ -55,6 +55,7 @@ enum class LatencyMode {
     Balanced,
     Smooth,    // evenly spaced output, may queue up to one game frame
     Ultra,     // extrapolation (Phase 14): the real frame is shown at once, generated frames predict ahead
+    Auto,      // Low while the game runs fast; Ultra while interpolation latency would be high (low game FPS)
 };
 const char* toString(LatencyMode m);
 double latencyBias(LatencyMode m);  // FramePacer latency bias for the mode
@@ -62,7 +63,7 @@ double latencyBias(LatencyMode m);  // FramePacer latency bias for the mode
 struct LiveConfig {
     FGSettings settings;        // multiplier, quality, adapter, scene-cut options (backend is forced to D3D11)
     uintptr_t hwnd = 0;         // target window
-    LatencyMode latency = LatencyMode::Low;
+    LatencyMode latency = LatencyMode::Auto;
     // Refresh-locked pacing (Phase 11, experimental): 1 = on, otherwise off (measured to cost frames today).
     int vblankLock = -1;
     // Target-FPS (adaptive) frame generation (Phase 10): 0 = fixed multiplier, < 0 = display refresh rate,
@@ -123,6 +124,7 @@ struct LiveStats {
     int displayDrops = 0;       // generated frames skipped because they would share a refresh
     bool overlayVisible = false;
     bool sceneChange = false;
+    bool extrapolating = false; // generated frames predict ahead (Ultra, or Auto in its low-latency state)
     double vramMb = 0;          // video memory used by this process (all adapters, local segments)
     int uneven = 0;             // last second: visible present intervals > 1.5x their median (graph: red)
     double worstIntervalMs = 0; // last second: longest visible present interval
@@ -139,6 +141,10 @@ struct Corpus;  // garlyfg/evaluation.hpp
 // Records `frames` consecutive captured frames of a window, oldest first (no frames are skipped on
 // purpose; gaps show up in the timestamps). Used by fg_record to build fg_quality --corpus data.
 bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs = 15000);
+
+// The game's own frame rate as Windows.Graphics.Capture delivers it, without frame generation or an overlay
+// (baseline for "how much does GarlyFG cost the game"). One value per second in perSecond.
+bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSecond, std::string* error);
 
 struct LatencyReport {
     int samples = 0;

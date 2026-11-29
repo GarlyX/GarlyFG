@@ -418,7 +418,8 @@ void App::drawLiveStats(Canvas& c, int x, int y, int w, int h) {
         row(txt::kGpuOnceligi, s.gpuPriority > 0 ? "+" + std::to_string(s.gpuPriority) + txt::kYukseltildi : txt::kVarsayilan,
             s.gpuPriority > 0 ? theme::kGood : theme::kDim);
         row("Gecikme", fmt(txt::k1fMsGercekKare, s.latencyMs) +
-                           (s.displayLatencyMs > 0 ? fmt(txt::k1fMsEkranaCikis, s.displayLatencyMs) : std::string()));
+                           (s.displayLatencyMs > 0 ? fmt(txt::k1fMsEkranaCikis, s.displayLatencyMs) : std::string()) +
+                           (s.extrapolating ? txt::kTahminModu : ""));
         row("Kareler", std::to_string(s.realFrames) + txt::kGercek + std::to_string(s.generatedFrames) + txt::kUretilmis +
                            std::to_string(s.droppedCaptures) + " atlanan");
         row("Sahne", "kesme " + std::to_string(s.sceneCuts) + (s.sceneChange ? txt::kSuAnKesme : ""));

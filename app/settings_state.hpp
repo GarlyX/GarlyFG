@@ -10,7 +10,7 @@ namespace gfg::app {
 
 struct AppSettings {
     FGSettings engine;
-    int latency = 0;             // LatencyMode ordinal, kept independent of live-only headers
+    int latency = 4;             // LatencyMode ordinal (4 = Auto), kept independent of live-only headers
     bool counterVisible = true;
     int captureApi = 0;          // 0 auto, 1 WGC, 2 DXGI
     bool powerSaver = false;     // game mode: lower GPU load (laptops, integrated GPUs)

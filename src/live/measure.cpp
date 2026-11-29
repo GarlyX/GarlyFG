@@ -69,6 +69,34 @@ bool readback(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src,
 
 }  // namespace
 
+bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSecond, std::string* error) {
+    perSecond.clear();
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (!createDevice(dev, ctx, error)) return false;
+    live::WgcCapture cap;
+    if (!cap.start(dev.Get(), reinterpret_cast<HWND>(hwnd), error, 2)) return false;
+    const double start = nowSeconds();
+    double windowStart = start;
+    uint64_t frames = 0;
+    while (nowSeconds() - start < seconds) {
+        live::WgcCapture::Frame f;
+        if (cap.acquire(f, 50, true)) {
+            frames += 1 + static_cast<uint64_t>(f.dropped);
+            cap.release();
+        } else if (cap.closed()) {
+            break;
+        }
+        const double now = nowSeconds();
+        if (now - windowStart >= 1.0) {
+            perSecond.push_back(frames / (now - windowStart));
+            frames = 0;
+            windowStart = now;
+        }
+    }
+    return true;
+}
+
 bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs) {
     out = Corpus{};
     ComPtr<ID3D11Device> dev;

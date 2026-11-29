@@ -136,6 +136,7 @@ inline constexpr const char* kOyunPenceresineGecinOverlay = ". Oyun penceresine 
 inline constexpr const char* kOyundaAcKapat = "oyunda aç/kapat";
 inline constexpr const char* kParcaciklar = "Parçacıklar";
 inline constexpr const char* kIvmeliHareket = "İvmeli hareket";
+inline constexpr const char* kTahminModu = " · tahmin (ileriye)";
 inline constexpr const char* kPencereBulunduSecEnter = " pencere bulundu. ↑↓ seç, Enter başlat, R yenile, Esc kapat.";
 inline constexpr const char* kPencereCokKucukEn = "Pencere çok küçük: en az 90x28 gerekli (";
 inline constexpr const char* kProfilAyarlariYuklendi = "Profil ayarları yüklendi: ";
@@ -179,7 +180,7 @@ inline const char* optionHelp(int opt) {
         case kMultiplier: return "Gerçek kare başına kare sayısı; 'Ekrana uyarla' kesirli.";
         case kQuality: return "Hareket tahmini: Performans ucuz, Kalite tam çözünürlük.";
         case kFlow: return "Akış çözünürlüğü; Otomatik GPU bütçesine göre seçer.";
-        case kLatency: return "Düşük: hemen · Pürüzsüz: eşit aralık · Ultra: tahmin.";
+        case kLatency: return "Otomatik: oyun yavaşsa tahmine geçer · Ultra: hep tahmin.";
         case kCounter: return "Overlay'deki FPS sayacı ve kare süresi grafiği.";
         case kSceneDetect: return "Kesmede iki sahne karışmaz; gerçek kare gösterilir.";
         case kAdapter: return "Frame Gen'in çalıştığı GPU; Otomatik en güçlü kart.";

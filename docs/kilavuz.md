@@ -40,7 +40,7 @@ ayarları açar / kapatır. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına k
 | Çarpan | 2x, 3x, 4x, Ekrana uyarla | Gerçek kare başına gösterilen kare. "Ekrana uyarla" çıkışı monitör tazelemesine sabitler (ör. 47 FPS → 200 Hz = 4.26x). |
 | Kalite | Performans, Dengeli, Kalite | Hareket tahmininin ayrıntısı. Performans en ucuz; tümleşik GPU'larda önerilir. |
 | Akış ölçeği | Otomatik, %100, %50, %25, %12.5 | Hareket çözünürlüğü. Otomatik: GarlyFG'nin GPU işi oyunun kare süresinin %80'ini geçerse düşürür. |
-| Gecikme | Düşük, Dengeli, Pürüzsüz, Ultra (tahmin) | Düşük: kareler hemen çıkar. Pürüzsüz: eşit aralık, biraz daha gecikme. Ultra: gerçek kare hemen gösterilir, ara kareler ileriye tahmin edilir (en düşük gecikme). |
+| Gecikme | Otomatik, Düşük, Dengeli, Pürüzsüz, Ultra (tahmin) | Otomatik (varsayılan): oyun hızlıyken ara kare, oyun yavaşlayınca (40 FPS altı ya da gecikme 30 ms üstü) kendiliğinden tahmine geçer; The Last of Us 31 FPS'te ekrana gecikme 40 → 5 ms. Düşük: kareler hemen çıkar. Pürüzsüz: eşit aralık, biraz daha gecikme. Ultra: gerçek kare hemen gösterilir, ara kareler ileriye tahmin edilir (en düşük gecikme). |
 | FPS sayacı | Açık, Kapalı | Overlay'deki sayaç ve kare süresi grafiği. Oyunda Ctrl+Alt+H ile de aç / kapa. |
 | Kesme algıla | Açık, Kapalı | Sahne değişiminde iki ilgisiz kare karıştırılmaz. |
 | FG GPU'su | Otomatik, kart listesi | Frame Gen'in çalışacağı ekran kartı. |
@@ -98,7 +98,7 @@ Arayüzsüz oyun modu her saniye bir durum satırı yazar ve sonunda bir özet v
 | Belirti | Olası neden ve çözüm |
 |---|---|
 | Çıkış FPS'i düşük, sayaç oyun FPS'ine yakın | En sık neden: ekran kartı oyunla dolu (GPU %85+); Frame Gen'in boş GPU zamanına ihtiyacı var. Oyunda FPS sınırı koyun (gerçek FPS'in ~%85'i) ya da grafik ayarlarını düşürün; sayaçta kırmızı çubuklar çoğalır, uyarı "Sunum … ms sürüyor" der. Diğer neden: NVIDIA Denetim Masası → 3B ayarları → "Arka Plan Uygulaması Maks. Kare Hızı" = Kapalı. Açıksa overlay oyun öndeyken kısılır. Diğer sürücülerde arka plan FPS sınırını kapatın. |
-| Gecikme yüksek (oyun 30–50 FPS) | Ara kare bir sonraki gerçek kareyi bekler; gecikme oyunun kare süresiyle büyür (The Last of Us 33 FPS, "Ekrana uyarla": 44–51 ms). Ayarlar → Gecikme: Ultra (tahmin) ileriye tahmin eder: aynı durumda 7–10 ms. GarlyFG 30 ms'yi aşınca bunu önerir. |
+| Gecikme yüksek (oyun 30–50 FPS) | Ara kare bir sonraki gerçek kareyi bekler; gecikme oyunun kare süresiyle büyür (The Last of Us 33 FPS, "Ekrana uyarla": 40–51 ms). Gecikme: Otomatik (varsayılan) bu durumda kendiliğinden tahmine geçer (5–7 ms); elle seçilmiş Düşük/Dengeli/Pürüzsüz'de GarlyFG 30 ms'yi aşınca Ultra'yı önerir. |
 | Hızlı fare / kamera hareketinde bozulma | Kare başına çok büyük hareket (düşük oyun FPS'inde daha belirgin). Oyun FPS'ini yükseltin (FPS sınırı + daha düşük grafik), Gelişmiş → Hızlı hareket fallback: Normal/Yüksek (bozulma yerine kısa takılma). |
 | Takılma / düzensiz akış | Oyunda sabit bir FPS sınırı koyun, V-Sync'i kapatın. Ayarlar → Gecikme: Pürüzsüz. Windows'ta donanım hızlandırmalı GPU zamanlamasını (HAGS) açın. |
 | Oyun yavaşladı | Kalite: Performans, Akış ölçeği: Otomatik. Dizüstünde Güç tasarrufu: Açık. |

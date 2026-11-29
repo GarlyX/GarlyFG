@@ -150,7 +150,7 @@ void syncOptionsFromSettings(const AppSettings& state, std::vector<Option>& opti
     options[kMultiplier].index = state.targetFps != 0.0 ? 3 : std::clamp(state.engine.multiplier - 2, 0, 2);
     options[kQuality].index = std::clamp(static_cast<int>(state.engine.quality), 0, 2);
     options[kFlow].index = std::clamp(state.engine.flowLevel + 1, 0, 4);
-    options[kLatency].index = std::clamp(state.latency, 0, 3);
+    options[kLatency].index = std::clamp(state.latency, 0, 4);
     options[kCounter].index = state.counterVisible ? 0 : 1;
     options[kSceneDetect].index = state.engine.sceneChangeDetection ? 0 : 1;
     options[kAdapter].index = 0;
@@ -228,7 +228,7 @@ void applySettingsToCli(const AppSettings& state, CliOptions& cli) {
     cli.counterScale = state.counterScale;
     cli.counterDetail = state.counterDetail;
 #if defined(GARLYFG_HAS_LIVE)
-    cli.latency = static_cast<LatencyMode>(std::clamp(state.latency, 0, 3));
+    cli.latency = static_cast<LatencyMode>(std::clamp(state.latency, 0, 4));
 #endif
 }
 
@@ -297,7 +297,7 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
         state.targetFps = v == 3 ? -1.0 : 0.0;
         s.quality = static_cast<QualityPreset>(oldIndex("kalite", static_cast<int>(s.quality), 0, 2));
         s.flowLevel = oldIndex("akis", s.flowLevel + 1, 0, 4) - 1;
-        readInt(values, "gecikme", state.latency, 0, 3);
+        readInt(values, "gecikme", state.latency, 0, 4);
         state.counterVisible = oldIndex("sayac", state.counterVisible ? 0 : 1, 0, 1) == 0;
         s.sceneChangeDetection = oldIndex("kesme", s.sceneChangeDetection ? 0 : 1, 0, 1) == 0;
         v = oldIndex("gpu", s.adapterIndex < 0 ? 0 : s.adapterIndex + 1, 0, 256);
@@ -334,7 +334,7 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
         if (v->second == "auto") s.flowLevel = -1;
         else readInt(values, "akis", s.flowLevel, 0, 3);
     }
-    readInt(values, "gecikme", state.latency, 0, 3);
+    readInt(values, "gecikme", state.latency, 0, 4);
     readBool(values, "sayac", state.counterVisible);
     readBool(values, "kesme", s.sceneChangeDetection);
     readInt(values, "gpu", s.adapterIndex, kAdapterWarp, 256);

@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
     if (cli.uiTest) return runUiTest(cli);  // also with --capture: the UI's game mode path against that window
 #if defined(GARLYFG_HAS_LIVE)
     if (cli.listWindows) return runListWindows();
+    if (!cli.measureFps.empty()) return runMeasureFps(cli);
     if (!cli.capture.empty()) return runCapture(cli);
 #endif
     if (cli.headless) return runHeadless(cli);

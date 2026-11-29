@@ -61,6 +61,10 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             o.capture = next();
         } else if (a == "--list-windows") {
             o.listWindows = true;
+        } else if (a == "--max-ratio") {
+            o.maxRatio = std::clamp(std::atof(next().c_str()), 1.0, 8.0);
+        } else if (a == "--measure-fps") {
+            o.measureFps = next();
         } else if (a == "--always-show") {
             o.alwaysShow = true;
         } else if (a == "--no-counter") {
@@ -143,7 +147,8 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
             else if (v == "balanced" || v == "dengeli") o.latency = LatencyMode::Balanced;
             else if (v == "smooth" || v == "puruzsuz") o.latency = LatencyMode::Smooth;
             else if (v == "ultra") o.latency = LatencyMode::Ultra;
-            else err = "--latency low|balanced|smooth|ultra bekliyor";
+            else if (v == "auto" || v == "otomatik") o.latency = LatencyMode::Auto;
+            else err = "--latency auto|low|balanced|smooth|ultra bekliyor";
 #endif
         } else if (a == "--seconds") {
             o.seconds = std::atof(next().c_str());
