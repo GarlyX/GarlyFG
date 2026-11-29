@@ -105,6 +105,9 @@ int runCapture(const CliOptions& o) {
                     s.ratio, s.uneven,
                     s.worstIntervalMs,
                     s.vramMb, s.status.c_str());
+        if (s.vblankLocked)
+            std::printf("           tazeleme kilidi: periyot %.3f ms | atlanan ara kare %d\n", s.displayPeriodMs,
+                        s.displayDrops);
         if (!s.warning.empty() && warningKind(s.warning) != warningKind(lastWarning)) {
             std::printf("  UYARI: %s\n", s.warning.c_str());
             journal.warning(s.warning);

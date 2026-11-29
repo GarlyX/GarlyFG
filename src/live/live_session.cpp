@@ -451,7 +451,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     // (3x/60: 145.6 vs 162.0 FPS), so it is opt-in only (--vblank on) until the loop is decoupled.
     const bool wantVblank = cfg.vblankLock > 0;
     live::VblankTracker vblank;
-    const bool vblankOk = wantVblank && vblank.start(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST));
+    const bool vblankOk = wantVblank && vblank.start(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), displayRefreshHz(target));
     uint64_t pairIndex = 0;
     const char* syncEnv = std::getenv("GARLYFG_SYNC_TIMING");
     const bool syncTiming = syncEnv && syncEnv[0] == '1';
@@ -740,6 +740,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.integratedGpu = integratedGpu;
             stats.vblankLocked = vblankOk && pacer.displayPeriod() > 0;
             stats.displayDrops = pacer.droppedByDisplay();
+            stats.displayPeriodMs = pacer.displayPeriod() * 1000.0;
             if (autoFlow && lastMotionMs > 0 && stats.captureFps > 1 && t - lastFlowChange > 3.0) {
                 const double work = lastMotionMs + lastInterpMs * std::max(0.0, stats.ratio - 1.0);
                 pendingFlow = autoFlowStep(work, 1000.0 / stats.captureFps, cfg.powerSaver, flowLevel, finestAllowed);

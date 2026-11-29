@@ -122,6 +122,7 @@ struct LiveStats {
     int hags = -1;              // hardware-accelerated GPU scheduling: -1 unknown, 0 off, 1 on
     bool vblankLocked = false;  // pacing aims at the monitor's refreshes
     int displayDrops = 0;       // generated frames skipped because they would share a refresh
+    double displayPeriodMs = 0; // refresh period the pacer aims at (vblank lock)
     bool overlayVisible = false;
     bool sceneChange = false;
     bool extrapolating = false; // generated frames predict ahead (Ultra, or Auto in its low-latency state)

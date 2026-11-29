@@ -1,12 +1,13 @@
 #include "live/vblank_tracker.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "garlyfg/timer.hpp"
 
 namespace gfg::live {
 
-bool VblankTracker::start(HMONITOR monitor) {
+bool VblankTracker::start(HMONITOR monitor, double nominalHz) {
     stop();
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
@@ -26,7 +27,9 @@ bool VblankTracker::start(HMONITOR monitor) {
     }
     if (!output_) return false;
     stop_ = false;
-    thread_ = std::thread([this] {
+    const double nominal = nominalHz > 1.0 ? 1.0 / nominalHz : 0.0;
+    period_ = nominal;
+    thread_ = std::thread([this, nominal] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         double prev = 0.0;
         while (!stop_) {
@@ -38,9 +41,18 @@ bool VblankTracker::start(HMONITOR monitor) {
             std::lock_guard<std::mutex> lk(mutex_);
             if (prev > 0.0) {
                 const double dt = t - prev;
-                // Ignore missed vblanks / scheduling hiccups when learning the period.
-                if (period_ <= 0.0) period_ = dt;
-                else if (dt > 0.5 * period_ && dt < 1.5 * period_) period_ += (dt - period_) * 0.05;
+                // A missed vblank gives a gap of n periods. Taking the first gap as the period used to lock it at
+                // twice the refresh when that gap was a miss (The Last of Us, GPU full, 200 Hz: 10.4 ms for ~9 s,
+                // so vblank-locked 3x dropped every other generated frame); gaps are now divided by their count
+                // and the result stays near the mode's refresh rate.
+                if (period_ <= 0.0) {
+                    period_ = dt;
+                } else {
+                    const double n = std::round(dt / period_);
+                    if (n >= 1.0 && n <= 8.0 && std::abs(dt - n * period_) < 0.25 * period_)
+                        period_ += (dt / n - period_) * 0.05;
+                }
+                if (nominal > 0.0) period_ = std::clamp(period_, nominal * 0.98, nominal * 1.02);
             }
             prev = t;
             last_ = t;

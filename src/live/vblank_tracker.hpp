@@ -16,7 +16,8 @@ namespace gfg::live {
 class VblankTracker {
 public:
     ~VblankTracker() { stop(); }
-    bool start(HMONITOR monitor);
+    // nominalHz: the monitor's mode refresh rate (0 = unknown); it seeds and bounds the measured period.
+    bool start(HMONITOR monitor, double nominalHz = 0.0);
     void stop();
     // period (s) and the time of the latest vblank (QPC seconds); false until enough vblanks were seen.
     bool get(double& period, double& lastVblank) const;
