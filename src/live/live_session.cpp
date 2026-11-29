@@ -54,14 +54,7 @@ std::string diagnose(const LiveStats& s, double expectedOut) {
                       s.outputFps);
         return b;
     }
-    if (s.refreshHz > 1.0 && expectedOut > s.refreshHz * 1.05) {
-        char b[192];
-        std::snprintf(b, sizeof(b),
-                      "Hedef çıkış (%.0f FPS) ekran yenilemesinden (%.0f Hz) yüksek: çarpanı düşürün veya "
-                      "'Ekrana uyarla' seçin",
-                      expectedOut, s.refreshHz);
-        return b;
-    }
+    // No warning when the output exceeds the display refresh: the multiplier is the user's choice.
     return {};
 }
 

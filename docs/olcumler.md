@@ -67,7 +67,7 @@ her senaryo 9 saniye. Pencere başlığı dahil yakalanan alan 1282x752.
 
 - Gecikme = gerçek karenin oyunda çizilmesinden ekrana çıkmasına kadar geçen süre (interpolasyon gereği
   ara kareler bir sonraki gerçek kareyi bekler; pacer kuyruğu dahil).
-- **4x / 60 FPS** (hedef 240) ekranın 200 Hz yenilemesini aştığı için GarlyFG uyarı verir; DWM fazla kareleri atar.
+- **4x / 60 FPS** (hedef 240) ekranın 200 Hz yenilemesini aşar; DWM fazla kareleri atar (çarpan kullanıcının seçimi, uyarı verilmez).
 - **NVIDIA arka plan sınırının etkisi** (aynı test, 2x / 30 FPS):
 
   | "Arka Plan Uygulaması Maks. Kare Hızı" | Present | Çıkış | Atlanan kare |
