@@ -88,7 +88,10 @@ private:
     std::string adapterName_;
 
     ComPtr<ID3D11ComputeShader> csLuma_, csDown_, csSearch_, csPropagate_, csMedian_, csConsistency_, csInterp_,
-        csCandidate_, csSample_, csStatic_, csNnHidden_, csNnOutput_;
+        csCandidate_, csSample_, csStatic_, csNnHidden_, csNnOutput_, csFence_;
+    ComPtr<ID3D11Buffer> fenceBuf_;
+    ComPtr<ID3D11UnorderedAccessView> fenceUav_;
+    void timingFence(ID3D11ShaderResourceView* lastOutput);  // see kFence
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11SamplerState> linear_;
 

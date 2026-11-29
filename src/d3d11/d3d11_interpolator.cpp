@@ -162,8 +162,10 @@ bool D3D11Interpolator::createDevice(std::string* error) {
     return true;
 }
 
-// neural = false: the frame generation kernels; true: only the (optional) neural refinement kernels, which take
-// longer to compile than all others together and are not needed while the feature is off.
+// neural = false: the frame generation kernels only; true: also the (optional) neural refinement kernels, which
+// take longer to compile than all others together and are not needed while the feature is off.
+// All kernels of a device must come from ONE call: neural kernels created by a separate, later call (identical
+// bytecode) produced a black refined frame on NVIDIA and WARP; the cause is not understood.
 bool D3D11Interpolator::compileShaders(std::string* error, bool neural) {
     struct Item {
         const char* name;
@@ -182,12 +184,13 @@ bool D3D11Interpolator::compileShaders(std::string* error, bool neural) {
         {"interp_candidate", d3d11shaders::kInterp, "CandidateMain", &csCandidate_},
         {"interp_sample", d3d11shaders::kInterp, "SampleMain", &csSample_},
         {"static", d3d11shaders::kInterp, "StaticMain", &csStatic_},
+        {"fence", d3d11shaders::kFence, "main", &csFence_},
         {"nn_hidden", d3d11shaders::kNeural, "HiddenMain", &csNnHidden_},
         {"nn_output", d3d11shaders::kNeural, "OutputMain", &csNnOutput_},
     };
     std::vector<Item> items;
     for (const Item& it : all)
-        if ((it.src == d3d11shaders::kNeural) == neural) items.push_back(it);
+        if (neural || it.src != d3d11shaders::kNeural) items.push_back(it);
     const size_t kCount = items.size();
     const std::string cacheDir = shaderCacheDir();
     struct Result {
@@ -380,6 +383,11 @@ bool D3D11Interpolator::createResources(std::string* error) {
         if (error) *error = "stats UAV oluşturulamadı";
         return false;
     }
+    if (FAILED(device_->CreateBuffer(&bd, nullptr, &fenceBuf_)) ||
+        FAILED(device_->CreateUnorderedAccessView(fenceBuf_.Get(), &ud, &fenceUav_))) {
+        if (error) *error = "fence buffer oluşturulamadı";
+        return false;
+    }
     D3D11_BUFFER_DESC sbd{};
     sbd.ByteWidth = 16;
     sbd.Usage = D3D11_USAGE_STAGING;
@@ -426,7 +434,8 @@ bool D3D11Interpolator::initialize(int width, int height, const FGSettings& s, s
     settings_ = s;
     params_ = resolveMotionParams(s, width, height);
     if (!device_ && !createDevice(error)) return false;
-    if (!csLuma_ && !compileShaders(error)) return false;
+    const bool wantNeural = s.neuralRefine && colorFormat_ != DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if ((!csLuma_ || (wantNeural && !csNnHidden_)) && !compileShaders(error, wantNeural)) return false;
     if (!createResources(error)) return false;
     reset();
     return true;
@@ -449,7 +458,10 @@ void D3D11Interpolator::reset() {
 }
 
 bool D3D11Interpolator::createNeural(std::string* error) {
-    if (!csNnHidden_ && !compileShaders(error, true)) return false;
+    if (!csNnHidden_) {  // compiled together with the other kernels in initialize()
+        if (error) *error = "nöral çekirdekler derlenmedi";
+        return false;
+    }
     const std::vector<float>& w = nn::refineWeights();
     // Constant buffer (b1): 921 float4 = 3684 floats.
     std::vector<float> padded(921 * 4, 0.0f);
@@ -607,6 +619,11 @@ void D3D11Interpolator::waitIdle() {
         std::this_thread::yield();
 }
 
+void D3D11Interpolator::timingFence(ID3D11ShaderResourceView* lastOutput) {
+    if (!csFence_ || !lastOutput) return;
+    dispatch(csFence_.Get(), {lastOutput}, {fenceUav_.Get()}, 1, 1);
+}
+
 void D3D11Interpolator::setTimestampTiming(bool on) {
     if (on && !ts_[0].disjoint && !createTimestamps()) on = false;
     tsOn_ = on;
@@ -737,7 +754,10 @@ bool D3D11Interpolator::afterUpload() {
     const bool tsMode = tsOn_ && !settings_.gpuTiming;
     if (tsMode) {
         tsBeginFrame();
-        if (tsCur_ >= 0) ctx_->End(ts_[tsCur_].motion0.Get());
+        if (tsCur_ >= 0) {
+            timingFence(final_->srv.Get());  // previous generated frame finished: motion starts from an idle queue
+            ctx_->End(ts_[tsCur_].motion0.Get());
+        }
     }
     Timer stage;  // profile mode: starts with the total, so every part of motionMs lands in a stage
     const bool prof = settings_.profileStages;
@@ -791,7 +811,10 @@ bool D3D11Interpolator::afterUpload() {
     dispatch(csStatic_.Get(), {nullptr, nullptr, luma_[prev][0].srv.Get(), luma_[newest_][0].srv.Get(), medF16_.srv.Get()},
              {nullptr, nullptr, static_.uav.Get()}, divUp(width_, 16), divUp(height_, 16));
     lap(stats_.stageStaticMaskMs);
-    if (tsMode && tsCur_ >= 0) ctx_->End(ts_[tsCur_].motion1.Get());
+    if (tsMode && tsCur_ >= 0) {
+        timingFence(static_.srv.Get());  // waits for the static mask, the last motion pass
+        ctx_->End(ts_[tsCur_].motion1.Get());
+    }
     if (settings_.gpuTiming) {
         // The final profiled stage is already synchronized; a second event wait would only inflate the total.
         if (!prof) waitIdle();
@@ -838,7 +861,10 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     stats_.stageInterpSetupMs = 0.0;
     TsFrame* tsf = (tsOn_ && !settings_.gpuTiming && tsCur_ >= 0 && ts_[tsCur_].open &&
                     ts_[tsCur_].interps < kTsInterp) ? &ts_[tsCur_] : nullptr;
-    if (tsf) ctx_->End(tsf->interp0[tsf->interps].Get());
+    if (tsf) {
+        timingFence(medF16_.srv.Get());  // motion of this pair finished before the interpolation starts
+        ctx_->End(tsf->interp0[tsf->interps].Get());
+    }
     // Selection state ping-pong: read the previous frame's choices (t9), write this frame's (u3).
     selWrite_ ^= 1;
     ID3D11ShaderResourceView* selRead = selSrv_[selWrite_ ^ 1].Get();
@@ -877,7 +903,10 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
         if (prof) lap(stats_.stageNeuralMs);
         final_ = &refined_;
     }
-    if (tsf) ctx_->End(tsf->interp1[tsf->interps++].Get());
+    if (tsf) {
+        timingFence(final_->srv.Get());  // waits for the interpolation (and neural) passes
+        ctx_->End(tsf->interp1[tsf->interps++].Get());
+    }
     if (settings_.gpuTiming) {
         // Candidate/sample (or neural) already ended with a sync in profile mode.
         if (!prof) waitIdle();

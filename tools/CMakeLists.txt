@@ -69,6 +69,10 @@ if(GARLYFG_ENABLE_D3D11)
              COMMAND fg_quality --backend d3d11 --adapter warp --ci --res 640x360 --pairs 3)
     add_test(NAME cpu_vs_d3d11_warp
              COMMAND fg_quality --compare --adapter warp --res 640x360)
+    # Neural refinement on the GPU (a separate compile call once made its output black; see compileShaders).
+    add_test(NAME quality_neural_d3d11_warp
+             COMMAND fg_quality --backend d3d11 --adapter warp --neural --ci --scene objects,pan --multiplier 2
+                     --res 640x360 --pairs 2)
     add_test(NAME profile_split_d3d11_warp
              COMMAND fg_quality --compare-stages --adapter warp --res 320x180)
     add_test(NAME profile_stages_d3d11_warp

@@ -919,4 +919,16 @@ void OutputMain(uint3 id : SV_DispatchThreadID)
 }
 )HLSL";
 
+// Timing fence: one thread reads one texel of a pass's output. A dispatch that reads what the previous pass
+// wrote cannot start before that pass finished, so a timestamp issued right after it marks the real end.
+const char* const kFence = R"HLSL(
+Texture2D<float4>   gAny  : register(t0);
+RWByteAddressBuffer gSink : register(u0);
+[numthreads(1, 1, 1)]
+void main()
+{
+    gSink.Store(0, asuint(gAny.Load(int3(0, 0, 0)).x));
+}
+)HLSL";
+
 }  // namespace gfg::d3d11shaders
