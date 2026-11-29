@@ -449,12 +449,11 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     bool fastMotion = false;
     int calmFrames = 0;
     double motionShare = 0.0;
-    const float userFallback = s.fallbackStrength;
+    // The fallback stays the user's while extrapolating: it was raised to 0.5 there (The Last of Us at ~30 FPS,
+    // doubled edges on fast turns), but its blend of the warped and the unwarped newest frame showed content twice,
+    // half transparent, on fast flicks (game3d test window); fast motion is now interpolated instead. Measured on
+    // game3d / The Last of Us recordings, extrapolation with fallback 0 vs 0.5: 30.68 / 30.71 dB, 21.91 / 22.09 dB.
     pacer.setExtrapolate(extrapolating);
-    if (latencyBudget) {  // starts extrapolating: same fallback as after a switch (see below)
-        s.fallbackStrength = std::max(userFallback, 0.5f);
-        fg.setFallbackStrength(s.fallbackStrength);
-    }
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     // Half refresh while the GPU is full ("Ekrana uyarla" only): at 200 Hz each frame has 5 ms, and with the game
     // saturating the GPU Present alone took 3-4 ms, so frames kept slipping to the next refresh (The Last of Us
@@ -774,10 +773,6 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                         budgetExtrapolate = true;
                         extrapolating = !fastMotion;
                         pacer.setExtrapolate(extrapolating);
-                        // Slow game: per-frame motion is large and the vectors fail on fast camera turns (The Last
-                        // of Us at ~30 FPS: doubled edges on a flashlit wall). Fall back towards the real frame there.
-                        s.fallbackStrength = std::max(userFallback, 0.5f);  // kept by later re-initialisations
-                        fg.setFallbackStrength(s.fallbackStrength);
                         fastWindows = 0;
                     }
                 } else {
@@ -786,8 +781,6 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                         budgetExtrapolate = false;
                         extrapolating = false;
                         pacer.setExtrapolate(false);
-                        s.fallbackStrength = userFallback;
-                        fg.setFallbackStrength(s.fallbackStrength);
                         slowWindows = 0;
                     }
                 }
