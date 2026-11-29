@@ -95,15 +95,36 @@ bool GpuPresenter::start(HWND hwnd, int width, int height, double fps, double lo
             if (error) *error = "GPU yük kaynakları oluşturulamadı";
             return false;
         }
-        for (Timing& t : timing_) {
-            D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
-            dev_->CreateQuery(&qd, &t.disjoint);
-            qd.Query = D3D11_QUERY_TIMESTAMP;
-            dev_->CreateQuery(&qd, &t.begin);
-            dev_->CreateQuery(&qd, &t.end);
-        }
+    }
+    for (Timing& t : timing_) {
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        dev_->CreateQuery(&qd, &t.disjoint);
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        dev_->CreateQuery(&qd, &t.begin);
+        dev_->CreateQuery(&qd, &t.mid);
+        dev_->CreateQuery(&qd, &t.end);
     }
     startTime_ = gfg::nowSeconds();
+    return true;
+}
+
+bool GpuPresenter::startGame(const gfg::Game3D& scene, std::string* error) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width_);
+    td.Height = static_cast<UINT>(height_);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, &render_)) ||
+        FAILED(dev_->CreateUnorderedAccessView(render_.Get(), nullptr, &renderUav_))) {
+        if (error) *error = "çizim dokusu oluşturulamadı";
+        return false;
+    }
+    if (!game_.init(dev_.Get(), scene, error)) return false;
+    haveGame_ = true;
     return true;
 }
 
@@ -111,52 +132,82 @@ void GpuPresenter::collect() {
     for (Timing& t : timing_) {
         if (!t.pending) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-        UINT64 b = 0, e = 0;
+        UINT64 b = 0, m = 0, e = 0;
         if (ctx_->GetData(t.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
             ctx_->GetData(t.begin.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ctx_->GetData(t.mid.Get(), &m, sizeof(m), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
             ctx_->GetData(t.end.Get(), &e, sizeof(e), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
             continue;
         t.pending = false;
-        if (dj.Disjoint || dj.Frequency == 0 || e <= b) continue;
-        lastLoadMs_ = static_cast<double>(e - b) * 1000.0 / static_cast<double>(dj.Frequency);
+        if (dj.Disjoint || dj.Frequency == 0 || m < b || e < m) continue;
+        const double toMs = 1000.0 / static_cast<double>(dj.Frequency);
+        lastRenderMs_ = static_cast<double>(m - b) * toMs;
+        lastLoadMs_ = static_cast<double>(e - m) * toMs;
         // Calibration for the first 2 s, then the work per frame stays fixed: once another program (GarlyFG) shares
         // the GPU, the measured time grows, but a game's work per frame does not shrink because of that.
-        if (!frozen_ && lastLoadMs_ > 0.0) {
-            const double ratio = std::clamp(targetMs_ / lastLoadMs_, 0.5, 2.0);
-            iterations_ = std::clamp(iterations_ * std::pow(ratio, 0.7), 1.0, 1e6);
+        if (!frozen_ && cs_) {
+            const double extra = targetMs_ - lastRenderMs_;  // the scene's own rendering counts towards the load
+            if (extra < 0.1) {
+                iterations_ = 0.0;
+            } else if (lastLoadMs_ < 0.02 || iterations_ < 1.0) {
+                iterations_ = std::max(iterations_, 16.0);
+            } else {
+                const double ratio = std::clamp(extra / lastLoadMs_, 0.5, 2.0);
+                iterations_ = std::clamp(iterations_ * std::pow(ratio, 0.7), 1.0, 1e6);
+            }
         }
     }
     if (!frozen_ && gfg::nowSeconds() - startTime_ > 2.0) frozen_ = true;
 }
 
-void GpuPresenter::present(const uint8_t* rgba, int rowPitch) {
-    ctx_->UpdateSubresource(upload_.Get(), 0, nullptr, rgba, static_cast<UINT>(rowPitch), 0);
-    if (cs_) {
-        collect();
-        Timing& t = timing_[timingIndex_];
-        timingIndex_ = (timingIndex_ + 1) % 4;
-        const bool measure = !t.pending;
-        if (measure) {
-            ctx_->Begin(t.disjoint.Get());
-            ctx_->End(t.begin.Get());
-        }
-        const UINT c[4] = {static_cast<UINT>(iterations_ / kDispatches + 0.5), 0, 0, 0};
-        ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, c, 0, 0);
-        ID3D11Buffer* cb = cb_.Get();
-        ID3D11UnorderedAccessView* uav = scratchUav_.Get();
-        ctx_->CSSetShader(cs_.Get(), nullptr, 0);
-        ctx_->CSSetConstantBuffers(0, 1, &cb);
-        ctx_->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-        for (int k = 0; k < kDispatches; ++k) ctx_->Dispatch(kSide / 16, kSide / 16, 1);
-        ID3D11UnorderedAccessView* none = nullptr;
-        ctx_->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
-        if (measure) {
-            ctx_->End(t.end.Get());
-            ctx_->End(t.disjoint.Get());
-            t.pending = true;
-        }
+void GpuPresenter::beginFrame() {
+    collect();
+    Timing& t = timing_[timingIndex_];
+    timingIndex_ = (timingIndex_ + 1) % 4;
+    current_ = t.pending ? nullptr : &t;
+    if (current_) {
+        ctx_->Begin(t.disjoint.Get());
+        ctx_->End(t.begin.Get());
+    }
+}
+
+void GpuPresenter::runLoad() {
+    if (current_) ctx_->End(current_->mid.Get());
+    if (!cs_ || iterations_ < 1.0) return;
+    const UINT c[4] = {static_cast<UINT>(iterations_ / kDispatches + 0.5), 0, 0, 0};
+    ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, c, 0, 0);
+    ID3D11Buffer* cb = cb_.Get();
+    ID3D11UnorderedAccessView* uav = scratchUav_.Get();
+    ctx_->CSSetShader(cs_.Get(), nullptr, 0);
+    ctx_->CSSetConstantBuffers(0, 1, &cb);
+    ctx_->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    for (int k = 0; k < kDispatches; ++k) ctx_->Dispatch(kSide / 16, kSide / 16, 1);
+    ID3D11UnorderedAccessView* none = nullptr;
+    ctx_->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+}
+
+void GpuPresenter::endFrame(ID3D11Texture2D* source) {
+    if (current_) {
+        ctx_->End(current_->end.Get());
+        ctx_->End(current_->disjoint.Get());
+        current_->pending = true;
+        current_ = nullptr;
     }
     ComPtr<ID3D11Texture2D> back;
-    if (SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&back)))) ctx_->CopyResource(back.Get(), upload_.Get());
+    if (SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&back)))) ctx_->CopyResource(back.Get(), source);
     swap_->Present(0, 0);
+}
+
+void GpuPresenter::present(const uint8_t* rgba, int rowPitch) {
+    ctx_->UpdateSubresource(upload_.Get(), 0, nullptr, rgba, static_cast<UINT>(rowPitch), 0);
+    beginFrame();
+    runLoad();
+    endFrame(upload_.Get());
+}
+
+void GpuPresenter::presentGame(const gfg::Game3DGpu::View& view) {
+    beginFrame();
+    game_.render(ctx_.Get(), renderUav_.Get(), width_, height_, view);
+    runLoad();
+    endFrame(render_.Get());
 }

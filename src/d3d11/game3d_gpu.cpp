@@ -1,0 +1,446 @@
+#include "d3d11/game3d_gpu.hpp"
+
+#include <d3dcompiler.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace gfg {
+
+namespace {
+
+constexpr int kMaxPrims = 256;
+constexpr int kMaxWalkers = 8;
+
+// Port of Game3D::shade() (game3d.cpp) and the game3d HUD of SyntheticScene::render() (synthetic_scene.cpp).
+const char* const kShader = R"HLSL(
+struct Prim { float3 lo; int kind; float3 hi; int material; uint seed; int walker; uint2 pad; };
+StructuredBuffer<Prim> gPrims : register(t0);
+RWTexture2D<unorm float4> gOut : register(u0);
+cbuffer Frame : register(b0)
+{
+    float3 gPos;   float gSeconds;
+    float3 gFwd;   float gTanX;
+    float3 gRight; float gTanY;
+    float3 gUp;    uint gPrimCount;
+    float3 gSun;   uint gSeed;
+    uint2 gSize;   uint gAA; uint gFlags;   // flags: 1 classic HUD, 2 white frame, 4 white patch
+    float4 gWalker[8];
+};
+
+#define MAX_PRIMS 256
+groupshared Prim sP[MAX_PRIMS];
+
+uint hash3(int x, int y, uint seed)
+{
+    uint h = (uint(x) * 0x8da6b343u) ^ (uint(y) * 0xd8163841u) ^ (seed * 0xcb1ab31fu);
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+float hashF(int x, int y, uint seed) { return float(hash3(x, y, seed) & 0xFFFFFFu) * (1.0 / 16777215.0); }
+float smooth1(float t) { return t * t * (3.0 - 2.0 * t); }
+float fract1(float x) { return x - floor(x); }
+float noise(float x, float y, uint seed)
+{
+    float fx0 = floor(x), fy0 = floor(y);
+    int ix = int(fx0), iy = int(fy0);
+    float fx = smooth1(x - fx0), fy = smooth1(y - fy0);
+    float a = hashF(ix, iy, seed), b = hashF(ix + 1, iy, seed);
+    float c = hashF(ix, iy + 1, seed), d = hashF(ix + 1, iy + 1, seed);
+    float ab = a + (b - a) * fx, cd = c + (d - c) * fx;
+    return ab + (cd - ab) * fy;
+}
+float3 walkerOff(int w) { return w >= 0 ? gWalker[w].xyz : float3(0, 0, 0); }
+
+bool intersectPrim(uint i, float3 o, float3 d, float3 inv, float tMax, out float t, out float3 n)
+{
+    Prim p = sP[i];
+    float3 off = walkerOff(p.walker);
+    t = 0;
+    n = float3(0, 0, 0);
+    if (p.kind == 0)
+    {
+        float3 lo = p.lo + off, hi = p.hi + off;
+        float3 t1 = (lo - o) * inv, t2 = (hi - o) * inv;
+        float3 a = min(t1, t2), b = max(t1, t2);
+        float tmin = max(a.x, max(a.y, a.z));
+        float tmax = min(b.x, min(b.y, b.z));
+        if (tmax < tmin || tmin < 1e-4 || tmin >= tMax) return false;
+        t = tmin;
+        if (tmin == a.x) n = float3(d.x > 0 ? -1.0 : 1.0, 0, 0);
+        else if (tmin == a.y) n = float3(0, d.y > 0 ? -1.0 : 1.0, 0);
+        else n = float3(0, 0, d.z > 0 ? -1.0 : 1.0);
+        return true;
+    }
+    float3 c = p.lo + off;
+    float r = p.hi.x;
+    float3 oc = o - c;
+    float bb = dot(oc, d);
+    float h = bb * bb - (dot(oc, oc) - r * r);
+    if (h < 0) return false;
+    float tt = -bb - sqrt(h);
+    if (tt < 1e-4 || tt >= tMax) return false;
+    t = tt;
+    n = (o + d * tt - c) * (1.0 / r);
+    return true;
+}
+
+bool shadowed(float3 p)
+{
+    float3 d = gSun;
+    float3 inv = float3(1.0 / (abs(d.x) > 1e-6 ? d.x : 1e-6), 1.0 / d.y, 1.0 / (abs(d.z) > 1e-6 ? d.z : 1e-6));
+    float t;
+    float3 n;
+    for (uint i = 0; i < gPrimCount; ++i)
+        if (intersectPrim(i, p, d, inv, 1e30, t, n)) return true;
+    return false;
+}
+
+float3 sky(float3 d)
+{
+    float up = sqrt(max(d.y, 0.0));
+    float3 c = float3(lerp(0.62, 0.16, up), lerp(0.70, 0.34, up), lerp(0.80, 0.72, up));
+    if (d.y > 0.02)
+    {
+        float u = d.x / d.y * 0.6 + 0.02 * gSeconds, v = d.z / d.y * 0.6;
+        float cl = 0.65 * noise(u, v, gSeed + 11) + 0.35 * noise(u * 3.1, v * 3.1, gSeed + 12);
+        float cover = smooth1(clamp((cl - 0.55) / 0.25, 0.0, 1.0)) * min(1.0, d.y * 4.0);
+        c = lerp(c, float3(0.95, 0.95, 0.97), cover);
+    }
+    float s = max(0.0, dot(d, gSun));
+    float s2 = s * s, s4 = s2 * s2, s8 = s4 * s4;
+    float glow = (s > 0.97 ? exp(300.0 * log(s)) * 2.0 : 0.0) + s8 * s4 * 0.15;
+    return c + glow * float3(1.0, 0.92, 0.75);
+}
+
+float3 material(int prim, float3 pw, float3 n)
+{
+    if (prim < 0)
+    {
+        float tx = pw.x * 0.5, tz = pw.z * 0.5;
+        int ix = int(floor(tx)), iz = int(floor(tz));
+        float mx = min(fract1(tx), 1 - fract1(tx)), mz = min(fract1(tz), 1 - fract1(tz));
+        float tileVar = hashF(ix, iz, gSeed + 1);
+        float detail = noise(pw.x * 3.0, pw.z * 3.0, gSeed + 2);
+        float k = (0.24 + 0.14 * tileVar) * (0.75 + 0.5 * detail);
+        if (min(mx, mz) < 0.03) k *= 0.45;
+        float3 c = float3(k * 1.02, k * 0.98, k * 0.9);
+        float grass = smooth1(clamp((noise(pw.x * 0.09, pw.z * 0.09, gSeed + 3) - 0.55) / 0.15, 0.0, 1.0));
+        if (grass > 0)
+        {
+            float blades = noise(pw.x * 14.0, pw.z * 14.0, gSeed + 4);
+            c = lerp(c, float3(0.18 + 0.10 * blades, 0.36 + 0.22 * blades, 0.10 + 0.05 * blades), grass);
+        }
+        return c;
+    }
+    Prim p = sP[prim];
+    float3 q = pw - walkerOff(p.walker);
+    float u, v;
+    if (abs(n.x) > 0.5) { u = q.z; v = q.y; }
+    else if (abs(n.y) > 0.5) { u = q.x; v = q.z; }
+    else { u = q.x; v = q.y; }
+    switch (p.material)
+    {
+    case 1:
+    {
+        float wu = fract1(u / 3.0), wv = fract1(v / 3.5);
+        if (abs(n.y) < 0.5 && v > 1.5 && wu > 0.3 && wu < 0.7 && wv > 0.3 && wv < 0.78)
+        {
+            bool frame = wu < 0.33 || wu > 0.67 || wv < 0.34 || wv > 0.74 || abs(wu - 0.5) < 0.012;
+            return frame ? float3(0.75, 0.72, 0.66) : float3(0.07, 0.09, 0.13);
+        }
+        float row = floor(v / 0.22);
+        float bu = u / 0.5 + ((int(row) & 1) != 0 ? 0.5 : 0.0);
+        float mortarU = min(fract1(bu), 1 - fract1(bu)) * 0.5;
+        float mortarV = min(fract1(v / 0.22), 1 - fract1(v / 0.22)) * 0.22;
+        float bv = hashF(int(floor(bu)), int(row), p.seed);
+        if (min(mortarU, mortarV) < 0.012) return float3(0.62, 0.60, 0.56);
+        return float3(0.52 + 0.18 * bv, 0.26 + 0.08 * bv, 0.18 + 0.05 * bv);
+    }
+    case 2:
+    {
+        float k = 0.5 + 0.15 * noise(u * 2.0, v * 2.0, p.seed) + 0.08 * noise(u * 0.7, v * 6.0, p.seed + 1);
+        return float3(k, k, k * 1.03);
+    }
+    case 3:
+    {
+        float pu = fract1(u), pv = fract1(v);
+        bool frame = pu < 0.08 || pu > 0.92 || pv < 0.08 || pv > 0.92;
+        float plank = hashF(int(floor(v / 0.2)), int(floor(u)), p.seed);
+        float grain = noise(u * 1.5, v * 18.0, p.seed + 2);
+        float k = (0.55 + 0.2 * plank) * (0.85 + 0.3 * grain);
+        if (frame) k *= 0.6;
+        return float3(k * 0.78, k * 0.55, k * 0.32);
+    }
+    case 4: return float3(0.16, 0.16, 0.18);
+    case 5:
+    {
+        float hue = hashF(prim, 3, p.seed);
+        float stripe = fract1(q.y / 0.15) < 0.5 ? 1.0 : 0.7;
+        return float3((0.25 + 0.5 * hue) * stripe, (0.2 + 0.3 * (1 - hue)) * stripe, (0.55 - 0.3 * hue) * stripe);
+    }
+    case 6:
+    {
+        float k = 0.3 + 0.15 * noise(u * 3.0, v * 0.5, p.seed) + 0.1 * noise(u * 20.0, v * 2.0, p.seed + 1);
+        return float3(k * 0.9, k * 0.65, k * 0.4);
+    }
+    case 7:
+    {
+        float a = atan2(n.z, n.x), e = n.y;
+        float l1 = noise(a * 9.0, e * 9.0, p.seed), l2 = noise(a * 31.0, e * 31.0, p.seed + 1);
+        float k = 0.55 + 0.45 * (0.5 * l1 + 0.5 * l2);
+        return float3(0.14 * k, 0.38 * k, 0.10 * k);
+    }
+    default: return float3(0.82, 0.62, 0.50);
+    }
+}
+
+float tone(float c)
+{
+    float x = clamp(c, 0.0, 4.0) * 1.1;
+    x = x / (1.0 + 0.35 * x);
+    return pow(min(x, 1.0), 0.4545);
+}
+
+float3 shadeSample(float px, float py)
+{
+    float nx = (px + 0.5) / gSize.x * 2.0 - 1.0;
+    float ny = 1.0 - (py + 0.5) / gSize.y * 2.0;
+    float3 d = normalize(gFwd + gRight * (nx * gTanX) + gUp * (ny * gTanY));
+    float3 inv = 1.0 / float3(abs(d.x) > 1e-7 ? d.x : 1e-7, abs(d.y) > 1e-7 ? d.y : 1e-7, abs(d.z) > 1e-7 ? d.z : 1e-7);
+    float best = 1e30;
+    int hitPrim = -2;
+    float3 hitN = float3(0, 0, 0);
+    if (d.y < -1e-5)
+    {
+        best = -gPos.y / d.y;
+        hitPrim = -1;
+        hitN = float3(0, 1, 0);
+    }
+    for (uint i = 0; i < gPrimCount; ++i)
+    {
+        float t;
+        float3 n;
+        if (intersectPrim(i, gPos, d, inv, best, t, n))
+        {
+            best = t;
+            hitPrim = int(i);
+            hitN = n;
+        }
+    }
+    float3 c;
+    if (hitPrim == -2)
+    {
+        c = sky(d);
+    }
+    else
+    {
+        float3 p = gPos + d * best;
+        float3 a = material(hitPrim, p, hitN);
+        float ndl = max(0.0, dot(hitN, gSun));
+        float lit = ndl > 0.0 && !shadowed(p + hitN * 0.01) ? ndl : 0.0;
+        float amb = 0.20 + 0.10 * hitN.y;
+        c = a * (amb * float3(0.85, 0.92, 1.10) + 1.15 * lit * float3(1.0, 0.95, 0.85));
+        float fog = 1.0 - exp(-best / 240.0);
+        c = lerp(c, float3(0.62, 0.70, 0.80), fog);
+    }
+    return float3(tone(c.x), tone(c.y), tone(c.z));
+}
+
+// SyntheticScene's game3d HUD: crosshair, HUD box with glyph cells, subtitle strokes (pixel exact).
+float3 classicHud(int x, int y, float3 c)
+{
+    int w = int(gSize.x), h = int(gSize.y);
+    float s = float(w) / 1280.0;
+    int crossC = int(12 * s), crossT = max(1, int(1.5 * s + 0.5));
+    int dx = x - w / 2, dy = y - h / 2;
+    int ax = abs(dx), ay = abs(dy);
+    bool bar = (ay <= crossT && ax >= 4 && ax <= crossC) || (ax <= crossT && ay >= 4 && ay <= crossC);
+    bool edge = (ay <= crossT + 1 && ax >= 3 && ax <= crossC + 1) || (ax <= crossT + 1 && ay >= 3 && ay <= crossC + 1);
+    if (bar) c = float3(1, 1, 1);
+    else if (edge) c *= 0.2;
+    int hudX0 = int(16 * s), hudY0 = int(16 * s);
+    int hudX1 = hudX0 + int(220 * s), hudY1 = hudY0 + int(40 * s);
+    if (x >= hudX0 && x < hudX1 && y >= hudY0 && y < hudY1)
+    {
+        float cellW = 8.0 * s, cellH = 12.0 * s;
+        int cx = int(float(x - hudX0) / cellW), cy = int(float(y - hudY0) / cellH);
+        float lxc = fmod(float(x - hudX0), cellW), lyc = fmod(float(y - hudY0), cellH);
+        bool glyph = (hash3(cx, cy, 99u) & 3u) != 0 && lxc > 1.5 * s && lxc < 6.0 * s && lyc > 2.0 * s && lyc < 10.0 * s;
+        c = glyph ? float3(0.95, 0.95, 0.85) : float3(0.05, 0.07, 0.10);
+    }
+    int subW = int(360 * s), subH = int(24 * s);
+    int subX0 = (w - subW) / 2, subY0 = h - int(64 * s);
+    if (x >= subX0 && x < subX0 + subW && y >= subY0 && y < subY0 + subH)
+    {
+        float subCellW = 12.0 * s, subCellH = float(subH);
+        int cx = int(float(x - subX0) / subCellW);
+        float lxc = fmod(float(x - subX0), subCellW), lyc = float(y - subY0);
+        uint hh = hash3(cx, 7, 1234u);
+        bool space = (hh & 7u) == 0u;
+        float barY = (4.0 + float((hh >> 3) & 7u)) * s;
+        bool vert = lxc > 3.0 * s && lxc < 6.0 * s && lyc > 3.0 * s && lyc < subCellH - 3.0 * s;
+        bool horz = lxc > 1.0 * s && lxc < 10.0 * s && lyc > barY && lyc < barY + 3.0 * s;
+        bool vertE = lxc > 2.0 * s && lxc < 7.0 * s && lyc > 2.0 * s && lyc < subCellH - 2.0 * s;
+        bool horzE = lxc > 0.0 && lxc < 11.0 * s && lyc > barY - 1.0 * s && lyc < barY + 4.0 * s;
+        if (!space && (vert || horz)) c = float3(1.0, 1.0, 0.95);
+        else if (!space && (vertE || horzE)) c *= 0.15;
+    }
+    return c;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    for (uint k = gi; k < gPrimCount; k += 64) sP[k] = gPrims[k];
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x >= gSize.x || id.y >= gSize.y) return;
+    float3 c = float3(0, 0, 0);
+    for (uint sy = 0; sy < gAA; ++sy)
+        for (uint sx = 0; sx < gAA; ++sx)
+        {
+            float ox = (sx + 0.5) / gAA - 0.5, oy = (sy + 0.5) / gAA - 0.5;
+            c += shadeSample(float(id.x) + ox, float(id.y) + oy);
+        }
+    c /= float(gAA * gAA);
+    if (gFlags & 1u) c = classicHud(int(id.x), int(id.y), c);
+    if (gFlags & 2u) c = float3(1, 1, 1);
+    if (gFlags & 4u)
+    {
+        int x0 = int(gSize.x) / 2 - 32, y0 = int(gSize.y) / 2 - 32;
+        if (int(id.x) >= x0 && int(id.x) < x0 + 64 && int(id.y) >= y0 && int(id.y) < y0 + 64) c = float3(1, 1, 1);
+    }
+    gOut[id.xy] = float4(saturate(c), 1.0);
+}
+)HLSL";
+
+struct GpuPrim {
+    float lo[3];
+    int32_t kind;
+    float hi[3];
+    int32_t material;
+    uint32_t seed;
+    int32_t walker;
+    uint32_t pad[2];
+};
+static_assert(sizeof(GpuPrim) == 48, "matches the HLSL Prim");
+
+struct alignas(16) FrameCb {
+    float pos[3];
+    float seconds;
+    float fwd[3];
+    float tanX;
+    float right[3];
+    float tanY;
+    float up[3];
+    uint32_t primCount;
+    float sun[3];
+    uint32_t seed;
+    uint32_t size[2];
+    uint32_t aa;
+    uint32_t flags;
+    float walker[kMaxWalkers][4];
+};
+
+}  // namespace
+
+bool Game3DGpu::init(ID3D11Device* device, const Game3D& scene, std::string* error) {
+    scene_ = &scene;
+    const auto& prims = scene.prims();
+    if (prims.size() > static_cast<size_t>(kMaxPrims) || scene.walkerCount() > kMaxWalkers) {
+        if (error) *error = "game3d: too many primitives for the GPU renderer";
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3DBlob> code, log;
+    if (FAILED(D3DCompile(kShader, std::strlen(kShader), "game3d", nullptr, nullptr, "main", "cs_5_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &log))) {
+        if (error) *error = std::string("game3d shader: ") + (log ? static_cast<const char*>(log->GetBufferPointer()) : "?");
+        return false;
+    }
+    if (FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs_))) {
+        if (error) *error = "game3d: CreateComputeShader";
+        return false;
+    }
+    std::vector<GpuPrim> data(prims.size());
+    for (size_t i = 0; i < prims.size(); ++i) {
+        const Game3D::Prim& p = prims[i];
+        GpuPrim& g = data[i];
+        g.lo[0] = p.lo.x; g.lo[1] = p.lo.y; g.lo[2] = p.lo.z;
+        g.hi[0] = p.hi.x; g.hi[1] = p.hi.y; g.hi[2] = p.hi.z;
+        g.kind = p.kind;
+        g.material = p.material;
+        g.seed = p.seed;
+        g.walker = p.walker;
+        g.pad[0] = g.pad[1] = 0;
+    }
+    primCount_ = static_cast<uint32_t>(data.size());
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = static_cast<UINT>(std::max<size_t>(1, data.size()) * sizeof(GpuPrim));
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = sizeof(GpuPrim);
+    D3D11_SUBRESOURCE_DATA init{data.data(), 0, 0};
+    if (data.empty() || FAILED(device->CreateBuffer(&bd, &init, &prims_)) ||
+        FAILED(device->CreateShaderResourceView(prims_.Get(), nullptr, &primsSrv_))) {
+        if (error) *error = "game3d: primitive buffer";
+        return false;
+    }
+    D3D11_BUFFER_DESC cd{};
+    cd.ByteWidth = sizeof(FrameCb);
+    cd.Usage = D3D11_USAGE_DEFAULT;
+    cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(device->CreateBuffer(&cd, nullptr, &cb_))) {
+        if (error) *error = "game3d: constant buffer";
+        return false;
+    }
+    return true;
+}
+
+void Game3DGpu::render(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* target, int width, int height,
+                       const View& v) {
+    constexpr float kPi = 3.14159265358979f;
+    const Game3D::Camera& cam = v.cam;
+    FrameCb cb{};
+    const float sy = std::sin(cam.yaw), cy = std::cos(cam.yaw), sp = std::sin(cam.pitch), cp = std::cos(cam.pitch);
+    const Vec3 fwd{sy * cp, sp, cy * cp};
+    const Vec3 right{cy, 0.0f, -sy};
+    const Vec3 up{fwd.y * right.z - fwd.z * right.y, fwd.z * right.x - fwd.x * right.z, fwd.x * right.y - fwd.y * right.x};
+    cb.pos[0] = cam.pos.x; cb.pos[1] = cam.pos.y; cb.pos[2] = cam.pos.z;
+    cb.fwd[0] = fwd.x; cb.fwd[1] = fwd.y; cb.fwd[2] = fwd.z;
+    cb.right[0] = right.x; cb.right[1] = right.y; cb.right[2] = right.z;
+    cb.up[0] = up.x; cb.up[1] = up.y; cb.up[2] = up.z;
+    cb.seconds = static_cast<float>(v.seconds);
+    cb.tanY = std::tan(0.5f * cam.fovY * kPi / 180.0f);
+    cb.tanX = cb.tanY * static_cast<float>(width) / static_cast<float>(height);
+    cb.primCount = primCount_;
+    const Vec3 sun = scene_->sun();
+    cb.sun[0] = sun.x; cb.sun[1] = sun.y; cb.sun[2] = sun.z;
+    cb.seed = scene_->seed();
+    cb.size[0] = static_cast<uint32_t>(width);
+    cb.size[1] = static_cast<uint32_t>(height);
+    cb.aa = static_cast<uint32_t>(std::clamp(v.aa, 1, 4));
+    cb.flags = (v.classicHud ? 1u : 0u) | (v.flash == 1 ? 2u : 0u) | (v.flash == 2 ? 4u : 0u);
+    for (int w = 0; w < scene_->walkerCount(); ++w) {
+        const Vec3 o = scene_->walkerOffset(w, static_cast<float>(v.seconds));
+        cb.walker[w][0] = o.x; cb.walker[w][1] = o.y; cb.walker[w][2] = o.z;
+    }
+    ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
+    ID3D11Buffer* cbs = cb_.Get();
+    ID3D11ShaderResourceView* srv = primsSrv_.Get();
+    ctx->CSSetShader(cs_.Get(), nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &cbs);
+    ctx->CSSetShaderResources(0, 1, &srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+    ctx->Dispatch(static_cast<UINT>((width + 7) / 8), static_cast<UINT>((height + 7) / 8), 1);
+    ID3D11UnorderedAccessView* noUav = nullptr;
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+    ctx->CSSetShaderResources(0, 1, &noSrv);
+}
+
+}  // namespace gfg

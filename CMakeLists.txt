@@ -70,6 +70,7 @@ if(GARLYFG_ENABLE_D3D11)
         src/d3d11/d3d11_interpolator.cpp
         src/d3d11/d3d11_shaders.cpp
         src/d3d11/hdr_eval.cpp
+        src/d3d11/game3d_gpu.cpp
         # Live mode: window capture (Windows.Graphics.Capture) + overlay presentation
         src/live/wgc_capture.cpp
         src/live/dxgi_capture.cpp

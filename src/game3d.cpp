@@ -237,7 +237,7 @@ void Game3D::prepare(double seconds, const Camera& cam, int width, int height, F
     f.fwd = v3(std::sin(cam.yaw) * std::cos(cam.pitch), std::sin(cam.pitch), std::cos(cam.yaw) * std::cos(cam.pitch));
     f.right = v3(std::cos(cam.yaw), 0, -std::sin(cam.yaw));
     f.up = cross(f.fwd, f.right);
-    f.tanY = std::tan(0.5f * 62.0f * kPi / 180.0f);  // 62 degree vertical field of view (~95 horizontal at 16:9)
+    f.tanY = std::tan(0.5f * cam.fovY * kPi / 180.0f);
     f.tanX = f.tanY * static_cast<float>(width) / static_cast<float>(height);
     f.walkerPos.resize(walkers_.size());
     for (size_t w = 0; w < walkers_.size(); ++w) f.walkerPos[w] = walkerOffset(static_cast<int>(w), f.seconds);

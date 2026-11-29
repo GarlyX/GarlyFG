@@ -22,6 +22,7 @@ public:
     struct Camera {
         Vec3 pos;
         float yaw = 0, pitch = 0;  // radians; yaw 0 looks along +z, positive yaw turns right
+        float fovY = 62.0f;        // vertical field of view, degrees (~95 horizontal at 16:9)
     };
     Camera scriptedCamera(double seconds) const;
 
@@ -40,7 +41,7 @@ public:
     void prepare(double seconds, const Camera& cam, int width, int height, Frame& f) const;
     void shade(const Frame& f, float px, float py, float& r, float& g, float& b) const;
 
-private:
+    // Scene data for the GPU renderer (d3d11/game3d_gpu.cpp), which ports shade() to HLSL.
     struct Prim {
         int kind = 0;  // 0 box (axis aligned), 1 sphere
         Vec3 lo, hi;   // box bounds; sphere: lo = centre, hi.x = radius
@@ -48,6 +49,13 @@ private:
         uint32_t seed = 0;
         int walker = -1;  // >= 0: moved by walkers_[walker] (lo / hi are relative to the walker's feet)
     };
+    const std::vector<Prim>& prims() const { return prims_; }
+    int walkerCount() const { return static_cast<int>(walkers_.size()); }
+    Vec3 walkerOffset(int w, float seconds) const;
+    Vec3 sun() const { return sun_; }
+    uint32_t seed() const { return seed_; }
+
+private:
     struct Walker {
         Vec3 a, b;  // walks between a and b
         float period = 6.0f, phase = 0.0f;
@@ -60,7 +68,6 @@ private:
 
     void addBox(Vec3 lo, Vec3 hi, int material, int walker = -1);
     void addSphere(Vec3 c, float radius, int material, int walker = -1);
-    Vec3 walkerOffset(int w, float seconds) const;
     bool primBounds(const Frame& f, int i, Vec3& lo, Vec3& hi) const;  // world bounds at the frame's instant
     bool intersect(const Frame& f, int i, const Vec3& o, const Vec3& d, const Vec3& inv, float tMax, float& t,
                    Vec3& n) const;

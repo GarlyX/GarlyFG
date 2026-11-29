@@ -1,11 +1,19 @@
 #if defined(GARLYFG_HAS_D3D11)
 #include "d3d11/d3d11_interpolator.hpp"
+#if defined(GARLYFG_HAS_D3D11)
+#include "d3d11/game3d_gpu.hpp"
+#include "game3d.hpp"
+#include "garlyfg/metrics.hpp"
+#include "garlyfg/synthetic_scene.hpp"
+#endif
 #endif
 #include "test_framework.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -922,5 +930,55 @@ GFG_TEST("d3d11: shared device is created once and reused") {
     GFG_CHECK(d.initialize(64, 64, s, &err));
     GFG_CHECK(d.device() != a.device());  // dropped: a new shared device
     D3D11Interpolator::dropSharedDevices();
+}
+GFG_TEST("game3d: GPU renderer matches the CPU reference") {
+    Microsoft::WRL::ComPtr<ID3D11Device> dev;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return;  // no WARP on this machine
+    constexpr int w = 320, h = 180;
+    for (double frame : {0.0, 9.0, 40.0}) {  // fast flick, after it, the colonnade walk
+        SyntheticScene cpu(SceneType::Game3D, w, h, 11);
+        cpu.setAntiAlias(1);
+        ImageRGBA8 ref;
+        cpu.render(frame, ref);
+        Game3D scene(11);
+        Game3DGpu gpu;
+        std::string err;
+        GFG_CHECK(gpu.init(dev.Get(), scene, &err));
+        if (!err.empty()) std::printf("%s\n", err.c_str());
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex, staging;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+        GFG_CHECK(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &tex)));
+        GFG_CHECK(SUCCEEDED(dev->CreateUnorderedAccessView(tex.Get(), nullptr, &uav)));
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        GFG_CHECK(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &staging)));
+        Game3DGpu::View v;
+        v.seconds = 3.7 + frame / 30.0;  // SyntheticScene's game3d time at its default 30 FPS
+        v.cam = scene.scriptedCamera(v.seconds);
+        gpu.render(ctx.Get(), uav.Get(), w, h, v);
+        ctx->CopyResource(staging.Get(), tex.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        GFG_CHECK(SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m)));
+        ImageRGBA8 out(w, h);
+        for (int y = 0; y < h; ++y)
+            std::memcpy(out.row(y), static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, w * 4);
+        ctx->Unmap(staging.Get(), 0);
+        const double p = psnr(ref, out);
+        std::printf("    game3d GPU vs CPU, frame %.0f: %.1f dB\n", frame, p);
+        GFG_CHECK(p >= 30.0);
+    }
 }
 #endif

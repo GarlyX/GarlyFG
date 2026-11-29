@@ -6,8 +6,10 @@
 //   --scene game3d (default): a 3D courtyard seen by a first-person camera that walks, runs, strafes and flicks the
 //              view like a mouse (30 s loop); the world runs in real time, so a slow or jittery frame rate shows
 //              the motion a game would. --interactive: walk yourself (WASD, Shift runs, mouse looks, Esc quits).
-//   Presentation: a D3D11 flip-model swap chain like a game, with --gpu-load 0.9 (GPU work per frame as a share of
-//   the frame interval: a game keeps the GPU busy, which delays GarlyFG's GPU work and presents). --gdi: old GDI path.
+//   Presentation: a D3D11 flip-model swap chain like a game; game3d is rendered on the GPU (d3d11/game3d_gpu, the
+//   same scene as the CPU reference; --cpu-render: CPU ray caster, ~6 FPS at 720p). --gpu-load 0.9: GPU work per
+//   frame (rendering + an extra load) as a share of the frame interval: a game keeps the GPU busy, which delays
+//   GarlyFG's GPU work and presents. --gdi: old GDI path (CPU rendering).
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
 //   --flash-patch: only a 64x64 white square in the centre flashes (the frame is not a scene cut, so
@@ -24,6 +26,7 @@
 
 #include "tool_common.hpp"
 #if defined(GARLYFG_TESTWINDOW_GPU)
+#include "game3d.hpp"
 #include "gpu_present.hpp"
 #endif
 
@@ -80,7 +83,8 @@ int main(int argc, char** argv) {
                     "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE [--flash-patch]] [--tiny] [--interactive]\n"
                     "  --scene game3d (varsayılan): 3B avlu, yürüyen / koşan / fareyle hızla dönen birinci şahıs kamera\n"
                     "  --interactive: game3d'de kendiniz gezin (WASD, Shift koşar, fare bakar, Esc çıkar)\n"
-                    "  --gpu-load 0.9: her karede kare süresinin bu payı kadar GPU işi (oyun gibi GPU'yu doldurur; 0 = yok)\n"
+                    "  --gpu-load 0.9: her karede kare süresinin bu payı kadar GPU işi (çizim + ek yük; oyun gibi GPU'yu doldurur)\n"
+                    "  --cpu-render: game3d'yi GPU yerine CPU'da çiz (referans, yavaş)\n"
                     "  --gdi: D3D11 takas zinciri yerine eski GDI çizimi\n"
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n");
@@ -150,6 +154,14 @@ int main(int argc, char** argv) {
         }
     }
     bool reportedLoad = false;
+    Game3D world(11);  // same seed as the CPU scene below
+    bool gpuGame = false;
+    if (useGpu && game && !tiny && !args.has("cpu-render")) {
+        std::string gerr;
+        gpuGame = gpu.startGame(world, &gerr);
+        if (!gpuGame) std::fprintf(stderr, "UYARI: GPU çizici: %s - CPU ile çizilir\n", gerr.c_str());
+        else std::printf("Çizim: GPU (game3d)\n");
+    }
 #endif
     ImageRGBA8 img;
     std::vector<uint8_t> bgra(static_cast<size_t>(res.w) * res.h * 4);
@@ -210,6 +222,40 @@ int main(int argc, char** argv) {
             g_mouseDx = g_mouseDy = 0;
             sc.setCamera(&pose);
         }
+#if defined(GARLYFG_TESTWINDOW_GPU)
+        if (gpuGame) {
+            Game3DGpu::View view;
+            view.seconds = 3.7 + sceneTime / fps;  // SyntheticScene's game3d time
+            view.cam = world.scriptedCamera(view.seconds);
+            if (interactive) {
+                view.cam.pos = Vec3{pose.x, pose.y, pose.z};
+                view.cam.yaw = pose.yaw;
+                view.cam.pitch = pose.pitch;
+            }
+            view.aa = sc.antiAlias();
+            view.flash = flash ? (flashPatch ? 2 : 1) : 0;
+            view.frame = static_cast<uint32_t>(frame);
+            const double presentTime = nowSeconds();
+            gpu.presentGame(view);
+            if (!reportedLoad && gpu.calibrated()) {
+                std::printf("GPU yükü ayarlandı: kare başına %.1f ms çizim + %.1f ms ek iş (hedef %.1f ms)\n",
+                            gpu.renderMs(), gpu.loadMs(), gpu.targetMs());
+                std::fflush(stdout);
+                reportedLoad = true;
+            }
+            if (flash && flashLog) {
+                std::fprintf(flashLog, "%.7f\n", presentTime);
+                std::fflush(flashLog);
+            }
+            ++frame;
+            double dt = 1.0 / fps;
+            if (jitter > 0) dt *= std::max(0.3, 1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
+            next += dt;
+            if (nowSeconds() - next > 0.25) next = nowSeconds();  // fell behind: resync
+            waitUntil(next);
+            continue;
+        }
+#endif
         if (!tiny || frame == 0) sc.render(tiny ? 0.0 : sceneTime, img, &pool);
         if (tiny) {
             static int px = -1, py = -1;
