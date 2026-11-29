@@ -265,6 +265,7 @@ int runCorpus(const tools::Args& args) {
             if (parseQuality(args.get("quality", "balanced"), q)) s.quality = q;
             s.adapterIndex = tools::parseAdapter(args);
             if (args.has("fallback")) s.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
+            if (args.has("flow")) s.flowLevel = args.getInt("flow", 0);
             auto fg = createAndInitialize(s, w, h, &err);
             if (!fg) {
                 std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());

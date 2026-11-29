@@ -188,7 +188,7 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
             fg.interpolate(t, &out);
             if (extrapolate) blend = B;
             else blendImages(A, B, t, blend);
-            if (extrapolate && !dumpDir.empty()) {
+            if (!dumpDir.empty()) {
                 char name[64];
                 std::snprintf(name, sizeof(name), "/%05d_pred.bmp", i + k + ahead);
                 saveBMP(dumpDir + name, out);
@@ -196,7 +196,9 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
                 saveBMP(dumpDir + name, gt);
             }
             const double pf = psnr(out, gt), pd = psnr(t < 0.5f ? A : B, gt);
-            if (verbose) std::printf("    kare %d: GarlyFG %.2f dB, kopya %.2f dB\n", i + k + ahead, pf, pd);
+            if (verbose)
+                std::printf("    kare %d: GarlyFG %.2f dB, kopya %.2f dB | maliyet %.4f tutarsız %.3f\n", i + k + ahead, pf,
+                            pd, fg.stats().meanCost, fg.stats().inconsistentFraction);
             r.psnrFG += pf;
             r.ssimFG += ssim(out, gt);
             r.edgeFG += edgePsnr(out, gt);
