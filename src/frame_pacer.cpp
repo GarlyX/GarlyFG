@@ -106,26 +106,41 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
     else emitFixed(start, slots);
     nextSlot_ = start + (adaptive() ? procInterval_ : interval_);
 
-    if (snap_ && !adaptive()) {
-        // Aim each frame at a refresh: present `margin` before the first vblank the slot can make.
-        // A generated frame that would land on the same refresh as the previous one is dropped
-        // (it would never be visible); the real frame is always kept, one refresh later if needed.
+    if (snap_ && !adaptive() && !slots.empty()) {
+        // Aim each frame at a refresh: present `margin` before the vblank it should be shown at. The real frame
+        // (last slot) keeps the first refresh it can make; the generated frames get the free refreshes before
+        // it. When there are fewer free refreshes than generated frames (output above the refresh rate, or a
+        // late real frame), an evenly spaced subset is shown and the rest dropped - dropping them one by one
+        // against the previous refresh used to discard every generated frame once the real frames had been
+        // pushed a refresh late (3x at 80-88 FPS on 200 Hz: output = game FPS).
+        const PresentSlot realSlot = slots.back();
+        double realVb = vblankAtOrAfter(std::max(realSlot.time, ready) + margin_);
+        if (realVb <= lastVblank_ + 1e-6) realVb = lastVblank_ + period_;
+        const int generated = static_cast<int>(slots.size()) - 1;
+        double firstVb = generated > 0 ? vblankAtOrAfter(std::max(slots.front().time, ready) + margin_) : realVb;
+        if (firstVb <= lastVblank_ + 1e-6) firstVb = lastVblank_ + period_;
+        const int freeVb = std::max(0, static_cast<int>(std::floor((realVb - firstVb) / period_ + 1e-6)));
         std::vector<PresentSlot> snapped;
-        for (size_t i = 0; i < slots.size(); ++i) {
-            const bool real = i + 1 == slots.size();
-            double vb = vblankAtOrAfter(std::max(slots[i].time, ready) + margin_);
-            if (vb <= lastVblank_ + 1e-6) {
-                if (!real) {
-                    ++droppedByDisplay_;
-                    continue;
-                }
-                vb = lastVblank_ + period_;
+        double prevVb = lastVblank_;
+        if (generated > 0 && freeVb > 0) {
+            const int keep = std::min(generated, freeVb);
+            for (int k = 0; k < keep; ++k) {
+                // k-th kept generated frame: evenly spread over the generated ones
+                const int idx = keep == generated ? k : static_cast<int>(std::lround((k + 1.0) * generated / (keep + 1.0))) - 1;
+                const PresentSlot& g = slots[static_cast<size_t>(std::clamp(idx, 0, generated - 1))];
+                double vb = std::max(vblankAtOrAfter(std::max(g.time, ready) + margin_), prevVb + period_);
+                if (vb >= realVb - 1e-6) break;
+                PresentSlot out = g;
+                out.time = vb - margin_;
+                snapped.push_back(out);
+                prevVb = vb;
             }
-            lastVblank_ = vb;
-            PresentSlot s = slots[i];
-            s.time = vb - margin_;
-            snapped.push_back(s);
         }
+        droppedByDisplay_ += generated - static_cast<int>(snapped.size());
+        PresentSlot r = realSlot;
+        r.time = realVb - margin_;
+        snapped.push_back(r);
+        lastVblank_ = realVb;
         slots.swap(snapped);
     }
     // Latency of the real frame: the last slot when interpolating, the slot showing t = 1 when extrapolating.
