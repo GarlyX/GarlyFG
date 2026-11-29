@@ -4,8 +4,10 @@
 #include <dxgi1_2.h>
 #include <timeapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -838,6 +840,34 @@ bool D3D11Interpolator::afterUpload() {
     }
     estimateFlow(prev, newest_, medF_, medF16_, temporal ? prevF_.srv.Get() : nullptr);
     lap(stats_.stageFlowFwdMs);
+    if (motionSummary_) {
+        if (motionW_ != medF_.w || motionH_ != medF_.h) {  // first use or new size: (re)create the ring
+            D3D11_TEXTURE2D_DESC d{};
+            medF_.tex->GetDesc(&d);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            d.MiscFlags = 0;
+            for (int k = 0; k < 3; ++k) {
+                motionStaging_[k].Reset();
+                motionPending_[k] = false;
+                device_->CreateTexture2D(&d, nullptr, &motionStaging_[k]);
+            }
+            motionW_ = medF_.w;
+            motionH_ = medF_.h;
+        }
+        // Into a slot that is not waiting to be read (the oldest pending one is overwritten if all are).
+        int slot = 0;
+        for (int k = 0; k < 3; ++k)
+            if (!motionPending_[k] || motionSerial_[k] < motionSerial_[slot]) slot = k;
+        for (int k = 0; k < 3; ++k)
+            if (!motionPending_[k]) { slot = k; break; }
+        if (motionStaging_[slot]) {
+            ctx_->CopyResource(motionStaging_[slot].Get(), medF_.tex.Get());
+            motionPending_[slot] = true;
+            motionSerial_[slot] = ++motionNext_;
+        }
+    }
     estimateFlow(newest_, prev, medB_, medB16_, temporal ? prevB_.srv.Get() : nullptr);
     lap(stats_.stageFlowBwdMs);
     hasTemporal_ = true;
@@ -983,6 +1013,37 @@ bool D3D11Interpolator::interpolate(float t, ImageRGBA8* out) {
     }
 
     if (out) resolveStats();
+    return true;
+}
+
+bool D3D11Interpolator::motionSummary(float& p90Px) {
+    // Newest finished copy wins; older ones that are ready are discarded with it.
+    int best = -1;
+    for (int k = 0; k < 3; ++k) {
+        if (!motionPending_[k]) continue;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (ctx_->Map(motionStaging_[k].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) continue;
+        ctx_->Unmap(motionStaging_[k].Get(), 0);
+        if (best < 0 || motionSerial_[k] > motionSerial_[best]) best = k;
+    }
+    if (best < 0) return false;
+    for (int k = 0; k < 3; ++k)
+        if (motionPending_[k] && motionSerial_[k] < motionSerial_[best]) motionPending_[k] = false;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx_->Map(motionStaging_[best].Get(), 0, D3D11_MAP_READ, 0, &m))) return false;  // ready: no wait
+    const float scale = params_.flowScale();
+    motionScratch_.resize(static_cast<size_t>(motionW_) * motionH_);
+    for (int y = 0; y < motionH_; ++y) {
+        const float* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(m.pData) + y * m.RowPitch);
+        for (int x = 0; x < motionW_; ++x)
+            motionScratch_[static_cast<size_t>(y) * motionW_ + x] = std::hypot(row[x * 4], row[x * 4 + 1]) * scale;
+    }
+    ctx_->Unmap(motionStaging_[best].Get(), 0);
+    motionPending_[best] = false;
+    if (motionScratch_.empty()) return false;
+    const size_t k90 = motionScratch_.size() * 9 / 10;
+    std::nth_element(motionScratch_.begin(), motionScratch_.begin() + static_cast<std::ptrdiff_t>(k90), motionScratch_.end());
+    p90Px = motionScratch_[k90];
     return true;
 }
 

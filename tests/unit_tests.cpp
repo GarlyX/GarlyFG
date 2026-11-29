@@ -255,6 +255,20 @@ GFG_TEST("pacer: extrapolation shows an early real frame at once") {
     }
 }
 
+GFG_TEST("pacer: switching to interpolation shows the next real frame alone") {
+    FramePacer p(3);
+    std::vector<PresentSlot> s;
+    p.onRealFrame(1.0, 0.001, s);
+    p.onRealFrame(1.033, 0.001, s);
+    GFG_CHECK(s.size() == 3);
+    p.skipGeneratedOnce();
+    p.onRealFrame(1.066, 0.001, s);
+    GFG_CHECK(s.size() == 1);
+    GFG_CHECK_NEAR(s.front().t, 1.0, 1e-6);
+    p.onRealFrame(1.1, 0.001, s);
+    GFG_CHECK(s.size() == 3);  // only once
+}
+
 GFG_TEST("pacer: invalid display period") {
     FramePacer p(2);
     p.setDisplay(0.0, 1.0, true);

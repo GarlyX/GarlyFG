@@ -101,7 +101,8 @@ int runCapture(const CliOptions& o) {
                     " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s%s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
                     s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel),
-                    (std::string(s.extrapolating ? " | tahmin" : "") + (s.halfRate ? " | yarım hız" : "")).c_str(),
+                    (std::string(s.extrapolating ? " | tahmin" : "") + (s.fastMotion ? " | hızlı hareket: ara kare" : "") +
+                     (s.halfRate ? " | yarım hız" : "") + " | hareket %" + std::to_string(static_cast<int>(s.motionPx * 10 + 0.5) / 10.0).substr(0, 4)).c_str(),
                     s.ratio, s.uneven,
                     s.worstIntervalMs,
                     s.vramMb, s.status.c_str());

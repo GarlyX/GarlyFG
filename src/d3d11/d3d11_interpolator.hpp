@@ -41,6 +41,12 @@ public:
     // Only for one user at a time (the immediate context is not thread safe): a session that was abandoned while
     // stuck calls dropSharedDevices() so the next one does not share a context with the stuck thread.
     void setSharedDevice(bool on) { sharedDevice_ = on; }
+
+    // Motion summary (live mode): the forward flow of each pair is copied to a staging ring and read back a frame or
+    // two later without waiting for the GPU. motionSummary() gives the newest one that is ready: the 90th percentile
+    // of the motion vector length in full-resolution pixels per real frame interval.
+    void setMotionSummary(bool on) { motionSummary_ = on; }
+    bool motionSummary(float& p90Px);
     static bool prewarmSharedDevice(int adapterIndex, std::string* error = nullptr);
     static void dropSharedDevices();
     bool hdr() const { return colorFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT; }
@@ -126,6 +132,13 @@ private:
     Tex medF16_, medB16_;  // R16G16_FLOAT copies of the median flow, read by the interpolation pass
     bool hasTemporal_ = false;
     ComPtr<ID3D11Texture2D> outStaging_, flowStaging_;
+    bool motionSummary_ = false;
+    ComPtr<ID3D11Texture2D> motionStaging_[3];
+    bool motionPending_[3] = {false, false, false};
+    uint64_t motionSerial_[3] = {0, 0, 0};
+    uint64_t motionNext_ = 0;
+    int motionW_ = 0, motionH_ = 0;
+    std::vector<float> motionScratch_;
     ComPtr<ID3D11Buffer> statsBuf_, statsStaging_;
     ComPtr<ID3D11UnorderedAccessView> statsUav_;
     // Raw float2 per pixel: selected vectors, ping-pong (one is read as the previous frame's, the other written).

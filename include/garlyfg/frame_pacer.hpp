@@ -42,6 +42,9 @@ public:
     // Extrapolation (Phase 14): the real frame is presented first (t = 1), the generated frames after it are
     // predictions (t = 1 + k/m). Saves about one real-frame interval of latency compared to interpolation.
     void setExtrapolate(bool e) { extrapolate_ = e; }
+    // The next real frame is shown alone (its generated frames are dropped): when extrapolation switches to
+    // interpolation, the in-between frames of that pair lie before what the predicted frames already showed.
+    void skipGeneratedOnce() { skipOnce_ = true; }
     bool extrapolate() const { return extrapolate_; }
     bool adaptive() const { return targetFps_ > 0.0; }
     // Output frames per real frame currently produced (multiplier, or interval * target).
@@ -81,6 +84,7 @@ private:
     // target mode
     double targetFps_ = 0.0, maxRatio_ = 8.0;
     bool extrapolate_ = false;
+    bool skipOnce_ = false;
     // Interval between the frames the consumer actually processed (no division by skipped frames, zero
     // deltas included: WGC timestamps are quantized and two captures can share one). Target mode covers
     // exactly this span per real frame, so the output rate equals the target however many frames are skipped.

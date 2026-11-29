@@ -347,7 +347,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     s.flowLevel = flowLevel;
 
     D3D11Interpolator fg;
-    fg.setSharedDevice(true);  // created at app launch (prewarm): no device creation while the game fills the GPU
+    fg.setSharedDevice(true);
+    fg.setMotionSummary(true);  // created at app launch (prewarm): no device creation while the game fills the GPU
     const bool hdr = cfg.hdr > 0 || (cfg.hdr < 0 && monitorIsHdr(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)));
     fg.setColorFormat(hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM);
     const RECT bounds = live::visibleWindowBounds(target);
@@ -437,6 +438,17 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     bool extrapolating = cfg.latency == LatencyMode::Ultra || latencyBudget;
     double displayOverheadMs = 5.0;  // present -> shown, learned from the display statistics
     int slowWindows = 0, fastWindows = 0;
+    // Clean image first (user's choice): extrapolation smears edges on fast camera turns (The Last of Us, dark streaks
+    // at door frames and pillars), so while the image moves fast the budget's extrapolation pauses and the frames are
+    // interpolated - 15-30 ms for those moments instead of 2-9 ms. Measured per real frame from the motion vectors
+    // (90th percentile, share of the frame width per real frame); back to extrapolation after 8 calm frames. On the
+    // game3d scene (30 FPS, exact ground truth) extrapolation stayed at 30-34 dB below 1.2 % and fell to 23-29 dB
+    // above it, always ~3 dB under interpolation.
+    constexpr double kFastMotion = 0.012, kCalmMotion = 0.006;
+    bool budgetExtrapolate = extrapolating;  // what the latency budget wants
+    bool fastMotion = false;
+    int calmFrames = 0;
+    double motionShare = 0.0;
     const float userFallback = s.fallbackStrength;
     pacer.setExtrapolate(extrapolating);
     if (latencyBudget) {  // starts extrapolating: same fallback as after a switch (see below)
@@ -618,6 +630,25 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         }
         capture.release();
         haveFrame = true;
+        if (latencyBudget) {
+            float p90 = 0.0f;
+            if (fg.motionSummary(p90) && fgW > 0) {
+                motionShare = p90 / static_cast<double>(fgW);
+                if (!fastMotion && motionShare > kFastMotion) {
+                    fastMotion = true;
+                    calmFrames = 0;
+                } else if (fastMotion) {
+                    calmFrames = motionShare < kCalmMotion ? calmFrames + 1 : 0;
+                    if (calmFrames >= 8) fastMotion = false;
+                }
+            }
+            const bool want = budgetExtrapolate && !fastMotion;
+            if (want != extrapolating) {
+                if (!want) pacer.skipGeneratedOnce();
+                extrapolating = want;
+                pacer.setExtrapolate(want);
+            }
+        }
 
         if (!fg.hasPair()) {
             overlay.draw(fg.newestFrameSRV());
@@ -737,11 +768,12 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 // What interpolation would cost now: the hold plus ~1 ms of work plus the way to the display.
                 const double interpLatency =
                     (1.0 - 1.0 / std::max(1.0, stats.ratio)) * 1000.0 / stats.captureFps + 1.0 + displayOverheadMs;
-                if (!extrapolating) {
+                if (!budgetExtrapolate) {
                     slowWindows = (shownLatency > kLatencyBudgetMs || interpLatency > kLatencyBudgetMs) ? slowWindows + 1 : 0;
                     if (slowWindows >= 2) {
-                        extrapolating = true;
-                        pacer.setExtrapolate(true);
+                        budgetExtrapolate = true;
+                        extrapolating = !fastMotion;
+                        pacer.setExtrapolate(extrapolating);
                         // Slow game: per-frame motion is large and the vectors fail on fast camera turns (The Last
                         // of Us at ~30 FPS: doubled edges on a flashlit wall). Fall back towards the real frame there.
                         s.fallbackStrength = std::max(userFallback, 0.5f);  // kept by later re-initialisations
@@ -751,6 +783,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 } else {
                     fastWindows = interpLatency < 0.8 * kLatencyBudgetMs ? fastWindows + 1 : 0;
                     if (fastWindows >= 5) {
+                        budgetExtrapolate = false;
                         extrapolating = false;
                         pacer.setExtrapolate(false);
                         s.fallbackStrength = userFallback;
@@ -760,6 +793,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 }
             }
             stats.extrapolating = extrapolating;
+            stats.fastMotion = fastMotion && budgetExtrapolate;
+            stats.motionPx = motionShare * 100.0;
             if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && !latencyBudget &&
                 shownLatency > 30.0) {
                 char b[256];

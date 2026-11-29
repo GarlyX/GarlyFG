@@ -108,6 +108,10 @@ void FramePacer::onRealFrame(double arrival, double processing, std::vector<Pres
     if (adaptive()) emitTarget(start, ready, slots);
     else emitFixed(start, slots);
     nextSlot_ = start + (adaptive() ? procInterval_ : interval_);
+    if (skipOnce_) {
+        skipOnce_ = false;
+        if (slots.size() > 1) slots.erase(slots.begin(), slots.end() - 1);  // the last slot is the real frame
+    }
 
     if (snap_ && !adaptive() && !slots.empty()) {
         // Aim each frame at a refresh: present `margin` before the vblank it should be shown at. The real frame
