@@ -50,7 +50,7 @@ void HotkeyListener::start() {
             tid_ = GetCurrentThreadId();
             okToggle_ = RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G') != 0;
             okMult_ = RegisterHotKey(nullptr, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M') != 0;
-            RegisterHotKey(nullptr, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');  // counter on / off
+            okCounter_ = RegisterHotKey(nullptr, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H') != 0;  // counter
             ready_ = true;
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -96,10 +96,16 @@ App::App(const CliOptions& cli, bool loadSaved) {
         log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + txt::kEkranKarti);
 #if defined(GARLYFG_HAS_LIVE)
         hotkeys_.start();
+        // Only advertise the shortcuts that could be registered: another program may own one of them (seen on a
+        // test machine: Ctrl+Alt+M was taken, and pressing it opened the game's map instead).
         if (hotkeys_.toggleRegistered())
-            log("Oyundayken Ctrl+Alt+G: Frame Gen aç/kapat · Ctrl+Alt+M: çarpanı değiştir. (Konsola geçmeniz gerekmez.)");
+            log(std::string("Oyundayken Ctrl+Alt+G: Frame Gen aç/kapat") +
+                (hotkeys_.multiplierRegistered() ? " · Ctrl+Alt+M: çarpanı değiştir" : "") +
+                (hotkeys_.counterRegistered() ? " · Ctrl+Alt+H: sayaç" : "") + ". (Konsola geçmeniz gerekmez.)");
         else
             log(txt::kUyariCtrlAltG);
+        if (!hotkeys_.multiplierRegistered()) log(txt::kUyariCtrlAltM);
+        if (!hotkeys_.counterRegistered()) log(txt::kUyariCtrlAltH);
         log(txt::kYaDaBuradaEnter);
 #else
         log(txt::kEnterIleSentetikDemoyu);

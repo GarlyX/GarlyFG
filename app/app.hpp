@@ -105,11 +105,12 @@ public:
     bool poll(Event& e);
     bool toggleRegistered() const { return okToggle_; }
     bool multiplierRegistered() const { return okMult_; }
+    bool counterRegistered() const { return okCounter_; }
 
 private:
     std::thread thread_;
     std::atomic<DWORD> tid_{0};
-    std::atomic<bool> ready_{false}, okToggle_{false}, okMult_{false};
+    std::atomic<bool> ready_{false}, okToggle_{false}, okMult_{false}, okCounter_{false};
     std::mutex mutex_;
     std::deque<Event> events_;
 };
