@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "garlyfg/thread_pool.hpp"
+#include "game3d.hpp"
 
 namespace gfg {
 
@@ -77,6 +78,7 @@ const char* toString(SceneType s) {
         case SceneType::Fade: return "fade";
         case SceneType::Particles: return "particles";
         case SceneType::Accel: return "accel";
+        case SceneType::Game3D: return "game3d";
         default: return "?";
     }
 }
@@ -104,6 +106,18 @@ SyntheticScene::SyntheticScene(SceneType type, int width, int height, uint32_t s
     : aa_(g_defaultAA), type_(type), width_(width), height_(height), scale_(static_cast<float>(width) / 1280.0f) {
     buildLayer(layers_[0], seed);
     buildLayer(layers_[1], seed * 7919u + 104729u);
+    if (type == SceneType::Game3D) game_ = std::make_shared<Game3D>(seed);
+}
+
+void SyntheticScene::setCamera(const CameraPose* pose) {
+    hasCamera_ = pose != nullptr;
+    if (pose) camera_ = *pose;
+}
+
+SyntheticScene::CameraPose SyntheticScene::scriptedCamera(double seconds) const {
+    if (!game_) return {};
+    const Game3D::Camera c = game_->scriptedCamera(seconds);
+    return {c.pos.x, c.pos.y, c.pos.z, c.yaw, c.pitch};
 }
 
 void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
@@ -221,8 +235,13 @@ std::vector<SyntheticScene::Rect> SyntheticScene::opaqueHudRects() const {
     const int hudX0 = static_cast<int>(16 * s), hudY0 = static_cast<int>(16 * s);
     const int subW = static_cast<int>(360 * s), subH = static_cast<int>(24 * s);
     const int subX0 = (width_ - subW) / 2, subY0 = height_ - static_cast<int>(64 * s);
-    return {{hudX0, hudY0, hudX0 + static_cast<int>(220 * s), hudY0 + static_cast<int>(40 * s)},
-            {subX0, subY0, subX0 + subW, subY0 + subH}};
+    std::vector<Rect> r{{hudX0, hudY0, hudX0 + static_cast<int>(220 * s), hudY0 + static_cast<int>(40 * s)},
+                        {subX0, subY0, subX0 + subW, subY0 + subH}};
+    if (type_ == SceneType::Game3D) {  // crosshair in the centre
+        const int c = static_cast<int>(12 * s) + 2;
+        r.push_back({width_ / 2 - c, height_ / 2 - c, width_ / 2 + c + 1, height_ / 2 + c + 1});
+    }
+    return r;
 }
 
 void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) const {
@@ -268,8 +287,29 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
     const Rect tp = translucentHudRect();
     const float tpCellW = 10.0f * s, tpCellH = 16.0f * s;
 
+    // Game3D: camera and screen tiles once per image, then one ray per sample.
+    Game3D::Frame gameFrame;
+    if (game_) {
+        // Time 0 is 3.7 s into the camera script, during the fast 90 degree flick: the first frames of the walk are
+        // nearly static, where a plain blend is already exact and the quality gates would measure nothing.
+        const double seconds = 3.7 + time / frameRate_;
+        Game3D::Camera cam = game_->scriptedCamera(seconds);
+        if (hasCamera_) {
+            cam.pos = Vec3{camera_.x, camera_.y, camera_.z};
+            cam.yaw = camera_.yaw;
+            cam.pitch = camera_.pitch;
+        }
+        game_->prepare(seconds, cam, width_, height_, gameFrame);
+    }
+    const Game3D* game = game_.get();
+    const int crossC = static_cast<int>(12 * s), crossT = std::max(1, static_cast<int>(1.5f * s + 0.5f));
+
     // World + objects at a sub-pixel position.
     auto shade = [&](float px, float py, float& r, float& g, float& b) {
+                if (game) {
+                    game->shade(gameFrame, px, py, r, g, b);
+                    return;
+                }
                 // --- background (world space) ---
                 const float u = px + panU, v = py + panV;
                 const float n1 = valueNoise(u * inv40, v * inv40, L.bgSeed);
@@ -338,6 +378,15 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                 b *= fade;
 
                 // --- static HUD ---
+                if (game) {  // crosshair: white bars with a dark outline, gap in the middle
+                    const int dx = x - width_ / 2, dy = y - height_ / 2;
+                    const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+                    const bool bar = (ay <= crossT && ax >= 4 && ax <= crossC) || (ax <= crossT && ay >= 4 && ay <= crossC);
+                    const bool edge = (ay <= crossT + 1 && ax >= 3 && ax <= crossC + 1) ||
+                                      (ax <= crossT + 1 && ay >= 3 && ay <= crossC + 1);
+                    if (bar) { r = 1.0f; g = 1.0f; b = 1.0f; }
+                    else if (edge) { r *= 0.2f; g *= 0.2f; b *= 0.2f; }
+                }
                 if (x >= hudX0 && x < hudX1 && y >= hudY0 && y < hudY1) {
                     const int cx = static_cast<int>((x - hudX0) / cellW);
                     const int cy = static_cast<int>((y - hudY0) / cellH);

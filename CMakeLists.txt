@@ -51,6 +51,7 @@ add_library(garlyfg_core STATIC
     src/thread_pool.cpp
     src/settings.cpp
     src/synthetic_scene.cpp
+    src/game3d.cpp
     src/frame_generator.cpp
     src/frame_pacer.cpp
     src/evaluation.cpp

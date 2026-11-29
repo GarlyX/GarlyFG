@@ -4,6 +4,7 @@
 // Time unit = one real frame: real frames are at integer times.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@
 namespace gfg {
 
 class ThreadPool;
+class Game3D;
 
 enum class SceneType {
     Objects,   // textured objects moving over a panning background (occlusions)
@@ -24,6 +26,7 @@ enum class SceneType {
     Fade,      // objects scene fading to black (-12 % brightness per frame), HUD unaffected
     Particles, // 120 small semi-transparent (alpha 0.5) particles at 6-20 px/frame over a panning background
     Accel,     // accelerating camera pan and objects (speed changes every frame: tests extrapolation models)
+    Game3D,    // ray-cast 3D courtyard, first-person camera walking, running and flicking the view (src/game3d.hpp)
     Count
 };
 
@@ -43,6 +46,15 @@ public:
     static int defaultAntiAlias();
 
     void render(double time, ImageRGBA8& out, ThreadPool* pool = nullptr) const;
+
+    // Game3D: the world runs in seconds; time (in real frames) / frameRate = seconds (default 30 FPS).
+    void setFrameRate(double fps) { frameRate_ = fps > 1.0 ? fps : 30.0; }
+    // Game3D: a camera pose replaces the scripted path (interactive test window); nullptr restores the script.
+    struct CameraPose {
+        float x, y, z, yaw, pitch;  // metres; radians (yaw 0 looks along +z)
+    };
+    void setCamera(const CameraPose* pose);
+    CameraPose scriptedCamera(double seconds) const;
 
     SceneType type() const { return type_; }
     // Static overlays drawn on top of every scene (HUD box top-left, subtitle-like text bottom centre
@@ -79,6 +91,10 @@ private:
     void buildLayer(Layer& L, uint32_t seed) const;
 
     int aa_ = 2;
+    std::shared_ptr<const Game3D> game_;
+    double frameRate_ = 30.0;
+    bool hasCamera_ = false;
+    CameraPose camera_{};
     SceneType type_;
     int width_, height_;
     float scale_;  // resolution scale relative to 1280 px width
