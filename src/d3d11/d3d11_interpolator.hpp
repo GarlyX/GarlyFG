@@ -43,6 +43,8 @@ public:
     bool hasPair() const { return count_ >= 2; }
     // false = asynchronous (no GPU waits, stats only refreshed when sampled with true).
     void setGpuTiming(bool on) { settings_.gpuTiming = on; }
+    // Low-confidence fallback strength (FGSettings::fallbackStrength), read per interpolate(): no rebuild needed.
+    void setFallbackStrength(float s) { settings_.fallbackStrength = s; }
     // Asynchronous GPU timing with timestamp queries: motionMs / interpMs are the GPU execution time of a
     // recent pair, read a few frames later without ever waiting (live mode). Ignored while gpuTiming is on.
     void setTimestampTiming(bool on);

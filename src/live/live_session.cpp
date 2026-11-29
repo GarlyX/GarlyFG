@@ -330,7 +330,6 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
 
     FGSettings s = cfg.settings;
-    s.lightInterp = s.lightInterp || cfg.powerSaver;  // battery: cheapest interpolation path
     s.backend = BackendType::D3D11;
     // Async: stages are queued without waiting for the GPU (lower latency under heavy game load);
     // GPU times come from timestamp queries (see the frame loop).
@@ -361,8 +360,11 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     // Power saver: an integrated GPU (little dedicated memory; WARP counts too) shares power and memory
     // bandwidth with the game, so it always runs the Performance preset.
     const bool integratedGpu = isIntegratedGpu(fg.device());
-    if (cfg.powerSaver && integratedGpu && s.quality != QualityPreset::Performance) {
+    // The cheapest interpolation path (5 candidates, bilinear) only where the power saver needs it, on an
+    // integrated GPU: on a discrete GPU it smeared The Last of Us Part I at 29 FPS (running + camera turn).
+    if (cfg.powerSaver && integratedGpu && (s.quality != QualityPreset::Performance || !s.lightInterp)) {
         s.quality = QualityPreset::Performance;
+        s.lightInterp = true;
         if (autoFlow) finestAllowed = flowLevel = s.flowLevel = presetFlowLevel(s.quality);
         if (!fg.initialize(fgW, fgH, s, &err)) {
             fail(err);
@@ -425,6 +427,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     // output). Auto starts interpolating and switches to extrapolation while the game is slow, back when it is fast.
     bool extrapolating = cfg.latency == LatencyMode::Ultra;
     int slowWindows = 0, fastWindows = 0;
+    const float userFallback = s.fallbackStrength;
     pacer.setExtrapolate(extrapolating);
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
     auto targetRate = [&](double refreshHz) {
@@ -669,6 +672,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                     if (slowWindows >= 2) {
                         extrapolating = true;
                         pacer.setExtrapolate(true);
+                        // Slow game: per-frame motion is large and the vectors fail on fast camera turns (The Last
+                        // of Us at ~30 FPS: doubled edges on a flashlit wall). Fall back towards the real frame there.
+                        s.fallbackStrength = std::max(userFallback, 0.5f);  // kept by later re-initialisations
+                        fg.setFallbackStrength(s.fallbackStrength);
                         fastWindows = 0;
                     }
                 } else {
@@ -676,6 +683,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                     if (fastWindows >= 5) {
                         extrapolating = false;
                         pacer.setExtrapolate(false);
+                        s.fallbackStrength = userFallback;
+                        fg.setFallbackStrength(s.fallbackStrength);
                         slowWindows = 0;
                     }
                 }
