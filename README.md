@@ -102,7 +102,7 @@ Teknik ayrıntılar (pacing, gecikme modları, HDR, çift GPU, kurtarma, DXGI): 
 | `fg_pacing`  | Titreşimli/takılmalı oyun kare akışı simülasyonu; anında / sabit adım / GarlyFG pacer karşılaştırması (ort. FPS, %1 düşük, std, p99, takılma, gecikme). `--refresh HZ` ekran modelini (kareler tazeleme anında görünür) ve vblank hizalamasını, `--present-jitter MS` Present zamanlama titreşimini ekler; `--target HZ` hedef FPS modunu en iyi sabit çarpanla içerik titremesi (tazeleme başına oyun zamanı ilerleyişinin std'si) ve tekrar eden tazeleme oranıyla karşılaştırır |
 | `fg_gpuinfo` | DXGI adaptörlerini listeler; `--selftest` ile her GPU'da (ve WARP'ta) gerçek frame generation testi |
 | `fg_imgtool` | İki BMP arasında ara kare üretimi, akış görselleştirme, sentetik test çifti üretimi, PSNR/SSIM farkı |
-| `fg_testwindow` | Sentetik sahneyi sabit (isteğe bağlı titreşimli) FPS'te oynatan test "oyun" penceresi — oyun modu testi için; `--flash N` gecikme ölçümü için |
+| `fg_testwindow` | Test oyunu: GPU'da çizilen 3B avlu (oyun HUD'u, altyazı, duman / patlama / yansıma, gece + fener, film greni, hareket bulanıklığı, takılma profilleri, bölümlü 62 sn rota, tam ekran); `--preset`, `--record` korpus, canlı tuşlar (F1) — kılavuz bölüm 10; `--flash N` gecikme ölçümü için |
 
 ## Ölçümler
 

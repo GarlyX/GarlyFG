@@ -257,6 +257,7 @@ bool App::handlePickerKey(const KeyEvent& ev) {
                 break;
             case Key::Char:
                 if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'r') openPicker();
+                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 't') launchTestGame();
                 if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'q' ||
                     std::tolower(static_cast<unsigned char>(ev.ch)) == 'o')
                     picker_ = false;
@@ -265,6 +266,35 @@ bool App::handlePickerKey(const KeyEvent& ev) {
         }
         return true;
     }
+// The test game (fg_testwindow next to garlyfg.exe): started without a console (its output would draw into this
+// terminal); tick() starts game mode on its window once it is open.
+void App::launchTestGame() {
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const std::filesystem::path dir = std::filesystem::path(self).parent_path();
+        std::filesystem::path exe = dir / L"fg_testwindow.exe";  // build folder
+        std::error_code ec;
+        if (!std::filesystem::exists(exe, ec)) exe = dir / L"tools" / L"fg_testwindow.exe";  // release package
+        if (!std::filesystem::exists(exe, ec)) {
+            log(txt::kTestOyunuYok);
+            return;
+        }
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" --fps 40";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                            exe.parent_path().wstring().c_str(), &si, &pi)) {
+            log(txt::kTestOyunuYok);
+            return;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        picker_ = false;
+        testGameLaunched_ = nowSeconds();
+        log(txt::kTestOyunuBaslatildi);
+    }
+
 void App::openProfiles() {
         profileList_.clear();
         const std::filesystem::path dir = std::filesystem::path(profilePath("x")).parent_path();
@@ -437,6 +467,17 @@ void App::tick(double now) {
 #if defined(GARLYFG_HAS_LIVE)
         HotkeyListener::Event hk;
         while (hotkeys_.poll(hk)) handleHotkey(hk);
+        if (testGameLaunched_ > 0.0) {
+            const CaptureWindowInfo tw = findCaptureWindow("GarlyFG Test");
+            if (tw.hwnd) {
+                testGameLaunched_ = 0.0;
+                if (live_.running()) stopLive();
+                startLive(tw.hwnd, tw.title);
+            } else if (now - testGameLaunched_ > 10.0) {
+                testGameLaunched_ = 0.0;
+                log(txt::kTestOyunuAcilmadi);
+            }
+        }
         // Auto start (Phase 18): a game whose profile has "otobaslat" comes to the front.
         if (!live_.running() && !picker_ && now - lastAutoScan_ > 2.0) {
             lastAutoScan_ = now;

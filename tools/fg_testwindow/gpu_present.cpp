@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -192,6 +193,7 @@ void GpuPresenter::setLoad(double fps, double loadShare) {
     targetMs_ = loadShare > 0.0 && fps > 0.0 ? loadShare * 1000.0 / fps : 0.0;
     calState_ = 0;
     renderSamples_.clear();
+    for (Timing& t : timing_) t.state = -1;  // frames in flight were issued under the old target
 }
 
 // Calibration: (0) the frame's GPU time without extra work = the scene's rendering (median of 20 frames); (1) for

@@ -329,7 +329,7 @@ void traceScene(float3 o, float3 d, float3 inv, bool fx, out float best, out int
     }
     if (gFx[0].w > 0.5)
     {
-        for (int k = 0; k < 3; ++k)
+        [loop] for (int k = 0; k < 3; ++k)
         {
             float3 b = float3(kLamps[k].x, 0.0, kLamps[k].z);
             float t;
@@ -358,7 +358,7 @@ float3 invDir(float3 d)
 float3 nightLights(float3 p, float3 n)
 {
     float3 l = float3(0, 0, 0);
-    for (int k = 0; k < 3; ++k)
+    [loop] for (int k = 0; k < 3; ++k)
     {
         float3 L = kLamps[k] - p;
         float d2 = dot(L, L);
@@ -554,7 +554,7 @@ float3 shadeSample(float px, float py)
             float df2 = max(0.0, dot(of, of) - tf * tf);
             c += float3(3.0, 1.4, 0.4) * fl * exp(-df2 / 0.07);
         }
-        for (int i = 0; i < SMOKE; ++i)
+        [loop] for (int i = 0; i < SMOKE; ++i)
         {
             float age = frac(gSeconds * 0.22 + i / float(SMOKE));
             float3 cp = kFirePos + float3(2.7 * age * age + 0.3 * sin(i * 1.7 + age * 4.0), 0.4 + age * 5.5,
@@ -568,7 +568,7 @@ float3 shadeSample(float px, float py)
             float3 sc = lerp(float3(1.2, 0.55, 0.2) * fl, float3(0.30, 0.30, 0.32), saturate(age * 4.0));
             c = lerp(c, sc, a);
         }
-        for (int j = 0; j < SPARKS; ++j)
+        [loop] for (int j = 0; j < SPARKS; ++j)
         {
             float age = frac(gSeconds * 0.9 + j * 0.37);
             float3 cp = kFirePos + float3(0.5 * sin(j * 12.9) * age, 2.6 * age - 0.8 * age * age, 0.5 * cos(j * 7.1) * age);
@@ -581,7 +581,7 @@ float3 shadeSample(float px, float py)
     }
     if (gFx[0].w > 0.5)
     {
-        for (int k = 0; k < 3; ++k)  // halos around the lamps (light in the air)
+        [loop] for (int k = 0; k < 3; ++k)  // halos around the lamps (light in the air)
         {
             float3 oc = kLamps[k] + float3(0, 0.25, 0) - vPos;
             float tc = dot(oc, d);
@@ -790,9 +790,13 @@ bool Game3DGpu::init(ID3D11Device* device, const Game3D& scene, std::string* err
         if (error) *error = "game3d: too many primitives for the GPU renderer";
         return false;
     }
+    // No FXC optimisation: at level 3 the compiler inlined and unrolled the whole shader (two traces, two surface
+    // shadings, particle loops) for 13-18 s at start-up, during which the test game presented nothing (a capture
+    // started then saw no frames). Skipped, it compiles in ~2 s and runs faster (1080p: 429 vs 356 FPS): the
+    // driver optimises the bytecode anyway.
     Microsoft::WRL::ComPtr<ID3DBlob> code, log;
     if (FAILED(D3DCompile(kShader, std::strlen(kShader), "game3d", nullptr, nullptr, "main", "cs_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &log))) {
+                          D3DCOMPILE_SKIP_OPTIMIZATION, 0, &code, &log))) {
         if (error) *error = std::string("game3d shader: ") + (log ? static_cast<const char*>(log->GetBufferPointer()) : "?");
         return false;
     }
@@ -803,7 +807,7 @@ bool Game3DGpu::init(ID3D11Device* device, const Game3D& scene, std::string* err
     code.Reset();
     log.Reset();
     if (FAILED(D3DCompile(kShader, std::strlen(kShader), "game3d", nullptr, nullptr, "post", "cs_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &log)) ||
+                          D3DCOMPILE_SKIP_OPTIMIZATION, 0, &code, &log)) ||
         FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &postCs_))) {
         if (error) *error = std::string("game3d post: ") + (log ? static_cast<const char*>(log->GetBufferPointer()) : "?");
         return false;

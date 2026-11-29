@@ -211,6 +211,8 @@ private:
     bool picker_ = false;
     std::vector<CaptureWindowInfo> windows_;
     int pickSel_ = 0;
+    double testGameLaunched_ = 0.0;  // T in the picker: fg_testwindow started, waiting for its window
+    void launchTestGame();
     uintptr_t liveHwnd_ = 0;
     std::string liveTitle_;
     std::string liveProcess_;

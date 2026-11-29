@@ -137,7 +137,8 @@ build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkı
   oyunlarda hayalet görülürse açın. Tüm kare çökerse (sahne kesmesi) FG zaten o çift için en yakın kareyi gösterir.
 - Hata ayıklama: `GARLYFG_OVERLAY_DEBUG=1` overlay'i kırmızıya boyar (ekranda olduğunu doğrulamak için).
 
-Oyun olmadan test etmek için `fg_testwindow` sahte bir "oyun" penceresi açar:
+Oyun olmadan test etmek için `fg_testwindow` bir test oyunu açar (3B sahne GPU'da; HUD, efektler, gece, son işlem,
+takılmalar; ayrıntı ve tuşlar: `kilavuz.md` bölüm 10). Eski 2B sahneler `--scene` ile kalır:
 
 ```powershell
 build\bin\fg_testwindow.exe --fps 30 --scene objects

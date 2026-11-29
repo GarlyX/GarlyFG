@@ -134,3 +134,49 @@ GarlyFG'nin sayacı (overlay) ekrana giden gerçek çıkışı gösterir.
 
 **Çok hızlı sahnelerde neden bozulma oluyor?** Kare başına 100 pikselden hızlı hareketlerde ve açığa çıkan arka
 planda tahmin zorlaşır. "Hızlı hareket fallback" bu bölgelerde gerçek kareye yaklaşır.
+
+## 10. Test oyunu
+
+`tools\fg_testwindow.exe` GarlyFG'yi gerçek oyun olmadan denemek için küçük bir 3B oyundur. Bir avluda birinci şahıs
+kamerayla yürür, koşar, fareyle hızla döner, nişan alır, zıplar. Sahne GPU'da çizilir ve GPU'yu bir oyun gibi doldurur.
+Oyunlarda Frame Gen'i zorlayan her şey içindedir: HUD, altyazılar, duman, patlamalar, su birikintisi yansımaları, gece
+ve el feneri, film greni, hareket bulanıklığı, takılmalar.
+
+En kolay yol: GarlyFG'de **Enter** → pencere listesinde **T**. Test oyunu 40 FPS'te açılır ve oyun modu ona bağlanır.
+Komut satırından:
+
+```powershell
+tools\fg_testwindow.exe --preset explore                 # 40 FPS, değişken FPS, film görünümü
+tools\fg_testwindow.exe --preset night                   # 30 FPS gece + el feneri (The Last of Us benzeri)
+tools\fg_testwindow.exe --preset stress --fullscreen     # takılmalar, hareket bulanıklığı, ağır GPU
+garlyfg.exe --capture "GarlyFG Test" -m 2
+```
+
+Hazır ayarlar: `clean` (yalnız sahne), `shooter` (60 FPS), `explore`, `night`, `stress`. Ayrıca verilen seçenekler
+hazır ayarı geçersiz kılar.
+
+Test oyununda kullanılan tuşlar (F1 hepsini sağ üstteki panelde gösterir):
+
+| Tuş | Ne yapar |
+|---|---|
+| F1 | Bilgi paneli: FPS, kare süresi grafiği, GPU süresi, bölüm, ayarlar |
+| 1-8 | FPS sınırı: 30 / 40 / 45 / 60 / 90 / 120 / 144 / sınırsız |
+| G | GPU yükü: %0 / %50 / %90 (çizim dahil, kare süresinin payı) |
+| T | Kare zamanlaması: sabit, titreşimli, takılmalı, değişken FPS, kare düşmeli |
+| [ ] / L | Önceki / sonraki rota bölümü; L bulunduğu bölümü döngüye alır |
+| C | Serbest kamera (WASD, Shift koş, fare bak) / senaryo |
+| H | HUD: oyun HUD'u, sade (nişangâh + altyazı), klasik, kapalı |
+| E | Efektler (ateş, duman, kıvılcım, patlama, yansımalar) |
+| N / F | Gece / el feneri |
+| B | Son işlem: kapalı, film (gren, vinyet, renk sapması), film + hareket bulanıklığı |
+| V | V-Sync |
+| P | Duraklat (aynı kare tekrar sunulur) |
+| F11, Alt+Enter | Kenarlıksız tam ekran |
+| F12 | Ekran görüntüsü (BMP, çalışma klasörüne) |
+
+Rota 62 saniyedir ve bölümlere ayrılır: hızlı 90° ve 125° dönüşler, sağ-sol dönüşler, revak, koşu, düz koşu, nişan alma
+(zoom), zıplama, çömelme, 360° tarama, sandık çevresinde daire, çit boyunca koşu. Zor bir bölümü tekrar tekrar
+izlemek için `--segment flick125` (liste: `--list-segments`) ya da oyunda **L**.
+
+Ölçüm için `--record KLASÖR` sahneyi 120 Hz sabit adımla kaydeder. `fg_quality --corpus KLASÖR --stride 2` ara kareleri
+gerçek ara anlarla karşılaştırır (2 adım = 60 FPS oyun, 4 adım = 30 FPS).

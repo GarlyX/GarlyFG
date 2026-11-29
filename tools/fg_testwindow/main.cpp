@@ -29,6 +29,10 @@
 //   --post off|film|full (B cycles): game post-processing over the scene, under the HUD: film = film grain that
 //   changes every frame, vignette and chromatic aberration; full = film + camera motion blur (4 sample times per
 //   pixel across a 180 degree shutter).
+//   --preset clean|shooter|explore|night|stress: option sets (explicit options override them).
+//   --record DIR [--record-fps 120] [--record-frames 240]: renders the test game with a fixed time step into a
+//   corpus (frame_00000.bmp ..., times.txt) without the info panel; fg_quality --corpus DIR --stride 2 then
+//   measures interpolation against the exact in-between frames (120 Hz recording, stride 2 = a 60 FPS game).
 //   --camera X,Z,YAW[,PITCH] (metres, degrees): a fixed free camera; --world-time T: start the world at T seconds
 //   (walkers, explosions, HUD timeline) - reproducible views for screenshots and recordings.
 //   --effects on|off (E): a burning barrel with smoke, sparks and a flickering light, an explosion every 11 s,
@@ -44,11 +48,15 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <windows.h>
 #include <timeapi.h>
 
+#include <chrono>
 #include <deque>
+#include <filesystem>
+#include <future>
 #include <random>
 #include <string>
 #include <thread>
@@ -173,7 +181,22 @@ const char* const kPacingNames[] = {"sabit", "titreşimli (%20)", "takılmalı (
 int main(int argc, char** argv) {
     tools::initConsole();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    tools::Args args(argc, argv);
+    // --preset: its options go first, so options given explicitly override them.
+    std::vector<std::string> argList;
+    {
+        const tools::Args raw(argc, argv);
+        const std::string preset = raw.get("preset");
+        if (preset == "clean") argList = {"--hud", "off", "--effects", "off", "--post", "off"};
+        else if (preset == "shooter") argList = {"--fps", "60", "--hud", "full", "--effects", "on", "--post", "off", "--pacing", "steady"};
+        else if (preset == "explore") argList = {"--fps", "40", "--hud", "full", "--effects", "on", "--post", "film", "--pacing", "varying"};
+        else if (preset == "night") argList = {"--fps", "30", "--night", "--hud", "full", "--effects", "on", "--post", "film"};
+        else if (preset == "stress") argList = {"--fps", "45", "--hud", "full", "--effects", "on", "--post", "full", "--pacing", "hitch", "--gpu-load", "0.95"};
+        else if (!preset.empty()) std::fprintf(stderr, "UYARI: bilinmeyen hazır ayar %s (clean, shooter, explore, night, stress)\n", preset.c_str());
+        for (int i = 1; i < argc; ++i) argList.push_back(argv[i]);
+    }
+    std::vector<char*> argPtrs{argv[0]};
+    for (std::string& a : argList) argPtrs.push_back(a.data());
+    tools::Args args(static_cast<int>(argPtrs.size()), argPtrs.data());
     if (args.has("help") || args.has("h")) {
         std::printf("fg_testwindow [--fps 30] [--scene game3d|objects|pan|rotate|fast|scenecut|veryfast|hudalpha|fade] [--res 1280x720]\n"
                     "              [--jitter 0.0] [--seconds 0] [--flash N --flash-log FILE [--flash-patch]] [--tiny] [--interactive]\n"
@@ -191,6 +214,9 @@ int main(int argc, char** argv) {
                     "  --night: gece (ay, yıldızlar, sokak lambaları, yanan pencereler, el feneri); pencerede N gece, F fener\n"
                     "  --post off|film|full: son işlem: film (film greni, vinyet, renk sapması), full (+ hareket bulanıklığı);\n"
                     "             pencerede B ile değişir\n"
+                    "  --preset clean|shooter|explore|night|stress: hazır ayarlar (temiz sahne; 60 FPS nişancı; 40 FPS keşif,\n"
+                    "             değişken FPS, film; 30 FPS gece + fener; 45 FPS takılmalı, bulanıklık, ağır GPU)\n"
+                    "  --record KLASÖR [--record-fps 120] [--record-frames 240]: sabit adımlı korpus kaydı (fg_quality --corpus)\n"
                     "  --camera X,Z,YAW[,PITCH]: sabit serbest kamera (metre, derece); --world-time T: dünya saati T sn'den başlar\n"
                     "  --route classic: yalnız klasik 30 sn'lik rota (varsayılan: 62 sn, zoom / zıplama / çömelme / daire ile)\n"
                     "  --segment ID: bu bölümü döngüyle oynat (--list-segments: bölümler); pencerede [ ] bölüm, L döngü\n"
@@ -280,10 +306,41 @@ int main(int argc, char** argv) {
     Game3D world(11);  // same seed as the CPU scene
     bool gpuGame = false;
     if (useGpu && game && !tiny && !args.has("cpu-render")) {
+        // The scene shaders compile on a worker thread while the window shows a loading screen like a game: the
+        // window presents from the start (a capture started meanwhile keeps receiving frames) and stays responsive.
         std::string gerr;
-        gpuGame = gpu.startGame(world, &gerr);
+        const double t0 = nowSeconds();
+        std::future<bool> init = std::async(std::launch::async, [&] { return gpu.startGame(world, &gerr); });
+        UiCanvas load;
+        load.resize(res.w, res.h);
+        ImageRGBA8 loadImg(res.w, res.h);
+        const float ls = static_cast<float>(res.h) / 720.0f;
+        while (init.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+            MSG lm;
+            while (PeekMessageW(&lm, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&lm);
+                DispatchMessageW(&lm);
+            }
+            const double t = nowSeconds() - t0;
+            load.clear(0, 0, res.w, res.h);
+            load.fillRect(0, 0, res.w, res.h, 0x0E1116, 1.0f);
+            load.text(res.w / 2, res.h / 2 - static_cast<int>(40 * ls), L"GarlyFG test oyunu", std::max(14, static_cast<int>(34 * ls)),
+                      0xFFD27A, 1.0f, 0, true, UiCanvas::Center);
+            load.text(res.w / 2, res.h / 2 + static_cast<int>(10 * ls), L"Gölgelendiriciler derleniyor...",
+                      std::max(10, static_cast<int>(16 * ls)), 0xC0C0C0, 1.0f, 0, false, UiCanvas::Center);
+            const int bw = static_cast<int>(320 * ls), bh = std::max(3, static_cast<int>(4 * ls));
+            const int bx = res.w / 2 - bw / 2, by = res.h / 2 + static_cast<int>(44 * ls);
+            load.fillRect(bx, by, bw, bh, 0x303640, 1.0f);
+            const int seg = bw / 4, pos = static_cast<int>(std::fmod(t * 0.8, 1.0) * (bw + seg)) - seg;
+            load.fillRect(bx + std::max(0, pos), by, std::min(seg + std::min(0, pos), bw - std::max(0, pos)), bh, 0xFFD27A, 1.0f);
+            std::memcpy(loadImg.pixels.data(), load.pixels(), loadImg.pixels.size());
+            gpu.present(loadImg.pixels.data(), res.w * 4);
+            Sleep(16);
+        }
+        gpuGame = init.get();
         if (!gpuGame) std::fprintf(stderr, "UYARI: GPU çizici: %s - CPU ile çizilir\n", gerr.c_str());
-        else std::printf("Çizim: GPU (game3d)\n");
+        else std::printf("Çizim: GPU (game3d), gölgelendiriciler %.1f sn'de hazır\n", nowSeconds() - t0);
+        gpu.setLoad(fps, loadShare);  // calibrate on the game's frames, not the loading screen's
     }
     if (useGpu) gpu.setVsync(vsync);
     UiCanvas ui;
@@ -301,6 +358,22 @@ int main(int argc, char** argv) {
     Vec3 lightDir{0.0f, 0.0f, 1.0f};
 #endif
     bool showInfo = !args.has("no-info");
+    // Recording: a fixed time step, no pacing, no info panel (its numbers are about the live window).
+    const std::string recordDir = args.get("record");
+    const double recordFps = std::clamp(args.getDouble("record-fps", 120.0), 1.0, 1000.0);
+    const int recordFrames = std::max(1, args.getInt("record-frames", 240));
+    int recorded = 0;
+    std::FILE* recordTimes = nullptr;
+    if (!recordDir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(recordDir, ec);
+        recordTimes = std::fopen((recordDir + "/times.txt").c_str(), "w");
+        if (!recordTimes) {
+            std::fprintf(stderr, "HATA: kayıt klasörü yazılamıyor: %s\n", recordDir.c_str());
+            return 1;
+        }
+        showInfo = false;
+    }
     Pacing pacing = Pacing::Steady;
     for (int i = 0; i < static_cast<int>(Pacing::Count); ++i)
         if (args.get("pacing") == kPacingIds[i]) pacing = static_cast<Pacing>(i);
@@ -366,7 +439,7 @@ int main(int argc, char** argv) {
         if (g_quit) break;
         const double now = nowSeconds();
         if (seconds > 0 && now - start > seconds) break;
-        const double loopDt = std::min(0.25, now - lastLoop);
+        const double loopDt = recordTimes ? 1.0 / recordFps : std::min(0.25, now - lastLoop);
         lastLoop = now;
         if (!paused) {
             worldSeconds += loopDt;
@@ -625,7 +698,7 @@ int main(int argc, char** argv) {
                                                       : std::string("Kamera: senaryo (C: serbest)"),
                                      paused ? 0xFF7070u : 0xFFFFFFu});
                     const int newH = 2 * pad + line * (1 + static_cast<int>(lines.size())) + static_cast<int>(10 * s) + gh +
-                                     2 * smallLine;
+                                     3 * smallLine;
                     ui.clear(x0 - 4, y0 - 4, pw + 8, std::max(panelH, newH) + 8);
                     panelH = newH;
                     ui.fillRect(x0, y0, pw, panelH, 0x000000, 0.58f);
@@ -637,8 +710,10 @@ int main(int argc, char** argv) {
                     }
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
-                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G yük · V V-Sync · P dur · T zamanlama · N gece · F fener", smallPx, 0xB0B0B0);
-                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · E efekt · B son işlem · F11 · F12",
+                    ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS · G GPU yükü · V V-Sync · P dur · T zamanlama", smallPx, 0xB0B0B0);
+                    ui.text(x0 + pad, fy + smallLine, L"C kamera · [ ] bölüm · L döngü · H HUD · E efekt · N gece · F fener",
+                            smallPx, 0xB0B0B0);
+                    ui.text(x0 + pad, fy + 2 * smallLine, L"B son işlem · F11 tam ekran · F12 ekran görüntüsü · Esc çık",
                             smallPx, 0xB0B0B0);
                 }
                 // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.
@@ -661,6 +736,28 @@ int main(int argc, char** argv) {
             gpu.uploadUi(ui);
             presentTime = nowSeconds();
             gpu.presentGame(view);
+            if (recordTimes) {
+                ImageRGBA8 rec(gpu.width(), gpu.height());
+                std::vector<uint8_t> px8;
+                char name[64];
+                std::snprintf(name, sizeof(name), "/frame_%05d.bmp", recorded);
+                std::string rerr;
+                if (!gpu.readLastFrame(px8)) {
+                    std::fprintf(stderr, "HATA: kare okunamadı\n");
+                    break;
+                }
+                rec.pixels = std::move(px8);
+                if (!saveBMP(recordDir + name, rec, &rerr)) {
+                    std::fprintf(stderr, "HATA: %s\n", rerr.c_str());
+                    break;
+                }
+                std::fprintf(recordTimes, "%.6f\n", recorded / recordFps);
+                if (++recorded >= recordFrames) {
+                    say(fmt("Kayıt: %d kare, %.0f Hz, %dx%d -> %s", recorded, recordFps, gpu.width(), gpu.height(),
+                            recordDir.c_str()));
+                    break;
+                }
+            }
             if (shotNow || (!shotPath.empty() && now - start >= shotAt)) {
                 const std::string path = shotNow ? fmt("fg_testwindow_%03d.bmp", ++shotCount) : shotPath;
                 shotNow = false;
@@ -743,7 +840,7 @@ int main(int argc, char** argv) {
         ++frame;
         if (!paused) ++sceneFrame;
 
-        if (fps <= 0) continue;  // unlimited
+        if (fps <= 0 || recordTimes) continue;  // unlimited / recording
         double dt = 1.0 / fps;
         std::uniform_real_distribution<double> uni(0.0, 1.0);
         switch (pacing) {
@@ -776,6 +873,8 @@ int main(int argc, char** argv) {
     const double elapsed = nowSeconds() - start;
     std::printf("fg_testwindow: %lld kare, %.1f sn, ort. %.1f FPS\n", frame, elapsed, frame / std::max(elapsed, 1e-3));
     if (flashLog) std::fclose(flashLog);
+    if (recordTimes) std::fclose(recordTimes);
+    if (recordTimes && !gpuGame) std::fprintf(stderr, "UYARI: kayıt yalnız GPU çizimli game3d'de\n");
     timeEndPeriod(1);
     return 0;
 }
