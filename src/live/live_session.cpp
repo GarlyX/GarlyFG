@@ -147,6 +147,92 @@ std::string threadModuleStack(HANDLE thread) {
     return out;
 }
 
+// --- start-up helpers of runOnce() -------------------------------------------------------------------
+// Integrated GPU (little dedicated memory; WARP counts too): shares power and bandwidth with the game.
+bool isIntegratedGpu(ID3D11Device* device) {
+    Microsoft::WRL::ComPtr<IDXGIDevice> dd;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
+    DXGI_ADAPTER_DESC desc{};
+    return SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
+           SUCCEEDED(fa->GetDesc(&desc)) && desc.DedicatedVideoMemory < (size_t{1} << 30);
+}
+
+// The game saturates the GPU: ask the scheduler to run our (short) compute work first, and never let the CPU
+// queue more than one frame ahead (queued frames are latency). Positive priorities may need privileges, so
+// try from high to low. Returns the accepted priority (0 = default).
+int raiseGpuPriority(ID3D11Device* device) {
+    Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))) return 0;
+    dxgi->SetMaximumFrameLatency(1);
+    for (int p = 7; p > 0; --p)
+        if (SUCCEEDED(dxgi->SetGPUThreadPriority(p))) return p;
+    return 0;
+}
+
+// Display GPU of the target's monitor, cross-adapter flag and HAGS (on the GPU that drives the monitor).
+void fillAdapterStats(LiveStats& st, ID3D11Device* device, HWND target) {
+    std::string dname;
+    LUID dl{};
+    Microsoft::WRL::ComPtr<IDXGIDevice> dd;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
+    DXGI_ADAPTER_DESC fdesc{};
+    if (displayAdapter(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), dname, dl) &&
+        SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
+        SUCCEEDED(fa->GetDesc(&fdesc))) {
+        st.displayGpu = dname;
+        st.crossAdapter = fdesc.AdapterLuid.LowPart != dl.LowPart || fdesc.AdapterLuid.HighPart != dl.HighPart;
+        st.hags = queryHags(dl);
+    } else if (fa) {
+        st.hags = queryHags(fdesc.AdapterLuid);
+    }
+}
+
+// Starts the requested capture API with its fallback (DXGI <-> WGC). note: why the other API is used.
+bool startCapture(live::CaptureAny& capture, ID3D11Device* device, HWND target, int api, bool hdr,
+                  std::string& note, std::string& error) {
+    std::string werr, derr;
+    bool ok = false;
+    if (api == 2) {
+        ok = capture.useDxgi = capture.dxgi.start(device, target, &derr, hdr);
+        if (!ok) ok = capture.wgc.start(device, target, &werr, 2, hdr);
+    } else {
+        ok = capture.wgc.start(device, target, &werr, 2, hdr);
+        if (!ok && api == 0) ok = capture.useDxgi = capture.dxgi.start(device, target, &derr, hdr);
+    }
+    if (!ok) {
+        error = !werr.empty() ? werr : derr;
+        return false;
+    }
+    if (api == 2 && !capture.useDxgi) note = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
+    return true;
+}
+
+// Uneven presents of one statistics window: intervals longer than 1.5x their median (the graph's red bars).
+void countUneven(const std::vector<float>& intervals, LiveStats& st) {
+    st.uneven = 0;
+    st.worstIntervalMs = 0.0;
+    if (intervals.size() < 3) return;
+    std::vector<float> sorted = intervals;
+    std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+    const float median = sorted[sorted.size() / 2];
+    for (float v : intervals) {
+        if (v > 1.5f * median) ++st.uneven;
+        st.worstIntervalMs = std::max(st.worstIntervalMs, static_cast<double>(v));
+    }
+    st.unevenTotal += static_cast<uint64_t>(st.uneven);
+    st.intervalsTotal += intervals.size();
+}
+
+// Automatic flow scale: keep GarlyFG's GPU work under ~80 % of the game's frame interval (40 % with the power
+// saver), climb back when there is plenty of room; the caller adds a 3 s cooldown. Returns the level to switch
+// to, or -1 to stay.
+int autoFlowStep(double workMs, double budgetMs, bool powerSaver, int level, int finestAllowed) {
+    const double high = powerSaver ? 0.40 : 0.80, low = powerSaver ? 0.15 : 0.35;
+    if (workMs > high * budgetMs && level < 3) return level + 1;
+    if (workMs < low * budgetMs && level > finestAllowed) return level - 1;
+    return -1;
+}
+
 struct LiveSession::Impl {
     LiveConfig cfg;
     std::thread thread;
@@ -263,15 +349,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
     // Power saver: an integrated GPU (little dedicated memory; WARP counts too) shares power and memory
     // bandwidth with the game, so it always runs the Performance preset.
-    bool integratedGpu = false;
-    {
-        Microsoft::WRL::ComPtr<IDXGIDevice> dd;
-        Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
-        DXGI_ADAPTER_DESC desc{};
-        if (SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
-            SUCCEEDED(fa->GetDesc(&desc)))
-            integratedGpu = desc.DedicatedVideoMemory < (size_t{1} << 30);
-    }
+    const bool integratedGpu = isIntegratedGpu(fg.device());
     if (cfg.powerSaver && integratedGpu && s.quality != QualityPreset::Performance) {
         s.quality = QualityPreset::Performance;
         if (autoFlow) finestAllowed = flowLevel = s.flowLevel = presetFlowLevel(s.quality);
@@ -280,41 +358,11 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             return Restart::None;
         }
     }
-    // The game saturates the GPU; ask the scheduler to run our (short) compute work first.
-    // Positive values may require privileges, so try from high to low.
-    int gpuPriority = 0;
-    {
-        Microsoft::WRL::ComPtr<IDXGIDevice1> dxgi;
-        if (SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
-            // Never let the CPU queue more than one frame ahead of the GPU: queued frames are latency.
-            dxgi->SetMaximumFrameLatency(1);
-            for (int p = 7; p > 0; --p) {
-                if (SUCCEEDED(dxgi->SetGPUThreadPriority(p))) {
-                    gpuPriority = p;
-                    break;
-                }
-            }
-        }
-    }
+    const int gpuPriority = raiseGpuPriority(fg.device());
     {
         std::lock_guard<std::mutex> lk(mutex);
         stats.device = fg.deviceName();
-        {
-            std::string dname;
-            LUID dl{};
-            Microsoft::WRL::ComPtr<IDXGIDevice> dd;
-            Microsoft::WRL::ComPtr<IDXGIAdapter> fa;
-            DXGI_ADAPTER_DESC fdesc{};
-            if (displayAdapter(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), dname, dl) &&
-                SUCCEEDED(fg.device()->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&fa)) &&
-                SUCCEEDED(fa->GetDesc(&fdesc))) {
-                stats.displayGpu = dname;
-                stats.crossAdapter = fdesc.AdapterLuid.LowPart != dl.LowPart || fdesc.AdapterLuid.HighPart != dl.HighPart;
-                stats.hags = queryHags(dl);  // HAGS matters on the GPU that drives the monitor
-            } else if (fa) {
-                stats.hags = queryHags(fdesc.AdapterLuid);
-            }
-        }
+        fillAdapterStats(stats, fg.device(), target);
         stats.gpuPriority = gpuPriority;
     }
 
@@ -323,23 +371,14 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     step(2, cfg.captureApi == 2 ? "yakalama başlatılıyor (DXGI)" : "yakalama başlatılıyor (WGC)");
     if (stop) return Restart::None;
     {
-        std::string werr, derr;
-        bool ok = false;
-        if (cfg.captureApi == 2) {
-            ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr, hdr);
-            if (!ok) ok = capture.wgc.start(fg.device(), target, &werr, 2, hdr);  // fallback
-        } else {
-            ok = capture.wgc.start(fg.device(), target, &werr, 2, hdr);
-            if (!ok && cfg.captureApi == 0) ok = capture.useDxgi = capture.dxgi.start(fg.device(), target, &derr, hdr);
-        }
-        if (!ok) {
-            fail(!werr.empty() ? werr : derr);
+        std::string capErr;
+        if (!startCapture(capture, fg.device(), target, cfg.captureApi, hdr, captureNote, capErr)) {
+            fail(capErr);
             return Restart::None;
         }
         std::lock_guard<std::mutex> lk(mutex);
         stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
         stats.hdr = hdr;
-        if (cfg.captureApi == 2 && !capture.useDxgi) captureNote = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
         stats.warning = captureNote;
     }
     live::OverlayPresenter overlay;
@@ -600,19 +639,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             dispLatCount = 0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             stats.pushMs = pushCount ? pushSum / pushCount : 0.0;
-            stats.uneven = 0;
-            stats.worstIntervalMs = 0.0;
-            if (windowIntervals.size() >= 3) {
-                std::vector<float> sorted = windowIntervals;
-                std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
-                const float median = sorted[sorted.size() / 2];
-                for (float v : windowIntervals) {
-                    if (v > 1.5f * median) ++stats.uneven;
-                    stats.worstIntervalMs = std::max(stats.worstIntervalMs, static_cast<double>(v));
-                }
-                stats.unevenTotal += static_cast<uint64_t>(stats.uneven);
-                stats.intervalsTotal += windowIntervals.size();
-            }
+            countUneven(windowIntervals, stats);
             windowIntervals.clear();
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
@@ -628,14 +655,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.vblankLocked = vblankOk && pacer.displayPeriod() > 0;
             stats.displayDrops = pacer.droppedByDisplay();
             if (autoFlow && lastMotionMs > 0 && stats.captureFps > 1 && t - lastFlowChange > 3.0) {
-                // Keep GarlyFG's GPU work under ~80 % of the game's frame interval; climb back when there
-                // is plenty of room (hysteresis + 3 s cooldown avoid oscillation).
-                const double budget = 1000.0 / stats.captureFps;
                 const double work = lastMotionMs + lastInterpMs * std::max(0.0, stats.ratio - 1.0);
-                // Power saver keeps the GPU mostly idle: coarser flow as soon as the work passes 40 %.
-                const double high = cfg.powerSaver ? 0.40 : 0.80, low = cfg.powerSaver ? 0.15 : 0.35;
-                if (work > high * budget && flowLevel < 3) pendingFlow = flowLevel + 1;
-                else if (work < low * budget && flowLevel > finestAllowed) pendingFlow = flowLevel - 1;
+                pendingFlow = autoFlowStep(work, 1000.0 / stats.captureFps, cfg.powerSaver, flowLevel, finestAllowed);
             }
             {
                 std::string detail;
