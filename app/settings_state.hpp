@@ -18,6 +18,7 @@ struct AppSettings {
     double counterScale = 1.0;   // overlay counter text size
     bool counterDetail = false;  // overlay counter second line (latency, ratio)
     double targetFps = 0.0;      // 0 fixed multiplier, -1 display refresh, >0 explicit target
+    double adaptiveTarget = -1.0;  // target used by "Ekrana uyarla" (-1 display refresh), kept while a fixed multiplier is chosen
     SceneType scene = SceneType::Objects;
     double demoFps = 30.0;
     int demoWidth = 1280, demoHeight = 720;

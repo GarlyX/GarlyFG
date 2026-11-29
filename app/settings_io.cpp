@@ -12,7 +12,7 @@
 namespace gfg::app {
 
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
-                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum"};
+                                         "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum", "hedef"};
 
 namespace {
 
@@ -97,7 +97,7 @@ void readBool(const std::map<std::string, std::string>& values, const char* key,
 
 const std::set<std::string>& schemaKeys() {
     static const std::set<std::string> keys = {
-        "surum", "carpan", "hedef_fps", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
+        "surum", "carpan", "hedef_fps", "uyarla_hedef", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
         "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum", "sayac_olcek", "sayac_ayrinti", "gelismis", "otobaslat",
         "cpu_threads", "scene_cost_threshold", "scene_fraction_threshold", "scene_hard_cost_threshold",
         "scene_hard_fraction_threshold", "occlusion_tau", "fallback_cost0", "fallback_cost1", "hud_static_tau",
@@ -135,7 +135,8 @@ AppSettings settingsFromOptions(const CliOptions& cli, const std::vector<Option>
     state.captureApi = options[kCaptureApi].index;
     state.powerSaver = options[kPower].index == 1;
     state.counterCorner = options[kCounterPos].index;
-    state.targetFps = options[kMultiplier].index == 3 ? (cli.targetFps > 0 ? cli.targetFps : -1.0) : 0.0;
+    state.adaptiveTarget = cli.targetFps > 0 ? cli.targetFps : kTargetChoices[std::clamp(options[kTarget].index, 0, kTargetChoiceCount - 1)];
+    state.targetFps = options[kMultiplier].index == 3 ? state.adaptiveTarget : 0.0;
     state.scene = static_cast<SceneType>(options[kScene].index);
     state.demoFps = std::atof(options[kFps].values[options[kFps].index].c_str());
     std::sscanf(options[kRes].values[options[kRes].index].c_str(), "%dx%d", &state.demoWidth, &state.demoHeight);
@@ -173,6 +174,7 @@ void syncOptionsFromSettings(const AppSettings& state, std::vector<Option>& opti
     options[kNeural].index = state.engine.neuralRefine ? 1 : 0;
     options[kPower].index = state.powerSaver ? 1 : 0;
     options[kCounterPos].index = std::clamp(state.counterCorner, 0, 3);
+    options[kTarget].index = targetChoiceIndex(state.targetFps > 0 ? state.targetFps : state.adaptiveTarget);
 }
 
 void updateSettingFromOption(AppSettings& state, int option, const std::vector<Option>& options,
@@ -182,7 +184,11 @@ void updateSettingFromOption(AppSettings& state, int option, const std::vector<O
     switch (option) {
         case kMultiplier:
             state.engine.multiplier = std::min(index + 2, kMaxMultiplier);
-            state.targetFps = index == 3 ? -1.0 : 0.0;
+            state.targetFps = index == 3 ? state.adaptiveTarget : 0.0;
+            break;
+        case kTarget:
+            state.adaptiveTarget = kTargetChoices[std::clamp(index, 0, kTargetChoiceCount - 1)];
+            if (state.targetFps != 0.0) state.targetFps = state.adaptiveTarget;
             break;
         case kQuality: state.engine.quality = static_cast<QualityPreset>(index); break;
         case kFlow: state.engine.flowLevel = index - 1; break;
@@ -237,6 +243,7 @@ bool writeSettingsState(const std::string& path, const AppSettings& state, bool 
     const FGSettings& s = state.engine;
     std::map<std::string, std::string> out = {
         {"surum", "2"}, {"carpan", std::to_string(s.multiplier)}, {"hedef_fps", real(state.targetFps)},
+        {"uyarla_hedef", real(state.adaptiveTarget)},
         {"kalite", toString(s.quality)}, {"akis", s.flowLevel < 0 ? "auto" : std::to_string(s.flowLevel)},
         {"gecikme", std::to_string(state.latency)}, {"sayac", state.counterVisible ? "1" : "0"},
         {"kesme", s.sceneChangeDetection ? "1" : "0"}, {"gpu", std::to_string(s.adapterIndex)},
@@ -320,6 +327,8 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
     }
     readInt(values, "carpan", s.multiplier, kMinMultiplier, kMaxMultiplier);
     readReal(values, "hedef_fps", state.targetFps, -1.0, 1000.0);
+    readReal(values, "uyarla_hedef", state.adaptiveTarget, -1.0, 1000.0);
+    if (state.targetFps > 0.0) state.adaptiveTarget = state.targetFps;
     if (const auto* v = find(values, "kalite")) parseQuality(v->second, s.quality);
     if (const auto* v = find(values, "akis")) {
         if (v->second == "auto") s.flowLevel = -1;

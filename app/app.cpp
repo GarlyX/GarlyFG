@@ -579,6 +579,11 @@ void App::buildOptions(const CliOptions& cli) {
         options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
         options_[kNeural] = {"Nöral iyileştirme", {"Kapalı", "Açık (deneysel)"}, cli.settings.neuralRefine ? 1 : 0};
         options_[kPower] = {"Güç tasarrufu", {"Kapalı", "Açık"}, cli.powerSaver ? 1 : 0};
+        {
+            std::vector<std::string> tv;
+            for (double v : kTargetChoices) tv.push_back(v < 0 ? std::string("Ekran Hz") : std::to_string(static_cast<int>(v)));
+            options_[kTarget] = {"Hedef FPS", tv, targetChoiceIndex(cli.targetFps > 0 ? cli.targetFps : -1.0)};
+        }
         options_[kCounterPos] = {"Sayaç konumu", {"Sol üst", "Sağ üst", "Sol alt", "Sağ alt"}, std::clamp(cli.counterCorner, 0, 3)};
         options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
         options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},

@@ -492,7 +492,8 @@ GFG_TEST("settings: stable key count") {
     const auto options = makeOptions();
     GFG_CHECK(options.size() == static_cast<size_t>(kOptCount));
     GFG_CHECK(std::string(kOptKeys[0]) == "carpan");
-    GFG_CHECK(std::string(kOptKeys[kOptCount - 1]) == "sayac_konum");
+    GFG_CHECK(std::string(kOptKeys[kOptCount - 2]) == "sayac_konum");
+    GFG_CHECK(std::string(kOptKeys[kOptCount - 1]) == "hedef");
 }
 
 GFG_TEST("settings: general round trip") {
@@ -817,4 +818,22 @@ GFG_TEST("session log: local summary contains levels and measurements") {
     GFG_CHECK(text.find("kurtarmalar: 2") != std::string::npos);
     input.close();
     std::filesystem::remove_all(profileTestDir());
+}
+
+GFG_TEST("settings: target FPS choice applies to the adaptive multiplier") {
+    CliOptions cli;
+    auto options = makeOptions();
+    for (auto& option : options) option.index = 0;
+    const std::vector<AdapterInfo> adapters;
+    AppSettings state = settingsFromOptions(cli, options, adapters);
+    options[kTarget].index = targetChoiceIndex(120.0);
+    updateSettingFromOption(state, kTarget, options, adapters);
+    GFG_CHECK(state.targetFps == 0.0);  // fixed 2x: the choice is kept for later
+    GFG_CHECK(state.adaptiveTarget == 120.0);
+    options[kMultiplier].index = 3;  // "Ekrana uyarla"
+    updateSettingFromOption(state, kMultiplier, options, adapters);
+    GFG_CHECK(state.targetFps == 120.0);
+    options[kTarget].index = 0;  // "Ekran Hz"
+    updateSettingFromOption(state, kTarget, options, adapters);
+    GFG_CHECK(state.targetFps == -1.0);
 }

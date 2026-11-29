@@ -76,9 +76,17 @@ bool fileExists(const std::string& p);
 
 enum Opt {
     kMultiplier, kQuality, kFlow, kLatency, kCounter, kSceneDetect, kAdapter,
-    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural, kPower, kCounterPos,
+    kBackend, kScene, kFps, kRes, kSlowmo, kHud, kFallback, kCaptureApi, kNeural, kPower, kCounterPos, kTarget,
     kOptCount
 };
+// "Hedef FPS" values for Çarpan = "Ekrana uyarla": -1 = the display refresh.
+constexpr double kTargetChoices[] = {-1.0, 60.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.0};
+constexpr int kTargetChoiceCount = static_cast<int>(sizeof(kTargetChoices) / sizeof(kTargetChoices[0]));
+inline int targetChoiceIndex(double fps) {
+    for (int i = 0; i < kTargetChoiceCount; ++i)
+        if (kTargetChoices[i] == fps) return i;
+    return 0;
+}
 constexpr int kBasicOptCount = 7;
 extern const char* const kOptKeys[kOptCount];
 
