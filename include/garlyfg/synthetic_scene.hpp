@@ -22,6 +22,7 @@ enum class SceneType {
     VeryFast,  // very large motion (objects 140-200 px/frame at 1280 width, background 48 px/frame)
     HudAlpha,  // panning world under a semi-transparent HUD panel (alpha-blended box and text)
     Fade,      // objects scene fading to black (-12 % brightness per frame), HUD unaffected
+    Particles, // 120 small semi-transparent (alpha 0.5) particles at 6-20 px/frame over a panning background
     Count
 };
 
@@ -63,6 +64,7 @@ private:
         float angle0, omega;  // rotation (rad, rad/frame)
         uint32_t texSeed;
         float r, g, b;
+        float alpha = 1.0f;  // opacity (particles: 0.5)
     };
     struct Layer {
         uint32_t bgSeed;

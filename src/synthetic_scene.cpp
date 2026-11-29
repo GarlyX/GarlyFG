@@ -75,6 +75,7 @@ const char* toString(SceneType s) {
         case SceneType::VeryFast: return "veryfast";
         case SceneType::HudAlpha: return "hudalpha";
         case SceneType::Fade: return "fade";
+        case SceneType::Particles: return "particles";
         default: return "?";
     }
 }
@@ -126,6 +127,7 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
         o.omega = rng.uni(-omegaMax, omegaMax);
         o.texSeed = rng.next();
         hsv2rgb(rng.uni(0.0f, 1.0f), rng.uni(0.5f, 0.9f), rng.uni(0.7f, 1.0f), o.r, o.g, o.b);
+        o.alpha = 1.0f;
         L.objects.push_back(o);
     };
 
@@ -161,6 +163,14 @@ void SyntheticScene::buildLayer(Layer& L, uint32_t seed) const {
         case SceneType::Fast:
             L.panX = 24.0f * s; L.panY = 0.0f;
             for (int i = 0; i < 4; ++i) addObj(i & 1, 30.0f, 45.0f, 40.0f, 80.0f, 0.0f);
+            break;
+        case SceneType::Particles:
+            // Particle effects / transparent objects: many small blended sprites over each other and the world.
+            L.panX = 3.0f * s; L.panY = 1.0f * s;
+            for (int i = 0; i < 120; ++i) {
+                addObj(0, 6.0f, 20.0f, 3.0f, 8.0f, 0.0f);
+                L.objects.back().alpha = 0.5f;
+            }
             break;
         case SceneType::Fade:
             L.panX = 1.5f * s; L.panY = 0.5f * s;
@@ -278,7 +288,7 @@ void SyntheticScene::render(double time, ImageRGBA8& out, ThreadPool* pool) cons
                         const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
                         dist = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f);
                     }
-                    const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                    const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f) * o.alpha;
                     if (cov <= 0.0f) continue;
                     const float tn = valueNoise(lx / (6.0f * s), ly / (6.0f * s), o.texSeed);
                     const int cxI = static_cast<int>(std::floor(lx / (14.0f * s)));
