@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "texts.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -92,16 +93,16 @@ App::App(const CliOptions& cli, bool loadSaved) {
         if (loadSaved) hints_ = querySystemHints();
 #endif
         if (loadSaved) loadSettings();
-        log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + " ekran kartı.");
+        log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + txt::kEkranKarti);
 #if defined(GARLYFG_HAS_LIVE)
         hotkeys_.start();
         if (hotkeys_.toggleRegistered())
             log("Oyundayken Ctrl+Alt+G: Frame Gen aç/kapat · Ctrl+Alt+M: çarpanı değiştir. (Konsola geçmeniz gerekmez.)");
         else
-            log("UYARI: Ctrl+Alt+G kısayolu başka bir program tarafından kullanılıyor; Enter ile pencere seçin.");
-        log("Ya da burada Enter → oyun penceresini seçin → Enter.");
+            log(txt::kUyariCtrlAltG);
+        log(txt::kYaDaBuradaEnter);
 #else
-        log("Enter ile sentetik demoyu başlat.");
+        log(txt::kEnterIleSentetikDemoyu);
 #endif
     }
 
@@ -121,8 +122,8 @@ void App::openPicker() {
         windows_ = listCaptureWindows();
         pickSel_ = guessGameWindow(windows_);
         picker_ = true;
-        std::string msg = std::to_string(windows_.size()) + " pencere bulundu. ↑↓ seç, Enter başlat, R yenile, Esc kapat.";
-        if (!windows_.empty()) msg += " Önerilen: " + windows_[pickSel_].title;
+        std::string msg = std::to_string(windows_.size()) + txt::kPencereBulunduSecEnter;
+        if (!windows_.empty()) msg += txt::kOnerilen + windows_[pickSel_].title;
         log(msg);
     }
 
@@ -158,7 +159,7 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
             autoStart_ = false;
             if (fileExists(profilePath(exe))) {
                 loadSettingsFrom(profilePath(exe));
-                log("Profil yüklendi: " + exe + (autoStart_ ? " (otomatik başlatma açık)" : ""));
+                log(txt::kProfilYuklendi + exe + (autoStart_ ? txt::kOtomatikBaslatmaAcik : ""));
             }
         }
         LiveConfig cfg;
@@ -178,7 +179,7 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         lastLiveStatus_.clear();
         liveStallReported_ = false;
         if (!live_.start(cfg, &err)) {
-            log("HATA: oyun modu başlatılamadı: " + err);
+            log(txt::kHataOyunModuBaslatilamadi + err);
             return;
         }
         liveHwnd_ = hwnd;
@@ -186,14 +187,14 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         saveProfile();
         log("Oyun modu: '" + title + "' · " +
             (adaptiveMode() ? std::string("ekrana uyarla") : std::to_string(cfg.settings.multiplier) + "x") +
-            ". Oyun penceresine geçin; overlay oyun öndeyken görünür.");
+            txt::kOyunPenceresineGecinOverlay);
     }
 
 void App::stopLive() {
         const bool stopped = live_.stop(3000);
-        if (!stopped && !live_.stuckStack().empty()) log("Takılan çağrı yığını: " + live_.stuckStack());
+        if (!stopped && !live_.stuckStack().empty()) log(txt::kTakilanCagriYigini + live_.stuckStack());
         if (!stopped)
-            log("HATA: oyun modu 3 saniyede durmadı (\"" + lastLiveStatus_ + "\" adımında, " + live_.stuckIn() +
+            log(txt::kHataOyunModu3 + lastLiveStatus_ + txt::kAdiminda + live_.stuckIn() +
                 " çağrısında takılı); arka planda bırakıldı. "
                 "Sorun sürerse GarlyFG'yi kapatıp yeniden açın.");
         liveHwnd_ = 0;
@@ -205,16 +206,16 @@ void App::handleHotkey(const HotkeyListener::Event& e) {
         if (e.kind == HotkeyListener::Kind::Counter) {
             changeOption(kCounter, +1);
             live_.setCounterVisible(settings_.counterVisible);
-            log(std::string("Ctrl+Alt+H: overlay sayacı ") + (settings_.counterVisible ? "açık." : "kapalı."));
+            log(std::string(txt::kCtrlAltHOverlay) + (settings_.counterVisible ? txt::kAcik : txt::kKapali));
             return;
         }
         if (e.kind == HotkeyListener::Kind::Multiplier) {
             changeOption(kMultiplier, +1);
-            log("Ctrl+Alt+M: çarpan " + options_[kMultiplier].values[options_[kMultiplier].index]);
+            log(txt::kCtrlAltMCarpan + options_[kMultiplier].values[options_[kMultiplier].index]);
             return;
         }
         if (live_.running()) {
-            log("Ctrl+Alt+G: oyun modu kapatılıyor.");
+            log(txt::kCtrlAltGOyun);
             stopLive();
             return;
         }
@@ -227,7 +228,7 @@ void App::handleHotkey(const HotkeyListener::Event& e) {
             startLive(w.hwnd, w.title);
             return;
         }
-        log("Ctrl+Alt+G: önde bir oyun penceresi yok. Önce oyuna geçin, sonra Ctrl+Alt+G'ye basın.");
+        log(txt::kCtrlAltGOnde);
     }
 
 bool App::handlePickerKey(const KeyEvent& ev) {
@@ -269,7 +270,7 @@ void App::openProfiles() {
                 const char* q[] = {"Performans", "Dengeli", "Kalite"};
                 p.summary = (s.targetFps != 0.0 ? std::string("ekrana uyarla") : std::to_string(s.engine.multiplier) + "x") +
                             " · " + q[std::clamp(static_cast<int>(s.engine.quality), 0, 2)] +
-                            (s.powerSaver ? " · güç tasarrufu" : "");
+                            (s.powerSaver ? txt::kGucTasarrufu : "");
                 profileList_.push_back(p);
             }
         std::sort(profileList_.begin(), profileList_.end(),
@@ -294,13 +295,13 @@ bool App::handleProfilesKey(const KeyEvent& ev) {
         } else if (n && ev.key == Key::Enter) {
             loadSettingsFrom(profilePath(profileList_[profSel_].exe));
             saveSettings();
-            log("Profil ayarları yüklendi: " + profileList_[profSel_].exe);
+            log(txt::kProfilAyarlariYuklendi + profileList_[profSel_].exe);
         } else if (n && ch == 'w') {
             // Current settings into the selected profile; its auto start flag is kept.
             AppSettings s = settings_;
             s.autoStart = profileList_[profSel_].autoStart;
             if (writeSettingsState(profilePath(profileList_[profSel_].exe), s, true))
-                log("Geçerli ayarlar profile yazıldı: " + profileList_[profSel_].exe);
+                log(txt::kGecerliAyarlarProfileYazildi + profileList_[profSel_].exe);
             openProfiles();
         } else if (n && ch == 't') {
             const std::string path = profilePath(profileList_[profSel_].exe);
@@ -308,13 +309,13 @@ bool App::handleProfilesKey(const KeyEvent& ev) {
             if (readSettingsState(path, s)) {
                 s.autoStart = !s.autoStart;
                 writeSettingsState(path, s, true);
-                log(profileList_[profSel_].exe + ": otomatik başlatma " + (s.autoStart ? "açık" : "kapalı"));
+                log(profileList_[profSel_].exe + txt::kOtomatikBaslatma + (s.autoStart ? txt::kAcik2 : txt::kKapali2));
             }
             openProfiles();
         } else if (n && ch == 'x') {
             if (!armed) {
                 profDeleteArmed_ = true;
-                log(profileList_[profSel_].exe + " profilini silmek için X'e tekrar basın.");
+                log(profileList_[profSel_].exe + txt::kProfiliniSilmekIcinX);
             } else {
                 std::error_code ec;
                 const std::string exe = profileList_[profSel_].exe;
@@ -357,12 +358,12 @@ void App::handleKey(const KeyEvent& ev) {
         if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 't' && live_.running()) {
             autoStart_ = !autoStart_;
             saveProfile();
-            log(liveProcess_ + ": otomatik başlatma " + (autoStart_ ? "açık (oyun öne gelince oyun modu başlar)" : "kapalı"));
+            log(liveProcess_ + txt::kOtomatikBaslatma + (autoStart_ ? txt::kAcikOyunOneGelince : txt::kKapali2));
             return;
         }
         // Enter = the main action: apply Frame Gen to a real game. O stops (or also starts) it.
         if (ev.key == Key::Enter) {
-            if (live_.running()) log("Oyun modu zaten çalışıyor. Durdurmak için O tuşuna basın.");
+            if (live_.running()) log(txt::kOyunModuZatenCalisiyor);
             else openPicker();
             return;
         }
@@ -392,14 +393,14 @@ void App::handleKey(const KeyEvent& ev) {
 #if defined(GARLYFG_HAS_LIVE)
                     case 'f':
                         changeOption(kCounter, +1);
-                        log(options_[kCounter].index == 0 ? "Overlay FPS sayacı açık." : "Overlay FPS sayacı kapalı.");
+                        log(options_[kCounter].index == 0 ? txt::kOverlayFpsSayaciAcik : txt::kOverlayFpsSayaciKapali);
                         break;
 #endif
                     case 'b': runBenchmark(); break;
                     case 'k': runQuality(); break;
                     case 's': changeOption(kSlowmo, +1); break;
                     case 'm': changeOption(kMultiplier, +1); break;
-                    case 'p': paused_ = !paused_; log(paused_ ? "Önizleme duraklatıldı." : "Önizleme devam ediyor."); break;
+                    case 'p': paused_ = !paused_; log(paused_ ? txt::kOnizlemeDuraklatildi : txt::kOnizlemeDevamEdiyor); break;
                     default: break;
                 }
                 break;
@@ -417,7 +418,7 @@ void App::startDemo() {
         history_.clear();
         lastReal_ = -1;
         current_ = PreviewFrame{};
-        log("Demo başladı: " + std::to_string(cfg.width) + "x" + std::to_string(cfg.height) + ", " +
+        log(txt::kDemoBasladi + std::to_string(cfg.width) + "x" + std::to_string(cfg.height) + ", " +
             std::to_string(cfg.settings.multiplier) + "x, " + options_[kScene].values[options_[kScene].index] + ", " +
             options_[kFps].values[options_[kFps].index] + " FPS temel");
     }
@@ -441,7 +442,7 @@ void App::tick(double now) {
                 }
                 if (on) {
                     const CaptureWindowInfo wi = windowInfo(fgw);
-                    log("Otomatik başlatma: " + exe);
+                    log(txt::kOtomatikBaslatma2 + exe);
                     startLive(fgw, wi.title);
                 }
             }
@@ -456,9 +457,9 @@ void App::tick(double now) {
                 log("Oyun modu: " + ls.status);
             }
             if (live_.running() && !liveStallReported_ && now - liveStatusSince_ > 10.0 &&
-                ls.status != "çalışıyor" && ls.status.find("overlay gizli") == std::string::npos) {
+                ls.status != txt::kCalisiyor && ls.status.find("overlay gizli") == std::string::npos) {
                 liveStallReported_ = true;
-                log("HATA: oyun modu 10 saniyedir \"" + ls.status + "\" adımında. " +
+                log("HATA: oyun modu 10 saniyedir \"" + ls.status + txt::kAdiminda2 +
                     (ls.status == "ilk kare bekleniyor"
                          ? std::string("Oyun kare göndermiyor: özel (exclusive) tam ekran yakalanamaz; oyunu pencereli / "
                                        "kenarlıksız tam ekrana alın.")
@@ -558,40 +559,40 @@ void App::buildOptions(const CliOptions& cli) {
             options_[kAdapter].values.push_back(adapters_[i].name);
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
         }
-        options_[kLatency] = {"Gecikme", {"Düşük", "Dengeli", "Pürüzsüz", "Ultra (tahmin)"}, 0};
-        options_[kFlow] = {"Akış ölçeği", {"Otomatik", "%100", "%50", "%25", "%12.5"},
+        options_[kLatency] = {"Gecikme", {txt::kDusuk, "Dengeli", txt::kPuruzsuz, "Ultra (tahmin)"}, 0};
+        options_[kFlow] = {txt::kAkisOlcegi, {"Otomatik", "%100", "%50", "%25", "%12.5"},
                            cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
-        options_[kCounter] = {"FPS sayacı", {"Açık", "Kapalı"}, cli.noCounter ? 1 : 0};
+        options_[kCounter] = {txt::kFpsSayaci, {txt::kAcik3, txt::kKapali3}, cli.noCounter ? 1 : 0};
 
         // "Ekrana uyarla" (Phase 10): fractional multiplier that fills the display refresh (game mode).
-        options_[kMultiplier] = {"Çarpan", {"2x", "3x", "4x", "Ekrana uyarla"},
+        options_[kMultiplier] = {txt::kCarpan, {"2x", "3x", "4x", "Ekrana uyarla"},
                                  cli.targetFps != 0.0 ? 3 : cli.settings.multiplier - 2};
         options_[kQuality] = {"Kalite", {"Performans", "Dengeli", "Kalite"}, static_cast<int>(cli.settings.quality)};
-        options_[kScene] = {"Sahne", {"Nesneler", "Kaydırma", "Dönme", "Hızlı hareket", "Sahne kesmesi", "Çok hızlı hareket", "Yarı saydam HUD", "Solma", "Parçacıklar"},
+        options_[kScene] = {"Sahne", {"Nesneler", txt::kKaydirma, txt::kDonme, txt::kHizliHareket, "Sahne kesmesi", txt::kCokHizliHareket, txt::kYariSaydamHud, "Solma", txt::kParcaciklar},
                             static_cast<int>(cli.scene)};
         options_[kFps] = {"Temel FPS", {"24", "30", "40", "45", "60"}, 1};
         for (size_t i = 0; i < options_[kFps].values.size(); ++i)
             if (std::atof(options_[kFps].values[i].c_str()) == cli.fps) options_[kFps].index = static_cast<int>(i);
-        options_[kRes] = {"Çözünürlük", {"640x360", "1280x720", "1920x1080", "2560x1440"}, 1};
+        options_[kRes] = {txt::kCozunurluk, {"640x360", "1280x720", "1920x1080", "2560x1440"}, 1};
         for (size_t i = 0; i < options_[kRes].values.size(); ++i) {
             int w = 0, h = 0;
             std::sscanf(options_[kRes].values[i].c_str(), "%dx%d", &w, &h);
             if (w == cli.width && h == cli.height) options_[kRes].index = static_cast<int>(i);
         }
-        options_[kSceneDetect] = {"Kesme algıla", {"Açık", "Kapalı"}, cli.settings.sceneChangeDetection ? 0 : 1};
-        options_[kHud] = {"HUD koruma", {"Açık", "Kapalı"}, cli.settings.hudProtection ? 0 : 1};
-        options_[kNeural] = {"Nöral iyileştirme", {"Kapalı", "Açık (deneysel)"}, cli.settings.neuralRefine ? 1 : 0};
-        options_[kPower] = {"Güç tasarrufu", {"Kapalı", "Açık"}, cli.powerSaver ? 1 : 0};
+        options_[kSceneDetect] = {txt::kKesmeAlgila, {txt::kAcik3, txt::kKapali3}, cli.settings.sceneChangeDetection ? 0 : 1};
+        options_[kHud] = {"HUD koruma", {txt::kAcik3, txt::kKapali3}, cli.settings.hudProtection ? 0 : 1};
+        options_[kNeural] = {txt::kNoralIyilestirme, {txt::kKapali3, txt::kAcikDeneysel}, cli.settings.neuralRefine ? 1 : 0};
+        options_[kPower] = {txt::kGucTasarrufu2, {txt::kKapali3, txt::kAcik3}, cli.powerSaver ? 1 : 0};
         {
             std::vector<std::string> tv;
             for (double v : kTargetChoices) tv.push_back(v < 0 ? std::string("Ekran Hz") : std::to_string(static_cast<int>(v)));
             options_[kTarget] = {"Hedef FPS", tv, targetChoiceIndex(cli.targetFps > 0 ? cli.targetFps : -1.0)};
         }
-        options_[kCounterPos] = {"Sayaç konumu", {"Sol üst", "Sağ üst", "Sol alt", "Sağ alt"}, std::clamp(cli.counterCorner, 0, 3)};
+        options_[kCounterPos] = {txt::kSayacKonumu, {txt::kSolUst, txt::kSagUst, "Sol alt", txt::kSagAlt}, std::clamp(cli.counterCorner, 0, 3)};
         options_[kCaptureApi] = {"Yakalama", {"Otomatik (WGC)", "WGC", "DXGI (deneysel)"}, std::clamp(cli.captureApi, 0, 2)};
-        options_[kFallback] = {"Hızlı hareket fallback", {"Kapalı", "Normal", "Yüksek"},
+        options_[kFallback] = {txt::kHizliHareketFallback, {txt::kKapali3, "Normal", txt::kYuksek},
                                cli.settings.fallbackStrength <= 0.0f ? 0 : (cli.settings.fallbackStrength < 0.75f ? 1 : 2)};
-        options_[kSlowmo] = {"Ağır çekim", {"Yok", "2x yavaş", "4x yavaş", "8x yavaş"}, 0};
+        options_[kSlowmo] = {txt::kAgirCekim, {"Yok", txt::k2xYavas, txt::k4xYavas, txt::k8xYavas}, 0};
         settings_ = settingsFromOptions(cli, options_, adapters_);
     }
 
@@ -655,7 +656,7 @@ void App::loadSettingsFrom(const std::string& path) {
         if (settings_.sourceVersion < 2) {
             writeSettings(path, path != settingsPath());
             settings_.sourceVersion = 2;
-            log("Ayarlar sürüm 2 biçimine taşındı: " + path);
+            log(txt::kAyarlarSurum2Bicimine + path);
         }
     }
 
@@ -663,7 +664,7 @@ void App::toggleDemo() {
 #if defined(GARLYFG_HAS_LIVE)
         // Enter must never stop the game mode by accident (users press it to "start").
         if (live_.running()) {
-            log("Oyun modu zaten çalışıyor. Durdurmak için O tuşuna basın.");
+            log(txt::kOyunModuZatenCalisiyor);
             return;
         }
 #endif
@@ -677,7 +678,7 @@ void App::toggleDemo() {
 
 bool App::taskBusy() {
         if (taskBusy_) {
-            log("Bir test zaten çalışıyor, lütfen bekleyin.");
+            log(txt::kBirTestZatenCalisiyor);
             return true;
         }
         if (task_.joinable()) task_.join();
@@ -698,7 +699,7 @@ void App::runBenchmark() {
             std::string err;
             auto fg = createAndInitialize(s, 1920, 1080, &err);
             if (!fg) {
-                log("Benchmark hatası: " + err);
+                log(txt::kBenchmarkHatasi + err);
             } else {
                 log("  " + fg->name() + " | " + fg->deviceName());
                 ThreadPool pool;
@@ -711,7 +712,7 @@ void App::runBenchmark() {
                     log(b);
                 }
             }
-            log("Benchmark tamamlandı.");
+            log(txt::kBenchmarkTamamlandi);
             taskBusy_ = false;
         });
     }
@@ -721,12 +722,12 @@ void App::runQuality() {
         FGSettings s = currentSettings();
         const SceneType scene = static_cast<SceneType>(options_[kScene].index);
         taskBusy_ = true;
-        log(std::string("Kalite testi başlıyor (sahne: ") + toString(scene) + ", 960x540)...");
+        log(std::string(txt::kKaliteTestiBasliyorSahne) + toString(scene) + ", 960x540)...");
         task_ = std::thread([this, s, scene]() {
             std::string err;
             auto fg = createAndInitialize(s, 960, 540, &err);
             if (!fg) {
-                log("Kalite testi hatası: " + err);
+                log(txt::kKaliteTestiHatasi + err);
             } else {
                 ThreadPool pool;
                 const QualityResult q = evaluateQuality(*fg, scene, s.multiplier, 4, &pool);
@@ -734,7 +735,7 @@ void App::runQuality() {
                 std::snprintf(b, sizeof(b), "  GarlyFG PSNR %.2f dB SSIM %.4f | karışım %.2f dB | kopya %.2f dB | kesme %d/%d",
                               q.psnrFG, q.ssimFG, q.psnrBlend, q.psnrDup, q.sceneCutsDetected, q.pairs);
                 log(b);
-                log(q.psnrFG > q.psnrBlend ? "  Sonuç: GarlyFG naif karışımdan daha iyi." : "  Sonuç: DİKKAT - karışımdan iyi değil.");
+                log(q.psnrFG > q.psnrBlend ? txt::kSonucGarlyfgNaifKarisimdan : txt::kSonucDikkatKarisimdanIyi);
             }
             taskBusy_ = false;
         });
@@ -766,15 +767,15 @@ int runUiTest(const CliOptions& cli) {
     std::cout << canvas.plainText();
     const DemoStats st = app.demo().stats();
     app.demo().stop();
-    std::cout << "ui-test: " << st.realFrames << " gerçek kare işlendi, backend " << st.backendName << "\n";
+    std::cout << "ui-test: " << st.realFrames << txt::kGercekKareIslendiBackend << st.backendName << "\n";
 #if defined(GARLYFG_HAS_LIVE)
     app.testOpenPicker();
     app.draw(canvas);
-    std::cout << "\n--- oyun modu pencere seçici ---\n" << canvas.plainText();
+    std::cout << txt::kNOyunModuPencere << canvas.plainText();
     app.testClosePicker();
     app.testWizard(true);
     app.draw(canvas);
-    std::cout << "\n--- kurulum önerileri ---\n" << canvas.plainText();
+    std::cout << txt::kNKurulumOnerileriN << canvas.plainText();
     app.testWizard(false);
     app.testProfiles(true);
     app.draw(canvas);
@@ -802,7 +803,7 @@ int runUiTest(const CliOptions& cli) {
 int runInteractive(const CliOptions& cli) {
     Terminal term;
     if (!term.open()) {
-        std::cerr << "Terminal açılamadı (konsol değil?). --headless veya --help kullanın.\n";
+        std::cerr << txt::kTerminalAcilamadiKonsolDegil;
         return 1;
     }
     App app(cli, !cli.anyArgs);  // plain `garlyfg` restores the saved settings
@@ -829,9 +830,9 @@ int runInteractive(const CliOptions& cli) {
         app.tick(nowSeconds());
         if (cols < 90 || rows < 28) {
             front.clear(theme::kBg);
-            front.text(1, 1, "Pencere çok küçük: en az 90x28 gerekli (" + std::to_string(cols) + "x" +
+            front.text(1, 1, txt::kPencereCokKucukEn + std::to_string(cols) + "x" +
                                  std::to_string(rows) + ")", theme::kBad, true);
-            front.text(1, 3, "Q: çıkış", theme::kDim);
+            front.text(1, 3, txt::kQCikis, theme::kDim);
         } else {
             app.draw(front);
         }
