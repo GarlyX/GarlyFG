@@ -387,6 +387,44 @@ int main(int argc, char** argv) {
         return (args.has("ci") && hf) ? 1 : 0;
     }
 #endif
+    if (args.has("fps")) {
+        // Low frame rate sweep: the same scene speed sampled at each game FPS (60 FPS = the scenes' own step).
+        const std::vector<int> fpsList = tools::parseIntList(args.get("fps"), {20, 30, 40, 60});
+        std::printf("GarlyFG düşük FPS taraması | %dx%d | %d kare çifti | kalite %s | sahne hızı 60 FPS'e göre\n\n",
+                    res.w, res.h, pairs, toString(base.quality));
+        tools::Table ft({"Backend", "Sahne", "Oyun FPS", "Çarpan", "GarlyFG PSNR", "SSIM", "Titreme", "Karışım PSNR",
+                         "Kopya PSNR", "Kazanç"});
+        ThreadPool fpool;
+        int bad = 0;
+        for (BackendType b : backends) {
+            FGSettings s = base;
+            s.backend = b;
+            std::string err;
+            auto fg = createAndInitialize(s, res.w, res.h, &err);
+            if (!fg) {
+                std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
+                ++bad;
+                continue;
+            }
+            for (SceneType sc : scenes)
+                for (int fps : fpsList)
+                    for (int m : mults) {
+                        const double step = 60.0 / std::max(1, fps);
+                        const QualityResult r = evaluateQuality(*fg, sc, m, pairs, &fpool, 7, false, false, step);
+                        const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
+                        if (sc != SceneType::SceneCut && gain < 0.0) ++bad;
+                        ft.add({fg->name(), toString(sc), std::to_string(fps), std::to_string(m) + "x",
+                                tools::f2(r.psnrFG) + " dB", tools::f2(r.ssimFG, "%.4f"), tools::f2(r.flickerFG),
+                                tools::f2(r.psnrBlend) + " dB", tools::f2(r.psnrDup) + " dB",
+                                tools::f2(gain, "%+.2f dB")});
+                    }
+        }
+        ft.print();
+        std::printf("\nKazanç = GarlyFG − en iyi basit yöntem (karışım / kopya). Sentetik sahne: gerçek oyun kalitesinin "
+                    "kanıtı değildir.\nSONUÇ: %s\n",
+                    bad ? "bazı FPS değerlerinde GarlyFG basit yöntemlerden kötü" : "tüm FPS değerlerinde GarlyFG önde");
+        return (args.has("ci") && bad) ? 1 : 0;
+    }
     if (!json)
         std::printf("GarlyFG kalite testi | %dx%d | %d kare çifti | kalite %s\n\n", res.w, res.h, pairs,
                     toString(base.quality));

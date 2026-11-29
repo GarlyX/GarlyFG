@@ -28,8 +28,11 @@ struct QualityResult {
 // multiplier-1 in-between frames and compares them against the analytic ground truth.
 // extrapolate (Phase 14): generate frames after the newest one (t = 1 + k/multiplier) and compare with the
 // future ground truth; "Kopya" is then holding the newest frame.
+// timeStep: scene time between two real frames. Scenes move at their 60 FPS speed per unit, so 2.0 shows the
+// same motion sampled at 30 FPS (twice the displacement per real frame), 3.0 at 20 FPS.
 QualityResult evaluateQuality(IFrameInterpolator& fg, SceneType scene, int multiplier, int pairs,
-                              ThreadPool* pool, uint32_t seed = 7, bool verbose = false, bool extrapolate = false);
+                              ThreadPool* pool, uint32_t seed = 7, bool verbose = false, bool extrapolate = false,
+                              double timeStep = 1.0);
 
 // --- recorded corpus ------------------------------------------------------------------------
 // A corpus is a directory with frame_00000.bmp ... and times.txt (one timestamp in seconds per
