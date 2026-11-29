@@ -47,13 +47,19 @@ private:
     int cropIndex_ = 0;
     RECT desktop_{};                   // output's desktop coordinates
     int cropW_ = 0, cropH_ = 0;
-    // Content check: our own overlay (although excluded from capture) still marks the window area dirty on
-    // every present, so a new game frame is recognized by comparing the whole window with the previous game
-    // frame on the GPU (one uint read back).
+    // Content check: our own overlay (although excluded from capture) can still mark the window area dirty on
+    // its presents, so a new game frame is recognized by comparing the whole window with the previous game
+    // frame on the GPU (one uint read back). Reading it back waits for the GPU (2.4-3.7 ms per frame with The
+    // Last of Us filling the GPU, uneven presents 25-28 %), and there it never found a repeated frame. So the
+    // comparison normally runs one frame behind without waiting; only once it has seen a repeated frame does
+    // the check wait for its answer, until no repeat was seen for 2 s.
     ComPtr<ID3D11ShaderResourceView> cropSrv_[2];
     bool haveCrop_ = false;
     ComPtr<ID3D11ComputeShader> compareCs_;
-    ComPtr<ID3D11Buffer> flagBuf_, flagStaging_, cb_;
+    ComPtr<ID3D11Buffer> flagBuf_, flagStaging_[2], cb_;
+    int stagingIndex_ = 0;
+    bool stagingPending_[2] = {false, false};
+    double lastRepeat_ = -1e9;  // when a delivered frame was found to repeat the previous one (s)
     ComPtr<ID3D11UnorderedAccessView> flagUav_;
     double probeMsSum_ = 0.0;
     int probeCount_ = 0;

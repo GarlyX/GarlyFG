@@ -62,7 +62,8 @@ bool DxgiCapture::createCompare(std::string* error) {
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(device_->CreateBuffer(&bd, nullptr, &flagBuf_)) ||
         FAILED(device_->CreateUnorderedAccessView(flagBuf_.Get(), &ud, &flagUav_)) ||
-        FAILED(device_->CreateBuffer(&sd, nullptr, &flagStaging_)) || FAILED(device_->CreateBuffer(&cbd, nullptr, &cb_))) {
+        FAILED(device_->CreateBuffer(&sd, nullptr, &flagStaging_[0])) ||
+        FAILED(device_->CreateBuffer(&sd, nullptr, &flagStaging_[1])) || FAILED(device_->CreateBuffer(&cbd, nullptr, &cb_))) {
         if (error) *error = "DXGI karşılaştırma kaynakları oluşturulamadı";
         return false;
     }
@@ -88,12 +89,29 @@ bool DxgiCapture::changed(int cand) {
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ctx_->CSSetShaderResources(0, 2, nullSrv);
     ctx_->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-    ctx_->CopyResource(flagStaging_.Get(), flagBuf_.Get());
-    bool diff = true;
     D3D11_MAPPED_SUBRESOURCE ms{};
-    if (SUCCEEDED(ctx_->Map(flagStaging_.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
-        diff = *static_cast<const uint32_t*>(ms.pData) != 0;
-        ctx_->Unmap(flagStaging_.Get(), 0);
+    const double now = nowSeconds();
+    // Earlier frames' answers the GPU already has (read without waiting): a repeat switches to waiting checks.
+    for (int k = 0; k < 2; ++k) {
+        if (!stagingPending_[k]) continue;
+        if (FAILED(ctx_->Map(flagStaging_[k].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms))) continue;
+        if (*static_cast<const uint32_t*>(ms.pData) == 0) lastRepeat_ = now;
+        ctx_->Unmap(flagStaging_[k].Get(), 0);
+        stagingPending_[k] = false;
+    }
+    const int slot = stagingIndex_;
+    stagingIndex_ ^= 1;
+    ctx_->CopyResource(flagStaging_[slot].Get(), flagBuf_.Get());
+    stagingPending_[slot] = true;
+    bool diff = true;
+    if (now - lastRepeat_ < 2.0) {
+        // Repeats were seen recently: wait for this frame's answer.
+        if (SUCCEEDED(ctx_->Map(flagStaging_[slot].Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+            diff = *static_cast<const uint32_t*>(ms.pData) != 0;
+            ctx_->Unmap(flagStaging_[slot].Get(), 0);
+        }
+        stagingPending_[slot] = false;
+        if (!diff) lastRepeat_ = now;
     }
     probeMsSum_ += pt.ms();
     ++probeCount_;
@@ -172,7 +190,9 @@ void DxgiCapture::stop() {
     compareCs_.Reset();
     flagBuf_.Reset();
     flagUav_.Reset();
-    flagStaging_.Reset();
+    flagStaging_[0].Reset();
+    flagStaging_[1].Reset();
+    stagingPending_[0] = stagingPending_[1] = false;
     cb_.Reset();
     ctx_.Reset();
     device_.Reset();
