@@ -472,9 +472,11 @@ int main(int argc, char** argv) {
             for (SceneType sc : scenes) {
                 SyntheticScene scene(sc, res.w, res.h, 7);
                 ImageRGBA8 a, bb, gt, out, blend;
+                // --dump-fps N: the pair as a game at N FPS would deliver it (scene speed is 60 FPS per unit).
+                const double ds = 60.0 / std::max(1, args.getInt("dump-fps", 60));
                 scene.render(0, a, &pool);
-                scene.render(1, bb, &pool);
-                scene.render(0.5, gt, &pool);
+                scene.render(ds, bb, &pool);
+                scene.render(0.5 * ds, gt, &pool);
                 fg->setFrames(a, bb);
                 fg->interpolate(0.5f, &out);
                 blendImages(a, bb, 0.5f, blend);
@@ -485,7 +487,17 @@ int main(int argc, char** argv) {
                 saveBMP(p + "_3_garlyfg.bmp", out);
                 saveBMP(p + "_4_blend.bmp", blend);
                 FlowDebug fd;
-                if (fg->readFlow(fd)) saveBMP(p + "_5_flow.bmp", visualizeFlow(fd, res.w, res.h));
+                if (fg->readFlow(fd)) {
+                    saveBMP(p + "_5_flow.bmp", visualizeFlow(fd, res.w, res.h));
+                    // Raw flow for analysis: int32 grid w, h, float cell size, then w * h * (x, y) floats.
+                    if (std::FILE* rf = std::fopen((p + "_5_flow.raw").c_str(), "wb")) {
+                        std::fwrite(&fd.gridWidth, 4, 1, rf);
+                        std::fwrite(&fd.gridHeight, 4, 1, rf);
+                        std::fwrite(&fd.cellSize, 4, 1, rf);
+                        std::fwrite(fd.xy.data(), sizeof(float), fd.xy.size(), rf);
+                        std::fclose(rf);
+                    }
+                }
             }
             if (!json) std::printf("  görüntüler yazıldı: %s\n", dir.c_str());
         }
