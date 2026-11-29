@@ -347,8 +347,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     s.flowLevel = flowLevel;
 
     D3D11Interpolator fg;
-    fg.setSharedDevice(true);
-    fg.setMotionSummary(true);  // created at app launch (prewarm): no device creation while the game fills the GPU
+    fg.setSharedDevice(true);  // created at app launch (prewarm): no device creation while the game fills the GPU
     const bool hdr = cfg.hdr > 0 || (cfg.hdr < 0 && monitorIsHdr(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)));
     fg.setColorFormat(hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM);
     const RECT bounds = live::visibleWindowBounds(target);
@@ -427,14 +426,17 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
 
     FramePacer pacer(m, latencyBias(cfg.latency));
-    // Latency budget (every mode except Ultra, which always extrapolates): interpolation waits for the next real
-    // frame, so it holds each real frame for (1 - 1/ratio) of the game's frame interval (The Last of Us Part I at
-    // 38 FPS, 2x: 15 ms, 19 ms to the display; 3x: 22 / 30 ms). That cannot fit 10 ms below ~70 FPS, extrapolation
-    // can (5-9 ms to the display). So a session starts extrapolating and interpolates only while the game is fast
-    // enough for interpolation to stay inside the budget. GARLYFG_NO_LATENCY_BUDGET=1 keeps interpolation (A/B).
+    // Extrapolation only in Ultra (user's choice: clean image first). Interpolation holds each real frame for
+    // (1 - 1/ratio) of the game's frame interval (The Last of Us Part I at 38 FPS, 2x: 15 ms, 19 ms to the display;
+    // 3x: 22 / 30 ms), which a 10 ms latency budget could only meet by extrapolating. On game-like 3D content
+    // (game3d, exact ground truth) extrapolation measured 3-4 dB under interpolation at every motion level and tore
+    // repeated patterns (window grids, fences) even in slow motion, so the budget is off by default.
+    // GARLYFG_LATENCY_BUDGET=1 turns it on for tests: extrapolate unless interpolation fits 10 ms or the image moves
+    // fast (then interpolate).
     constexpr double kLatencyBudgetMs = 10.0;
-    const char* noBudgetEnv = std::getenv("GARLYFG_NO_LATENCY_BUDGET");
-    const bool latencyBudget = cfg.latency != LatencyMode::Ultra && !(noBudgetEnv && noBudgetEnv[0] == '1');
+    const char* budgetEnv = std::getenv("GARLYFG_LATENCY_BUDGET");
+    const bool latencyBudget = cfg.latency != LatencyMode::Ultra && budgetEnv && budgetEnv[0] == '1';
+    fg.setMotionSummary(latencyBudget);
     bool extrapolating = cfg.latency == LatencyMode::Ultra || latencyBudget;
     double displayOverheadMs = 5.0;  // present -> shown, learned from the display statistics
     int slowWindows = 0, fastWindows = 0;
@@ -788,12 +790,13 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.extrapolating = extrapolating;
             stats.fastMotion = fastMotion && budgetExtrapolate;
             stats.motionPx = motionShare * 100.0;
-            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && !latencyBudget &&
+            if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && cfg.latency != LatencyMode::Auto &&
+                !latencyBudget &&
                 shownLatency > 30.0) {
                 char b[256];
                 std::snprintf(b, sizeof(b),
-                              "Gecikme yüksek (ekrana %.0f ms, oyun %.0f FPS): Ayarlar > Gecikme: Ultra (tahmin) ara "
-                              "kareleri ileriye tahmin eder (~5-10 ms)",
+                              "Gecikme yüksek (ekrana %.0f ms, oyun %.0f FPS): Ayarlar > Gecikme: Ultra (tahmin) ~5-10 ms "
+                              "verir, ama hızlı harekette ve tekrarlayan desenlerde görüntüyü bozabilir",
                               shownLatency, stats.captureFps);
                 stats.warning = b;
             }

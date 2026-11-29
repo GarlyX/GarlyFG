@@ -55,7 +55,7 @@ enum class LatencyMode {
     Balanced,
     Smooth,    // evenly spaced output, may queue up to one game frame
     Ultra,     // extrapolation (Phase 14): the real frame is shown at once, generated frames predict ahead
-    Auto,      // Low while the game runs fast; Ultra while interpolation latency would be high (low game FPS)
+    Auto,      // default: interpolation like Low (extrapolation only in Ultra; GARLYFG_LATENCY_BUDGET=1 for tests)
 };
 const char* toString(LatencyMode m);
 
