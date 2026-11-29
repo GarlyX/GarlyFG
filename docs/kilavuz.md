@@ -46,7 +46,7 @@ ayarları açar / kapatır. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına k
 | FG GPU'su | Otomatik, kart listesi | Frame Gen'in çalışacağı ekran kartı. |
 | *Gelişmiş:* Güç tasarrufu | Kapalı, Açık | Dizüstü / pil: tümleşik GPU'da Performans, daha erken akış düşürme, en çok 120 FPS çıkış. |
 | *Gelişmiş:* Sayaç konumu | Sol üst, Sağ üst, Sol alt, Sağ alt | Overlay sayacının köşesi. |
-| *Gelişmiş:* Hedef FPS | Ekran Hz, 60, 90, 100, 120, 144, 165, 240 | Çarpan "Ekrana uyarla" iken çıkış hedefi. Ekran Hz en akıcısı; VRR'de ekran sınırının biraz altı (ör. 200 Hz'te 165) tavsiye edilir. |
+| *Gelişmiş:* Hedef FPS | Ekran Hz, 60, 90, 100, 120, 144, 165, 240 | Çarpan "Ekrana uyarla" iken çıkış hedefi. Ekran Hz en akıcısı. Daha düşük hedef GPU yükünü azaltır ama titremeyi artırır: overlay Windows'un sabit tazelemesiyle birleştirilir, VRR'den yararlanmaz. |
 | *Gelişmiş:* Yakalama | Otomatik (WGC), WGC, DXGI (deneysel) | DXGI'de overlay kayıt yazılımlarında görünmez (OBS üretilen kareleri kaydedemez). |
 | *Gelişmiş:* HUD koruma | Açık, Kapalı | Sabit HUD ve altyazılar yerinde kalır. |
 | *Gelişmiş:* Hızlı hareket fallback | Kapalı, Normal, Yüksek | Hareket güvenilmezse en yakın gerçek kareye yaklaşır (hayalet yerine takılma). |
