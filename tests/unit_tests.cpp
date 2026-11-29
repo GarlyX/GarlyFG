@@ -849,3 +849,23 @@ GFG_TEST("settings: target FPS choice applies to the adaptive multiplier") {
     updateSettingFromOption(state, kTarget, options, adapters);
     GFG_CHECK(state.targetFps == -1.0);
 }
+
+GFG_TEST("settings: old default latency moves to Auto once") {
+    const auto dir = profileTestDir();
+    const auto path = dir / "latency_migration.ini";
+    {
+        std::FILE* f = std::fopen(path.string().c_str(), "w");
+        GFG_CHECK(f != nullptr);
+        std::fprintf(f, "surum=2\ngecikme=0\n");  // written before the Auto mode existed
+        std::fclose(f);
+    }
+    AppSettings loaded;
+    GFG_CHECK(readSettingsState(path.string(), loaded));
+    GFG_CHECK(loaded.latency == 4);
+    loaded.latency = 0;  // the user picks "Düşük" explicitly afterwards
+    GFG_CHECK(writeSettingsState(path.string(), loaded, false));
+    AppSettings again;
+    GFG_CHECK(readSettingsState(path.string(), again));
+    GFG_CHECK(again.latency == 0);
+    std::filesystem::remove_all(dir);
+}

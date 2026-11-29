@@ -97,7 +97,7 @@ void readBool(const std::map<std::string, std::string>& values, const char* key,
 
 const std::set<std::string>& schemaKeys() {
     static const std::set<std::string> keys = {
-        "surum", "carpan", "hedef_fps", "uyarla_hedef", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
+        "surum", "carpan", "hedef_fps", "uyarla_hedef", "gecikme_otomatik", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
         "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum", "sayac_olcek", "sayac_ayrinti", "gelismis", "otobaslat",
         "cpu_threads", "scene_cost_threshold", "scene_fraction_threshold", "scene_hard_cost_threshold",
         "scene_hard_fraction_threshold", "occlusion_tau", "fallback_cost0", "fallback_cost1", "hud_static_tau",
@@ -244,6 +244,7 @@ bool writeSettingsState(const std::string& path, const AppSettings& state, bool 
     std::map<std::string, std::string> out = {
         {"surum", "2"}, {"carpan", std::to_string(s.multiplier)}, {"hedef_fps", real(state.targetFps)},
         {"uyarla_hedef", real(state.adaptiveTarget)},
+        {"gecikme_otomatik", "1"},
         {"kalite", toString(s.quality)}, {"akis", s.flowLevel < 0 ? "auto" : std::to_string(s.flowLevel)},
         {"gecikme", std::to_string(state.latency)}, {"sayac", state.counterVisible ? "1" : "0"},
         {"kesme", s.sceneChangeDetection ? "1" : "0"}, {"gpu", std::to_string(s.adapterIndex)},
@@ -298,6 +299,7 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
         s.quality = static_cast<QualityPreset>(oldIndex("kalite", static_cast<int>(s.quality), 0, 2));
         s.flowLevel = oldIndex("akis", s.flowLevel + 1, 0, 4) - 1;
         readInt(values, "gecikme", state.latency, 0, 4);
+        if (state.latency == 0) state.latency = 4;  // old default "Düşük", see the v2 reader
         state.counterVisible = oldIndex("sayac", state.counterVisible ? 0 : 1, 0, 1) == 0;
         s.sceneChangeDetection = oldIndex("kesme", s.sceneChangeDetection ? 0 : 1, 0, 1) == 0;
         v = oldIndex("gpu", s.adapterIndex < 0 ? 0 : s.adapterIndex + 1, 0, 256);
@@ -335,6 +337,10 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
         else readInt(values, "akis", s.flowLevel, 0, 3);
     }
     readInt(values, "gecikme", state.latency, 0, 4);
+    // One-time move to the Auto latency mode: settings written before it existed hold the old default "Düşük"
+    // (0), which the user never had to choose; in GPU-heavy games it kept 30-50 ms of latency where Auto gives
+    // 5-10 ms. Files written since carry gecikme_otomatik, so a later explicit "Düşük" is kept.
+    if (!find(values, "gecikme_otomatik") && state.latency == 0) state.latency = 4;
     readBool(values, "sayac", state.counterVisible);
     readBool(values, "kesme", s.sceneChangeDetection);
     readInt(values, "gpu", s.adapterIndex, kAdapterWarp, 256);
