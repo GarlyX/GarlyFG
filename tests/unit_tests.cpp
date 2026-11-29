@@ -1,3 +1,6 @@
+#if defined(GARLYFG_HAS_D3D11)
+#include "d3d11/d3d11_interpolator.hpp"
+#endif
 #include "test_framework.hpp"
 
 #include <algorithm>
@@ -882,3 +885,28 @@ GFG_TEST("settings: old default latency moves to Auto once") {
     GFG_CHECK(again.latency == 0);
     std::filesystem::remove_all(dir);
 }
+
+#if defined(GARLYFG_HAS_D3D11)
+GFG_TEST("d3d11: shared device is created once and reused") {
+    D3D11Interpolator::dropSharedDevices();
+    if (!D3D11Interpolator::prewarmSharedDevice(kAdapterWarp)) return;  // no WARP on this machine
+    FGSettings s;
+    s.backend = BackendType::D3D11;
+    s.adapterIndex = kAdapterWarp;
+    D3D11Interpolator a, b, c;
+    a.setSharedDevice(true);
+    b.setSharedDevice(true);
+    std::string err;
+    GFG_CHECK(a.initialize(64, 64, s, &err));
+    GFG_CHECK(b.initialize(64, 64, s, &err));
+    GFG_CHECK(c.initialize(64, 64, s, &err));  // not shared: its own device
+    GFG_CHECK(a.device() == b.device());
+    GFG_CHECK(a.device() != c.device());
+    D3D11Interpolator::dropSharedDevices();
+    D3D11Interpolator d;
+    d.setSharedDevice(true);
+    GFG_CHECK(d.initialize(64, 64, s, &err));
+    GFG_CHECK(d.device() != a.device());  // dropped: a new shared device
+    D3D11Interpolator::dropSharedDevices();
+}
+#endif

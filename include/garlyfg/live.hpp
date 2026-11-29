@@ -58,6 +58,11 @@ enum class LatencyMode {
     Auto,      // Low while the game runs fast; Ultra while interpolation latency would be high (low game FPS)
 };
 const char* toString(LatencyMode m);
+
+// Creates game mode's D3D11 device for the adapter (kAdapterAuto = -1: automatic) ahead of time. Creating it while a
+// game fills the GPU waited 4-9 s and more inside NVIDIA's capture hook (nvspcap64.dll); a session reuses this
+// device. Call once at launch, from a background thread (it may itself wait).
+void prewarmLiveDevice(int adapterIndex);
 double latencyBias(LatencyMode m);  // FramePacer latency bias for the mode
 
 struct LiveConfig {

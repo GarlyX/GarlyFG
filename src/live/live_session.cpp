@@ -254,6 +254,7 @@ struct LiveSession::Impl {
     std::atomic<const char*> phase{"başlatma"};
     mutable std::mutex mutex;
     LiveStats stats;
+    std::atomic<double> stepSince{0.0};  // when the current start-up step began (stalled start-up warning)
 
     void setStatus(const std::string& s) {
         std::lock_guard<std::mutex> lk(mutex);
@@ -264,6 +265,7 @@ struct LiveSession::Impl {
     // that hangs (tests the app's watchdog and the non-blocking stop).
     void step(int n, const std::string& s) {
         setStatus(s);
+        stepSince = nowSeconds();
         static const int stall = std::getenv("GARLYFG_TEST_STARTUP_STALL") ? std::atoi(std::getenv("GARLYFG_TEST_STARTUP_STALL")) : 0;
         if (stall == n)
             while (!stop) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -345,6 +347,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     s.flowLevel = flowLevel;
 
     D3D11Interpolator fg;
+    fg.setSharedDevice(true);  // created at app launch (prewarm): no device creation while the game fills the GPU
     const bool hdr = cfg.hdr > 0 || (cfg.hdr < 0 && monitorIsHdr(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)));
     fg.setColorFormat(hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM);
     const RECT bounds = live::visibleWindowBounds(target);
@@ -417,6 +420,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         stats.warning = captureNote;
     }
     setStatus("ilk kare bekleniyor");
+    stepSince = 0.0;  // start-up done; waiting for the game is not a stall
     const bool adaptive = cfg.targetFps != 0.0;
     overlay.setHudLayout(cfg.counterCorner, cfg.counterScale);
     overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
@@ -852,6 +856,7 @@ bool LiveSession::stop(int timeoutMs) {
                 stuckStack_ = threadModuleStack(static_cast<HANDLE>(impl_->thread.native_handle()));
                 impl_->thread.detach();
                 (void)impl_.release();  // intentionally leaked: the abandoned thread still uses it
+                D3D11Interpolator::dropSharedDevices();  // it may still use the shared device's context
                 impl_ = std::make_unique<Impl>();
                 return false;
             }
@@ -866,9 +871,34 @@ bool LiveSession::running() const { return impl_ && impl_->running.load(); }
 
 void LiveSession::setCounterVisible(bool visible) { impl_->counterVisible = visible; }
 
+void prewarmLiveDevice(int adapterIndex) { D3D11Interpolator::prewarmSharedDevice(adapterIndex); }
+
 LiveStats LiveSession::stats() const {
-    std::lock_guard<std::mutex> lk(impl_->mutex);
-    return impl_->stats;
+    LiveStats s;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mutex);
+        s = impl_->stats;
+    }
+    // A start-up step that does not finish: creating the D3D11 device waited 9 s and more inside NVIDIA's capture
+    // hook (nvspcap64.dll, the NVIDIA App / ShadowPlay in-game overlay) while a game kept the GPU busy - the
+    // "başlatılıyor" hang seen with Red Dead Redemption 2, reproduced with fg_testwindow's GPU load.
+    const double since = impl_->stepSince.load();
+    if (s.realFrames == 0 && s.error.empty() && since > 0.0 && nowSeconds() - since > 4.0 && s.warning.empty()) {
+        char b[400];
+        if (GetModuleHandleW(L"nvspcap64.dll"))
+            std::snprintf(b, sizeof(b),
+                          "Başlatma bekliyor (\"%s\" adımında %.0f sn): NVIDIA uygulama içi kaplaması (NVIDIA App / "
+                          "ShadowPlay) grafik cihazının açılmasını bekletiyor. Bekleyin ya da NVIDIA App > Ayarlar > "
+                          "Uygulama içi kaplama'yı kapatın.",
+                          s.status.c_str(), nowSeconds() - since);
+        else
+            std::snprintf(b, sizeof(b),
+                          "Başlatma bekliyor (\"%s\" adımında %.0f sn): ekran kartı sürücüsü ya da bir kaplama "
+                          "yazılımı yanıt vermiyor olabilir.",
+                          s.status.c_str(), nowSeconds() - since);
+        s.warning = b;
+    }
+    return s;
 }
 
 }  // namespace gfg

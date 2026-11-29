@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <iostream>
 #include <sstream>
+#include <thread>
 
 namespace gfg::app {
 
@@ -95,6 +96,9 @@ App::App(const CliOptions& cli, bool loadSaved) {
         if (loadSaved) loadSettings();
         log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + txt::kEkranKarti);
 #if defined(GARLYFG_HAS_LIVE)
+        // Game mode's D3D11 device now, while no game fills the GPU: created later it waited seconds inside NVIDIA's
+        // capture hook (see prewarmLiveDevice). In the background, so the menu opens at once.
+        std::thread([adapter = currentSettings().adapterIndex] { prewarmLiveDevice(adapter); }).detach();
         hotkeys_.start();
         // Only advertise the shortcuts that could be registered: another program may own one of them (seen on a
         // test machine: Ctrl+Alt+M was taken, and pressing it opened the game's map instead).

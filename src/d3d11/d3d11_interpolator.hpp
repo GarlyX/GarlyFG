@@ -33,6 +33,16 @@ public:
     // Call setColorFormat(DXGI_FORMAT_B8G8R8A8_UNORM) before initialize() for capture input.
     // DXGI_FORMAT_R16G16B16A16_FLOAT = HDR (scRGB, linear): luma becomes PQ, the output texture RGBA16F.
     void setColorFormat(DXGI_FORMAT f) { colorFormat_ = f; }
+
+    // Shared device (live mode): one D3D11 device per adapter for the whole process, created once and reused by
+    // every game mode session. Creating a device while a game fills the GPU waited 4-9 s and more inside NVIDIA's
+    // capture hook (nvspcap64.dll in D3D11CreateDevice; the "başlatılıyor" hang with Red Dead Redemption 2), so the
+    // app creates it at launch (prewarmSharedDevice) and a session started later does not create one.
+    // Only for one user at a time (the immediate context is not thread safe): a session that was abandoned while
+    // stuck calls dropSharedDevices() so the next one does not share a context with the stuck thread.
+    void setSharedDevice(bool on) { sharedDevice_ = on; }
+    static bool prewarmSharedDevice(int adapterIndex, std::string* error = nullptr);
+    static void dropSharedDevices();
     bool hdr() const { return colorFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT; }
     bool pushTexture(ID3D11Texture2D* src);  // GPU frame in colorFormat, at least width x height
     ID3D11Device* device() const { return device_.Get(); }
@@ -72,6 +82,7 @@ private:
     };
 
     bool createDevice(std::string* error);
+    bool sharedDevice_ = false;
     bool compileShaders(std::string* error, bool neural = false);
     bool createResources(std::string* error);
     bool createTexture(int w, int h, DXGI_FORMAT fmt, bool uav, Tex& out, std::string* error);

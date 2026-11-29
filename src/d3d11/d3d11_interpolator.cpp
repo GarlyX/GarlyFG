@@ -4,9 +4,13 @@
 #include <dxgi1_2.h>
 #include <timeapi.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <vector>
 #include <string>
 #include <thread>
@@ -101,7 +105,57 @@ D3D11Interpolator::~D3D11Interpolator() {
     timeEndPeriod(1);
 }
 
+namespace {
+struct SharedDevice {
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    std::string name;
+};
+// Held while a shared device is created: a session waits for a prewarm in progress (up to 15 s, then creates its
+// own device), and stop() never blocks on it (a thread stuck in creation may hold it).
+std::timed_mutex g_sharedMutex;
+std::map<int, SharedDevice> g_shared;
+std::atomic<bool> g_dropPending{false};
+}  // namespace
+
+bool D3D11Interpolator::prewarmSharedDevice(int adapterIndex, std::string* error) {
+    D3D11Interpolator fg;
+    fg.settings_.adapterIndex = adapterIndex;
+    fg.sharedDevice_ = true;
+    const bool ok = fg.createDevice(error);
+    fg.ctx_.Reset();  // the destructor must not clear state of a context a session may already be using
+    fg.device_.Reset();
+    return ok;
+}
+
+void D3D11Interpolator::dropSharedDevices() {
+    if (g_sharedMutex.try_lock()) {
+        g_shared.clear();
+        g_sharedMutex.unlock();
+    } else {
+        g_dropPending = true;
+    }
+}
+
 bool D3D11Interpolator::createDevice(std::string* error) {
+    const bool debugLayer = [] {
+        const char* dbg = std::getenv("GARLYFG_D3D_DEBUG");
+        return dbg && dbg[0] == '1';
+    }();
+    std::unique_lock<std::timed_mutex> lk(g_sharedMutex, std::defer_lock);
+    if (sharedDevice_ && !debugLayer && lk.try_lock_for(std::chrono::seconds(15))) {
+        if (g_dropPending.exchange(false)) g_shared.clear();
+        auto it = g_shared.find(settings_.adapterIndex);
+        if (it != g_shared.end()) {
+            if (SUCCEEDED(it->second.device->GetDeviceRemovedReason())) {
+                device_ = it->second.device;
+                ctx_ = it->second.context;
+                adapterName_ = it->second.name;
+                return true;
+            }
+            g_shared.erase(it);  // removed (driver reset): create a new one
+        }
+    }
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     // BGRA support is required to share the device with Windows.Graphics.Capture / DirectComposition.
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -159,6 +213,7 @@ bool D3D11Interpolator::createDevice(std::string* error) {
         if (error) *error = "D3D11CreateDevice başarısız " + hrString(hr);
         return false;
     }
+    if (lk.owns_lock()) g_shared[settings_.adapterIndex] = SharedDevice{device_, ctx_, adapterName_};
     return true;
 }
 
