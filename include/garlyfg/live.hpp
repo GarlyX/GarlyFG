@@ -145,7 +145,8 @@ bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, i
 
 // The game's own frame rate as Windows.Graphics.Capture delivers it, without frame generation or an overlay
 // (baseline for "how much does GarlyFG cost the game"). One value per second in perSecond.
-bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSecond, std::string* error);
+bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSecond, std::string* error,
+                      std::vector<double>* worstGapMs = nullptr);  // longest gap between frames, per second
 
 struct LatencyReport {
     int samples = 0;

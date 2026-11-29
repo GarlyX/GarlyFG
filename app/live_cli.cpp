@@ -27,16 +27,17 @@ int runMeasureFps(const CliOptions& o) {
         std::fprintf(stderr, "HATA: '%s' içeren pencere bulunamadı\n", o.measureFps.c_str());
         return 1;
     }
-    std::vector<double> fps;
+    std::vector<double> fps, gaps;
     std::string err;
     const double seconds = o.seconds > 0 ? o.seconds : 10.0;
-    if (!measureWindowFps(win.hwnd, seconds, fps, &err)) {
+    if (!measureWindowFps(win.hwnd, seconds, fps, &err, &gaps)) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
         return 1;
     }
     double sum = 0;
     for (size_t i = 0; i < fps.size(); ++i) {
-        std::printf("  [%3zus] oyun %5.1f FPS\n", i + 1, fps[i]);
+        std::printf("  [%3zus] oyun %5.1f FPS | en uzun kare aralığı %6.1f ms\n", i + 1, fps[i],
+                    i < gaps.size() ? gaps[i] : 0.0);
         sum += fps[i];
     }
     std::printf("Ortalama: %.1f FPS (%zu sn, Frame Gen yok)\n", fps.empty() ? 0.0 : sum / fps.size(), fps.size());
