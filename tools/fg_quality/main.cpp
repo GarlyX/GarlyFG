@@ -284,7 +284,7 @@ int runCorpus(const tools::Args& args) {
                                 r.psnrFG, r.psnrDup, r.psnrFG - r.psnrDup);
                     continue;
                 }
-                r = evaluateCorpus(*fg, corpus, stride, args.has("extrapolate"), args.get("dump"));
+                r = evaluateCorpus(*fg, corpus, stride, args.has("extrapolate"), args.get("dump"), args.has("verbose"));
                 const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
                 table.add({name, std::to_string(w) + "x" + std::to_string(h), std::to_string(stride) + "x", fg->name(),
                            std::to_string(r.samples), std::to_string(r.skipped), tools::f2(r.psnrFG) + " dB",

@@ -144,7 +144,7 @@ bool saveCorpus(const std::string& dir, const Corpus& c, std::string* error) {
 }
 
 CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride, bool extrapolate,
-                            const std::string& dumpDir) {
+                            const std::string& dumpDir, bool verbose) {
     CorpusResult r;
     stride = std::max(2, stride);
     const int n = static_cast<int>(corpus.frames.size());
@@ -195,12 +195,14 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
                 std::snprintf(name, sizeof(name), "/%05d_gt.bmp", i + k + ahead);
                 saveBMP(dumpDir + name, gt);
             }
-            r.psnrFG += psnr(out, gt);
+            const double pf = psnr(out, gt), pd = psnr(t < 0.5f ? A : B, gt);
+            if (verbose) std::printf("    kare %d: GarlyFG %.2f dB, kopya %.2f dB\n", i + k + ahead, pf, pd);
+            r.psnrFG += pf;
             r.ssimFG += ssim(out, gt);
             r.edgeFG += edgePsnr(out, gt);
             r.psnrBlend += psnr(blend, gt);
             r.edgeBlend += edgePsnr(blend, gt);
-            r.psnrDup += psnr(t < 0.5f ? A : B, gt);
+            r.psnrDup += pd;
             if (!prevOut.empty()) {
                 r.flickerFG += errorFlicker(prevOut, prevGt, out, gt);
                 r.flickerBlend += errorFlicker(prevBlend, prevGt, blend, gt);

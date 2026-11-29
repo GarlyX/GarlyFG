@@ -55,7 +55,7 @@ struct CorpusResult {
 // that follow B; "blend" and "dup" are then the newest real frame repeated. dumpDir: writes the predictions
 // (extrapolation only) as BMP next to the ground truth for a visual check.
 CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride, bool extrapolate = false,
-                            const std::string& dumpDir = {});
+                            const std::string& dumpDir = {}, bool verbose = false);
 
 // A recorded SDR corpus as an SDR game looks through HDR capture (scRGB, white = sdrWhiteNits) through the FP16 path
 // of the D3D11 backend; PSNR in PQ code values. "dup" = the nearest (interpolation) or newest (extrapolation) real
