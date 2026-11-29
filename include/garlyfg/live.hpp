@@ -125,6 +125,7 @@ struct LiveStats {
     bool overlayVisible = false;
     bool sceneChange = false;
     bool extrapolating = false; // generated frames predict ahead (Ultra, or Auto in its low-latency state)
+    bool halfRate = false;      // "Ekrana uyarla" runs at half the refresh while the GPU is full
     double vramMb = 0;          // video memory used by this process (all adapters, local segments)
     int uneven = 0;             // last second: visible present intervals > 1.5x their median (graph: red)
     double worstIntervalMs = 0; // last second: longest visible present interval

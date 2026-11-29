@@ -37,7 +37,7 @@ ayarları açar / kapatır. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına k
 
 | Ayar | Seçenekler | Ne işe yarar |
 |---|---|---|
-| Çarpan | 2x, 3x, 4x, Ekrana uyarla | Gerçek kare başına gösterilen kare. "Ekrana uyarla" çıkışı monitör tazelemesine sabitler (ör. 47 FPS → 200 Hz = 4.26x). |
+| Çarpan | 2x, 3x, 4x, Ekrana uyarla | Gerçek kare başına gösterilen kare. "Ekrana uyarla" çıkışı monitör tazelemesine sabitler (ör. 47 FPS → 200 Hz = 4.26x). Ekran kartı oyunla doluyken (sunum yavaş, çok sayıda düzensiz kare) tazelemenin yarısına iner, rahatlayınca geri döner: The Last of Us'ta 200 → 100 FPS, oyun +%8, sayaçta çok daha az kırmızı. |
 | Kalite | Performans, Dengeli, Kalite | Hareket tahmininin ayrıntısı. Performans en ucuz; tümleşik GPU'larda önerilir. |
 | Akış ölçeği | Otomatik, %100, %50, %25, %12.5 | Hareket çözünürlüğü. Otomatik: GarlyFG'nin GPU işi oyunun kare süresinin %80'ini geçerse düşürür. |
 | Gecikme | Otomatik, Düşük, Dengeli, Pürüzsüz, Ultra (tahmin) | Otomatik (varsayılan): oyun hızlıyken ara kare, oyun yavaşlayınca (40 FPS altı ya da gecikme 30 ms üstü) kendiliğinden tahmine geçer; The Last of Us 31 FPS'te ekrana gecikme 40 → 5 ms. Düşük: kareler hemen çıkar. Pürüzsüz: eşit aralık, biraz daha gecikme. Ultra: gerçek kare hemen gösterilir, ara kareler ileriye tahmin edilir (en düşük gecikme). |

@@ -430,8 +430,17 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     const float userFallback = s.fallbackStrength;
     pacer.setExtrapolate(extrapolating);
     // Target-FPS mode: the output follows the display refresh (or a fixed rate) with a fractional multiplier.
+    // Half refresh while the GPU is full ("Ekrana uyarla" only): at 200 Hz each frame has 5 ms, and with the game
+    // saturating the GPU Present alone took 3-4 ms, so frames kept slipping to the next refresh (The Last of Us
+    // Part I: 48-63 uneven intervals per second, the red bars). At half the refresh every frame stays exactly two
+    // refreshes and half as many presents leave GPU time to the game. GARLYFG_NO_HALF_RATE=1 disables it (A/B).
+    const char* noHalfEnv = std::getenv("GARLYFG_NO_HALF_RATE");
+    const bool halfRateAllowed = cfg.targetFps < 0 && !(noHalfEnv && noHalfEnv[0] == '1');
+    bool halfRate = false;
+    int busyWindows = 0, idleWindows = 0;
     auto targetRate = [&](double refreshHz) {
-        const double rate = cfg.targetFps > 0 ? cfg.targetFps : refreshHz > 1.0 ? refreshHz : 60.0;
+        double rate = cfg.targetFps > 0 ? cfg.targetFps : refreshHz > 1.0 ? refreshHz : 60.0;
+        if (halfRate) rate *= 0.5;
         return cfg.powerSaver ? std::min(rate, kPowerSaverMaxFps) : rate;
     };
     double refreshNow = stats.refreshHz;
@@ -651,8 +660,30 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
             }
             stats.targetFps = adaptive ? pacer.targetFps() : 0.0;
+            stats.halfRate = halfRate;
             stats.ratio = pacer.effectiveRatio();
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
+            if (adaptive && halfRateAllowed && stats.refreshHz > 1.0) {
+                const double periodMs = 1000.0 / stats.refreshHz;
+                if (!halfRate) {
+                    // The symptom itself (many uneven presents) while Present takes a large part of the slot.
+                    const double unevenShare = stats.outputFps > 1.0 ? stats.uneven / stats.outputFps : 0.0;
+                    busyWindows = (unevenShare > 0.15 && stats.presentMs > 0.3 * periodMs) ? busyWindows + 1 : 0;
+                    if (busyWindows >= 2) {
+                        halfRate = true;
+                        idleWindows = 0;
+                        pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
+                    }
+                } else {
+                    // At half rate Present has twice the slot: come back when it is cheap again (idle GPU: ~0.4 ms).
+                    idleWindows = stats.presentMs < 0.2 * periodMs ? idleWindows + 1 : 0;
+                    if (idleWindows >= 5) {
+                        halfRate = false;
+                        busyWindows = 0;
+                        pacer.setTarget(targetRate(refreshNow), std::max(1.0, cfg.maxRatio));
+                    }
+                }
+            }
             if (dispLatCount > 0) stats.displayLatencyMs = dispLatSum / dispLatCount;
             dispLatSum = 0;
             dispLatCount = 0;
