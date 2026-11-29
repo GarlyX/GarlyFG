@@ -180,7 +180,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     s.lightInterp = s.lightInterp || cfg.powerSaver;  // battery: cheapest interpolation path
     s.backend = BackendType::D3D11;
     // Async: stages are queued without waiting for the GPU (lower latency under heavy game load);
-    // every 30th real frame is measured synchronously for the statistics.
+    // GPU times come from timestamp queries (see the frame loop).
     s.gpuTiming = !cfg.asyncGpu;
     s.multiplier = std::clamp(s.multiplier, kMinMultiplier, kMaxMultiplier);
     const int m = s.multiplier;
@@ -263,6 +263,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     }
 
     live::CaptureAny capture;
+    std::string captureNote;  // persistent notice (capture fallback); diagnose() hints take precedence
     step(2, cfg.captureApi == 2 ? "yakalama başlatılıyor (DXGI)" : "yakalama başlatılıyor (WGC)");
     if (stop) return Restart::None;
     {
@@ -282,7 +283,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         std::lock_guard<std::mutex> lk(mutex);
         stats.captureApi = capture.useDxgi ? "DXGI" : "WGC";
         stats.hdr = hdr;
-        if (cfg.captureApi == 2 && !capture.useDxgi) stats.warning = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
+        if (cfg.captureApi == 2 && !capture.useDxgi) captureNote = "DXGI çoğaltma kullanılamadı (" + derr + "), WGC kullanılıyor";
+        stats.warning = captureNote;
     }
     live::OverlayPresenter overlay;
     step(3, "overlay oluşturuluyor");
@@ -292,9 +294,19 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         return Restart::None;
     }
     // Duplication sees the whole monitor: without this GarlyFG would capture (and interpolate) its own output.
+    // Windows before 10 2004 cannot exclude a window: fall back to WGC instead of giving up.
     if (capture.useDxgi && !overlay.setExcludeFromCapture(true)) {
-        fail("overlay yakalamadan hariç tutulamadı (Windows 10 2004+ gerekir); DXGI kipi kullanılamaz");
-        return Restart::None;
+        capture.dxgi.stop();
+        capture.useDxgi = false;
+        std::string werr;
+        if (!capture.wgc.start(fg.device(), target, &werr, 2, hdr)) {
+            fail("overlay yakalamadan hariç tutulamadı (Windows 10 2004+ gerekir) ve WGC başlatılamadı: " + werr);
+            return Restart::None;
+        }
+        captureNote = "overlay DXGI yakalamasından hariç tutulamadı (Windows 10 2004+ gerekir), WGC kullanılıyor";
+        std::lock_guard<std::mutex> lk(mutex);
+        stats.captureApi = "WGC";
+        stats.warning = captureNote;
     }
     setStatus("ilk kare bekleniyor");
     const bool adaptive = cfg.targetFps != 0.0;
@@ -539,6 +551,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
             stats.warning = diagnose(stats, expectedOut);
+            if (stats.warning.empty()) stats.warning = captureNote;
             stats.flowLevel = flowLevel;
             stats.vramMb = static_cast<double>(processVideoMemoryUsage()) / (1024.0 * 1024.0);
             stats.autoFlow = autoFlow;
