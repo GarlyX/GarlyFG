@@ -143,7 +143,8 @@ bool saveCorpus(const std::string& dir, const Corpus& c, std::string* error) {
     return true;
 }
 
-CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride) {
+CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride, bool extrapolate,
+                            const std::string& dumpDir) {
     CorpusResult r;
     stride = std::max(2, stride);
     const int n = static_cast<int>(corpus.frames.size());
@@ -152,7 +153,8 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
     int flickerSamples = 0;
     fg.reset();
     bool primed = false;
-    for (int i = 0; i + stride < n; i += stride) {
+    const int ahead = extrapolate ? stride : 0;  // extrapolation also needs the frames after B
+    for (int i = 0; i + stride + ahead < n; i += stride) {
         const ImageRGBA8& A = corpus.frames[static_cast<size_t>(i)];
         const ImageRGBA8& B = corpus.frames[static_cast<size_t>(i + stride)];
         if (A.width != fg.width() || A.height != fg.height()) {
@@ -164,7 +166,7 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
         bool even = corpus.times.size() == corpus.frames.size();
         if (even) {
             const double span = corpus.times[static_cast<size_t>(i + stride)] - corpus.times[static_cast<size_t>(i)];
-            for (int k = 1; k < stride && even; ++k) {
+            for (int k = 1; k < stride + ahead && even; ++k) {
                 const double expect = span * k / stride;
                 const double got = corpus.times[static_cast<size_t>(i + k)] - corpus.times[static_cast<size_t>(i)];
                 even = span > 0 && std::fabs(got - expect) < 0.25 * span / stride;
@@ -181,10 +183,18 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
             continue;
         }
         for (int k = 1; k < stride; ++k) {
-            const float t = static_cast<float>(k) / static_cast<float>(stride);
-            const ImageRGBA8& gt = corpus.frames[static_cast<size_t>(i + k)];
+            const float t = static_cast<float>(k) / static_cast<float>(stride) + (extrapolate ? 1.0f : 0.0f);
+            const ImageRGBA8& gt = corpus.frames[static_cast<size_t>(i + k + ahead)];
             fg.interpolate(t, &out);
-            blendImages(A, B, t, blend);
+            if (extrapolate) blend = B;
+            else blendImages(A, B, t, blend);
+            if (extrapolate && !dumpDir.empty()) {
+                char name[64];
+                std::snprintf(name, sizeof(name), "/%05d_pred.bmp", i + k + ahead);
+                saveBMP(dumpDir + name, out);
+                std::snprintf(name, sizeof(name), "/%05d_gt.bmp", i + k + ahead);
+                saveBMP(dumpDir + name, gt);
+            }
             r.psnrFG += psnr(out, gt);
             r.ssimFG += ssim(out, gt);
             r.edgeFG += edgePsnr(out, gt);

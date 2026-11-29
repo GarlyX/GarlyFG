@@ -54,6 +54,97 @@ double pqPsnr(const std::vector<float>& a, const std::vector<float>& b) {
 
 }  // namespace
 
+bool evaluateHdrCorpus(const Corpus& corpus, int stride, bool extrapolate, float sdrWhiteNits, const FGSettings& base,
+                       CorpusResult& r, std::string* error) {
+    r = CorpusResult{};
+    stride = std::max(2, stride);
+    const int n = static_cast<int>(corpus.frames.size());
+    const int ahead = extrapolate ? stride : 0;
+    if (n < stride + ahead + 1) return true;
+    const int width = corpus.frames[0].width, height = corpus.frames[0].height;
+    D3D11Interpolator fg;
+    fg.setColorFormat(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    FGSettings s = base;
+    s.backend = BackendType::D3D11;
+    if (!fg.initialize(width, height, s, error)) return false;
+    ID3D11Device* dev = fg.device();
+    ID3D11DeviceContext* ctx = fg.context();
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> upload, staging;
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &upload)) || FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) {
+        if (error) *error = "HDR test dokuları oluşturulamadı";
+        return false;
+    }
+    const float white = sdrWhiteNits / 80.0f;
+    auto toScRgb = [&](const ImageRGBA8& in, std::vector<float>& out) {
+        out.resize(static_cast<size_t>(in.width) * in.height * 4);
+        for (size_t i = 0; i < out.size() / 4; ++i) {
+            for (int c = 0; c < 3; ++c) out[i * 4 + c] = srgbToLinear(in.pixels[i * 4 + c] / 255.0f) * white;
+            out[i * 4 + 3] = 1.0f;
+        }
+    };
+    std::vector<uint16_t> half(static_cast<size_t>(width) * height * 4);
+    auto push = [&](const std::vector<float>& img) {
+        for (size_t i = 0; i < img.size(); ++i) half[i] = DirectX::PackedVector::XMConvertFloatToHalf(img[i]);
+        ctx->UpdateSubresource(upload.Get(), 0, nullptr, half.data(), static_cast<UINT>(width * 8), 0);
+        fg.pushTexture(upload.Get());
+    };
+    std::vector<float> A, B, gt, out;
+    auto readOut = [&]() {
+        ctx->CopyResource(staging.Get(), fg.outputTexture());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        out.resize(half.size());
+        if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        for (int y = 0; y < height; ++y) {
+            const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData) + y * m.RowPitch);
+            for (int x = 0; x < width * 4; ++x)
+                out[static_cast<size_t>(y) * width * 4 + x] = DirectX::PackedVector::XMConvertHalfToFloat(row[x]);
+        }
+        ctx->Unmap(staging.Get(), 0);
+        return true;
+    };
+    bool primed = false;
+    for (int i = 0; i + stride + ahead < n; i += stride) {
+        if (!primed) {
+            toScRgb(corpus.frames[static_cast<size_t>(i)], A);
+            push(A);
+            primed = true;
+        }
+        toScRgb(corpus.frames[static_cast<size_t>(i + stride)], B);
+        push(B);
+        for (int k = 1; k < stride; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(stride) + (extrapolate ? 1.0f : 0.0f);
+            toScRgb(corpus.frames[static_cast<size_t>(i + k + ahead)], gt);
+            fg.interpolate(t, nullptr);
+            if (!readOut()) {
+                if (error) *error = "HDR çıktı okunamadı";
+                return false;
+            }
+            r.psnrFG += pqPsnr(out, gt);
+            r.psnrDup += pqPsnr(extrapolate || t >= 0.5f ? B : A, gt);
+            ++r.samples;
+        }
+        A.swap(B);
+    }
+    if (r.samples > 0) {
+        r.psnrFG /= r.samples;
+        r.psnrDup /= r.samples;
+    }
+    return true;
+}
+
 bool evaluateHdrQuality(SceneType sceneType, int width, int height, int multiplier, int pairs, const FGSettings& base,
                         HdrQualityResult& r, std::string* error) {
     r = HdrQualityResult{};

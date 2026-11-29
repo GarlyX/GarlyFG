@@ -264,6 +264,7 @@ int runCorpus(const tools::Args& args) {
             QualityPreset q;
             if (parseQuality(args.get("quality", "balanced"), q)) s.quality = q;
             s.adapterIndex = tools::parseAdapter(args);
+            if (args.has("fallback")) s.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
             auto fg = createAndInitialize(s, w, h, &err);
             if (!fg) {
                 std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
@@ -271,7 +272,19 @@ int runCorpus(const tools::Args& args) {
                 continue;
             }
             for (int stride : strides) {
-                const CorpusResult r = evaluateCorpus(*fg, corpus, stride);
+                CorpusResult r;
+                if (args.has("hdr")) {
+                    // SDR game through HDR capture: PQ PSNR of the FP16 path against the same frames in scRGB.
+                    std::string herr;
+                    FGSettings hs = s;
+                    if (!evaluateHdrCorpus(corpus, stride, args.has("extrapolate"),
+                                           static_cast<float>(args.getDouble("sdr-white", 200.0)), hs, r, &herr))
+                        std::fprintf(stderr, "HDR: %s\n", herr.c_str());
+                    std::printf("HDR %s %dx: GarlyFG %.2f dB (PQ), kopya %.2f dB, kazanç %+.2f dB\n", name.c_str(), stride,
+                                r.psnrFG, r.psnrDup, r.psnrFG - r.psnrDup);
+                    continue;
+                }
+                r = evaluateCorpus(*fg, corpus, stride, args.has("extrapolate"), args.get("dump"));
                 const double gain = r.psnrFG - std::max(r.psnrBlend, r.psnrDup);
                 table.add({name, std::to_string(w) + "x" + std::to_string(h), std::to_string(stride) + "x", fg->name(),
                            std::to_string(r.samples), std::to_string(r.skipped), tools::f2(r.psnrFG) + " dB",

@@ -51,7 +51,17 @@ struct CorpusResult {
     double psnrFG = 0, ssimFG = 0, edgeFG = 0, flickerFG = 0;
     double psnrBlend = 0, psnrDup = 0, edgeBlend = 0, flickerBlend = 0;
 };
-CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride);
+// extrapolate: frames after B are predicted from A -> B (t = 1 + k / stride) and compared with the recorded frames
+// that follow B; "blend" and "dup" are then the newest real frame repeated. dumpDir: writes the predictions
+// (extrapolation only) as BMP next to the ground truth for a visual check.
+CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int stride, bool extrapolate = false,
+                            const std::string& dumpDir = {});
+
+// A recorded SDR corpus as an SDR game looks through HDR capture (scRGB, white = sdrWhiteNits) through the FP16 path
+// of the D3D11 backend; PSNR in PQ code values. "dup" = the nearest (interpolation) or newest (extrapolation) real
+// frame. Windows / D3D11 only; false if the backend is not available.
+bool evaluateHdrCorpus(const Corpus& corpus, int stride, bool extrapolate, float sdrWhiteNits, const FGSettings& base,
+                       CorpusResult& r, std::string* error);
 
 // HDR (Phase 13, Windows / D3D11 only): the scene expanded to scRGB (highlights up to 640 nits) through the FP16
 // path; PSNR in PQ code values (0..1). Returns false if the D3D11 backend is not available.
