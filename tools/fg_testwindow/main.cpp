@@ -11,7 +11,12 @@
 //   frame (rendering + an extra load) as a share of the frame interval: a game keeps the GPU busy, which delays
 //   GarlyFG's GPU work and presents. --gdi: old GDI path (CPU rendering).
 //   Keys (game3d on the GPU): F1 info panel, 1-8 frame rate cap, G GPU load, V V-Sync, P pause, C free camera,
-//   F11 / Alt+Enter borderless fullscreen, F12 screenshot (BMP), Esc quits. Every change is printed to the console.
+//   F11 / Alt+Enter borderless fullscreen, F12 screenshot (BMP), T frame pacing profile, Esc quits. Every change is
+//   printed to the console.
+//   --pacing steady|jitter|hitch|varying|drops: how frames are paced like a game: even, jittery (20 %), hitches
+//   (a 60-250 ms stall every 3-7 s, like shader compilation or streaming), varying (the frame rate follows the
+//   scene's load between 62 % and 100 % of the cap over 9 s) or single dropped frames (5 % of frames take twice as
+//   long). The world runs in real time, so a late frame shows a larger step.
 //   --shot FILE --shot-at 2.0: save the frame shown 2 s after the start (checks without a screen capture).
 //   --flash N: every N-th frame is pure white; its present time (QPC seconds) is appended to FILE.
 //              fg_latency matches these with what appears on screen (end-to-end latency).
@@ -141,6 +146,11 @@ void say(const std::string& s) {
 
 constexpr double kFpsCaps[] = {30, 40, 45, 60, 90, 120, 144, 0};  // keys 1-8 (0 = unlimited)
 
+enum class Pacing { Steady, Jitter, Hitch, Varying, Drops, Count };
+const char* const kPacingIds[] = {"steady", "jitter", "hitch", "varying", "drops"};
+const char* const kPacingNames[] = {"sabit", "titreşimli (%20)", "takılmalı (3-7 sn'de bir)",
+                                    "değişken (sınırın %62-100'ü)", "kare düşmeli (%5)"};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -157,12 +167,14 @@ int main(int argc, char** argv) {
                     "  --fullscreen: kenarlıksız tam ekran (F11 / Alt+Enter geçiş); pencere boyutlanabilir\n"
                     "  --vsync: dikey eşitlemeyle sun; --render-scale 1.0: çizim çözünürlüğü / pencere (0.25-2)\n"
                     "  --no-info: bilgi paneli kapalı başlar (F1)\n"
+                    "  --pacing steady|jitter|hitch|varying|drops: kare zamanlaması (sabit, titreşimli, takılmalı,\n"
+                    "             değişken FPS, tek kare düşmeleri); pencerede T ile değişir\n"
                     "  --shot DOSYA [--shot-at 2.0]: başlangıçtan bu kadar sonraki kareyi BMP olarak kaydet (F12 de kaydeder)\n"
                     "  --gdi: D3D11 takas zinciri yerine eski GDI çizimi\n"
                     "  --flash-patch: tüm kare yerine ortada 64x64 beyaz kare (sahne kesmesi sayılmaz, modların gecikmesi ölçülür)\n"
                     "  --tiny: sabit resim, yalnız 6x6 piksellik bir kare hareket eder (yakalamanın küçük değişimleri görmesi)\n"
                     "Tuşlar: F1 panel, 1-8 FPS sınırı (30/40/45/60/90/120/144/sınırsız), G GPU yükü, V V-Sync, P duraklat,\n"
-                    "        C serbest kamera, F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
+                    "        C serbest kamera, T kare zamanlaması, F11 / Alt+Enter tam ekran, F12 ekran görüntüsü, Esc çık\n");
         return 0;
     }
     double fps = args.getDouble("fps", 30.0);
@@ -242,6 +254,10 @@ int main(int argc, char** argv) {
     UiCanvas ui;
 #endif
     bool showInfo = !args.has("no-info");
+    Pacing pacing = Pacing::Steady;
+    for (int i = 0; i < static_cast<int>(Pacing::Count); ++i)
+        if (args.get("pacing") == kPacingIds[i]) pacing = static_cast<Pacing>(i);
+    double nextHitch = 0.0, lastHitchMs = 0.0;
     std::string shotPath = args.get("shot");
     const double shotAt = args.getDouble("shot-at", 2.0);
     int shotCount = 0;
@@ -328,6 +344,10 @@ int main(int argc, char** argv) {
                     sc.setCamera(nullptr);
                     say("Kamera: senaryo");
                 }
+            } else if (k == 'T') {
+                pacing = static_cast<Pacing>((static_cast<int>(pacing) + 1) % static_cast<int>(Pacing::Count));
+                nextHitch = 0.0;
+                say(std::string("Kare zamanlaması: ") + kPacingNames[static_cast<int>(pacing)]);
             } else if (k == VK_F12) {
                 shotNow = true;
             } else if (k == VK_F1) {
@@ -433,6 +453,9 @@ int main(int argc, char** argv) {
                     lines.push_back({fmt("GPU %.1f ms / kare (çizim %.1f + ek %.1f)  ·  yük %%%.0f", gpu.totalMs(),
                                          gpu.renderMs(), gpu.loadMs(), loadShare * 100),
                                      0xFFFFFF});
+                    lines.push_back({std::string("Zamanlama: ") + kPacingNames[static_cast<int>(pacing)] +
+                                         (pacing == Pacing::Hitch && lastHitchMs > 0 ? fmt("  ·  son %.0f ms", lastHitchMs) : std::string()),
+                                     pacing == Pacing::Steady ? 0xFFFFFFu : 0xFFE080u});
                     lines.push_back({fmt("%dx%d  ·  %s  ·  V-Sync %s", ui.width(), ui.height(),
                                          g_fullscreen ? "tam ekran" : "pencere", vsync ? "açık" : "kapalı"),
                                      0xFFFFFF});
@@ -454,7 +477,7 @@ int main(int argc, char** argv) {
                     gy = y + line + static_cast<int>(4 * s);
                     int fy = gy + gh + static_cast<int>(6 * s);
                     ui.text(x0 + pad, fy, L"F1 panel · 1-8 FPS sınırı · G GPU yükü · V V-Sync · P duraklat", smallPx, 0xB0B0B0);
-                    ui.text(x0 + pad, fy + smallLine, L"C serbest kamera · F11 tam ekran · F12 ekran görüntüsü · Esc çık",
+                    ui.text(x0 + pad, fy + smallLine, L"C serbest kamera · T zamanlama · F11 tam ekran · F12 görüntü · Esc",
                             smallPx, 0xB0B0B0);
                 }
                 // Frame time graph: one bar per presented frame (red above 1.25x the cap's interval), 0-50 ms.
@@ -561,6 +584,28 @@ int main(int argc, char** argv) {
 
         if (fps <= 0) continue;  // unlimited
         double dt = 1.0 / fps;
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        switch (pacing) {
+            case Pacing::Jitter: dt *= std::max(0.3, 1.0 + 0.2 * std::clamp(gauss(rng), -2.5, 2.5)); break;
+            case Pacing::Hitch:
+                if (nextHitch == 0.0) nextHitch = nowSeconds() + 3.0 + 4.0 * uni(rng);
+                if (nowSeconds() >= nextHitch) {  // one long frame: shader compilation, streaming
+                    lastHitchMs = 60.0 + 190.0 * uni(rng);
+                    dt += lastHitchMs / 1000.0;
+                    nextHitch = nowSeconds() + 3.0 + 4.0 * uni(rng);
+                    infoDirty = true;
+                }
+                break;
+            case Pacing::Varying: {  // heavier and lighter parts of the scene: 62-100 % of the cap over 9 s
+                const double share = 0.81 + 0.19 * std::sin(2.0 * 3.14159265 * worldSeconds / 9.0);
+                dt /= share * (1.0 + 0.03 * std::clamp(gauss(rng), -2.5, 2.5));
+                break;
+            }
+            case Pacing::Drops:
+                if (uni(rng) < 0.05) dt *= 2.0;  // a missed frame
+                break;
+            default: break;
+        }
         if (jitter > 0) dt *= std::max(0.3, 1.0 + jitter * std::clamp(gauss(rng), -2.5, 2.5));
         next += dt;
         if (nowSeconds() - next > 0.25) next = nowSeconds();  // fell behind: resync
