@@ -33,7 +33,9 @@ gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
 - **Frame pacing**: EMA aralık tahmini + slot kuyruğu + gecikme sınırı.
 - **Pencereli arayüz** (Direct2D / DirectWrite, ek kütüphane yok; OCCT tarzı koyu tema, kırmızı vurgu): oyun
   modu sayfasında pencere seçimi, canlı FPS / gecikme kutucukları ve grafikleri; açıklamalı ayarlar, oyun profilleri,
-  demo önizlemesi (gerçek / üretilmiş kare etiketiyle), benchmark ve kalite testi, sistem önerileri, günlük.
+  telemetri (6 grafik, sensör tablosu, FPS dağılımı, CSV), bilgisayarın parçaları, kurulum önerileri, günlük.
+- **Özelleştirilebilir FPS sayacı**: oyunun üstünde DirectWrite ile gerçek yazı tipi; konum, boyut, yazı tipi, renkler,
+  arka plan, kontur, tek satır / liste düzeni ve gösterilen değerler ayarlardan, oyun sürerken anında değişir.
 
 ## Derleme
 
@@ -70,8 +72,8 @@ build\bin\garlyfg-cli.exe --help
 **Ctrl+Alt+H** overlay sayacını gizler. Ayrıntılı kullanım ve sorun giderme: **[docs/kilavuz.md](docs/kilavuz.md)**.
 
 Arayüz sayfaları: **Oyun Modu** (pencere seç → OYUN MODUNU BAŞLAT; oyun otomatik önerilir; çalışırken canlı sayılar,
-grafikler ve DURDUR) · **Ayarlar** · **Profiller** · **Demo ve Test** · **Sistem** (GPU'lar, kurulum önerileri, tanı
-raporu) · **Günlük**. `garlyfg-cli.exe` aynı programın konsol sürümüdür: komut satırı modları (`--capture`,
+grafikler ve DURDUR) · **Ayarlar** (FPS sayacı tasarımı dahil) · **Profiller** · **Telemetri** · **Sistem** (işlemci,
+ekran kartları, bellek, anakart, diskler, monitörler, Windows; kurulum önerileri, tanı raporu) · **Günlük**. `garlyfg-cli.exe` aynı programın konsol sürümüdür: komut satırı modları (`--capture`,
 `--headless`, `--diag` …) için onu kullanın, kabuk çıktıyı bekler.
 
 Temel ayarlar: **Çarpan** (2x/3x/4x), **Kalite** (Performans / Dengeli / Kalite), **Akış ölçeği** (Otomatik /

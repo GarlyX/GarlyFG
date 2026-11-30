@@ -47,6 +47,7 @@ struct CliOptions {
     int counterCorner = 0;
     double counterScale = 1.0;
     bool counterDetail = false;
+    CounterStyle counterStyle;  // from --config (font, colours, items); corner / scale / detail above win
     double targetFps = 0.0;
     bool anyArgs = false;
 #if defined(GARLYFG_HAS_LIVE)
@@ -133,6 +134,11 @@ void syncOptionsFromSettings(const AppSettings& settings, std::vector<Option>& o
 void updateSettingFromOption(AppSettings& settings, int option, const std::vector<Option>& options,
                              const std::vector<AdapterInfo>& adapters);
 void applySettingsToCli(const AppSettings& settings, CliOptions& cli);
+// Overlay counter style stored in the settings, and back (keeps counterCorner / counterScale / counterDetail in step).
+CounterStyle counterStyleOf(const AppSettings& settings);
+void applyCounterStyle(AppSettings& settings, const CounterStyle& style);
+// The style a command line run uses: --config style with the explicit --counter-* options on top.
+CounterStyle counterStyleOf(const CliOptions& cli);
 
 // Application state and actions behind the GUI: settings, game mode, demo, tests, profiles and the log.
 // The GUI (gui/main_window.cpp) only draws this state and calls the actions.
@@ -156,13 +162,13 @@ public:
     int multiplier() const;
     bool adaptiveMode() const;
     const std::vector<AdapterInfo>& adapters() const { return adapters_; }
+    // In-game FPS counter look; applied to a running game mode at once.
+    CounterStyle counterStyle() const;
+    void setCounterStyle(const CounterStyle& style);
 
-    // Synthetic demo and the built-in tests.
+    // Synthetic demo (engine self-check of --ui-test).
     DemoRunner& demo();
     void startDemo();
-    void toggleDemo();
-    bool paused() const { return paused_; }
-    void togglePause();
     void setPreviewSize(int w, int h);
     const PreviewFrame& previewFrame() const { return current_; }
     double effectiveFps() const { return effectiveFps_; }
@@ -170,9 +176,6 @@ public:
     std::vector<float> demoHistory() const { return {history_.begin(), history_.end()}; }
     DemoConfig currentConfig() const;
     double slowmoFactor() const;
-    bool taskRunning() const { return taskBusy_; }
-    void runBenchmark();
-    void runQuality();
 
     bool liveRunning() const;
 #if defined(GARLYFG_HAS_LIVE)
@@ -221,7 +224,6 @@ private:
     void writeSettings(const std::string& path, bool profile) const;
     void loadSettings();
     void loadSettingsFrom(const std::string& path);
-    bool taskBusy();
 
 #if defined(GARLYFG_HAS_LIVE)
     void handleHotkey(const HotkeyListener::Event& e);
@@ -252,7 +254,6 @@ private:
     std::vector<Option> options_;  // presentation-only view of settings_
     AppSettings settings_;
     bool advanced_ = false;
-    bool paused_ = false;
 
     DemoRunner demo_;
     PreviewFrame current_;
@@ -267,8 +268,6 @@ private:
     std::deque<float> history_;
     std::string lastError_;
 
-    std::thread task_;
-    std::atomic<bool> taskBusy_{false};
 
     mutable std::mutex logMutex_;
     std::deque<std::string> logs_;

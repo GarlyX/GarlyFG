@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 
+#include "garlyfg/counter_style.hpp"
 #include "garlyfg/garlyfg.hpp"
 
 namespace gfg::app {
@@ -17,6 +18,15 @@ struct AppSettings {
     int counterCorner = 0;       // overlay counter: 0 top left, 1 top right, 2 bottom left, 3 bottom right
     double counterScale = 1.0;   // overlay counter text size
     bool counterDetail = false;  // overlay counter second line (latency, ratio)
+    // Counter look (GUI: Ayarlar > FPS sayacı). counterItems < 0: the default items (+ detail).
+    std::string counterFont = "Bahnschrift";
+    bool counterBold = true;
+    unsigned counterColor = 0xFFFFFF, counterAccent = 0xFF002B;
+    int counterBackground = 60;  // %
+    bool counterShadow = true;
+    bool counterList = false;
+    int counterItems = -1;
+    int counterMargin = 16;
     double targetFps = 0.0;      // 0 fixed multiplier, -1 display refresh, >0 explicit target
     double adaptiveTarget = -1.0;  // target used by "Ekrana uyarla" (-1 display refresh), kept while a fixed multiplier is chosen
     SceneType scene = SceneType::Objects;

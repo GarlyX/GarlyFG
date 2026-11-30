@@ -15,7 +15,26 @@
 - `garlyfg.exe` artık konsol penceresi açmaz; `garlyfg-cli.exe` aynı programın konsol sürümüdür (komut satırı
   modları ve betikler için). Uygulama simgesi ve sürüm bilgisi eklendi.
 - `--ui-test` her sayfanın ekran görüntüsünü `%TEMP%\garlyfg_ui\*.png` olarak yazar (test penceresi açıksa oyun
-  modu sayfası da).
+  modu ve telemetri sayfaları da).
+- **Demo ve Test sayfası kaldırıldı**, yerine **Telemetri**: oyun modu saniyede bir ölçülür (son bir saat); çıkış /
+  oyun FPS, kare süresi + en uzun aralık, GPU iş yükü + bütçe, gecikme + ekrana çıkış, present grafikleri; şimdi /
+  min / ort / maks sensör tablosu; çıkış FPS dağılımı (medyan, %5 / %1 düşük); oturum zaman çizelgesi (akış ölçeği
+  değişimi, sahne kesmesi, kurtarma); 1 dk / 5 dk / 30 dk / tümü; CSV dışa aktarma. Benchmark ve kalite testi
+  `fg_bench` / `fg_quality` araçlarında kalır.
+- **Sistem sayfasında bilgisayarın parçaları**: işlemci (çekirdek / iş parçacığı, hız), ekran kartları (VRAM, sürücü
+  sürümü, Frame Gen uyumu), bellek (kullanım, modüller: yuva, üretici, parça no, hız), anakart ve BIOS, diskler
+  (NVMe / SATA / USB, SSD / HDD), monitörler (çözünürlük, Hz), Windows sürümü / derlemesi, HAGS / HDR / VRR. Kayıt
+  defteri, SMBIOS, disk sorguları, ekran yapılandırması ve DXGI ile; yönetici izni gerekmez.
+
+### FPS sayacı
+- **Yeni yazı tipi**: oyun içi sayaç 3x5 piksellik bit eşlem yazı yerine DirectWrite ile gerçek, yumuşatılmış yazı
+  tipiyle çizilir (Direct2D, oyun modunun D3D11 cihazında bir dokuya; yalnız değerler değişince, saniyede en çok 4
+  kez). HDR (scRGB) ekranda 200 nit parlaklıkta.
+- **Tam özelleştirme** (Ayarlar → FPS sayacı, gerçek boyutta canlı önizleme): göster, konum, boyut (%75–%250), yazı
+  tipi + kalın, değer ve vurgu rengi, arka plan saydamlığı, kontur, tek satır / etiketli liste düzeni, kenar
+  boşluğu, gösterilen değerler (çarpan, oyun FPS, çıkış FPS, gecikme, kare oranı, GPU süresi, kare süresi grafiği).
+- Sayaç ayarları ve sayacı açıp kapatmak oyun modunu yeniden başlatmadan anında uygulanır
+  (`LiveSession::setCounterStyle`). Ayarlar `sayac_*` anahtarlarıyla saklanır; eski dosyalar aynen okunur.
 
 ## 1.1.0-rc1 — 2026-11-28 (yayınlanmadı)
 

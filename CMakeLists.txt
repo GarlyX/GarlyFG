@@ -64,6 +64,11 @@ target_include_directories(garlyfg_core
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(garlyfg_core PUBLIC Threads::Threads)
+if(WIN32)
+    # FPS counter drawing (DirectWrite): the overlay and the GUI's counter preview share it.
+    target_sources(garlyfg_core PRIVATE src/live/counter_renderer.cpp)
+    target_link_libraries(garlyfg_core PUBLIC d2d1 dwrite)
+endif()
 
 if(GARLYFG_ENABLE_D3D11)
     target_sources(garlyfg_core PRIVATE
@@ -97,15 +102,18 @@ if(GARLYFG_BUILD_APP)
         app/session_log.cpp
         app/diagnostics.cpp
         app/demo_runner.cpp
+        app/system_inventory.cpp
         app/gui/gfx.cpp
         app/gui/ui.cpp
         app/gui/main_window.cpp
-        app/gui/pages.cpp)
-    target_include_directories(garlyfg_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app)
+        app/gui/pages.cpp
+        app/gui/telemetry.cpp)
+    target_include_directories(garlyfg_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app
+                                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)  # live/counter_renderer.hpp
     target_link_libraries(garlyfg_app PUBLIC garlyfg_core)
     if(WIN32)
         # dbghelp: crash minidumps; d2d1/dwrite/windowscodecs: GUI drawing and screenshots
-        target_link_libraries(garlyfg_app PUBLIC dbghelp d2d1 dwrite windowscodecs dwmapi winmm shell32)
+        target_link_libraries(garlyfg_app PUBLIC dbghelp d2d1 dwrite windowscodecs dwmapi winmm shell32 dxgi)
     endif()
 
     add_executable(garlyfg WIN32 app/main.cpp app/garlyfg.rc)

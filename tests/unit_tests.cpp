@@ -629,6 +629,38 @@ GFG_TEST("settings: wrong option count rejected") {
 }
 
 
+GFG_TEST("settings v2: FPS counter style round trip") {
+    const auto dir = profileTestDir();
+    const auto path = (dir / "counter.ini").string();
+    CounterStyle st;
+    st.corner = 2;
+    st.scale = 1.5f;
+    st.margin = 32;
+    st.font = "Cascadia Mono";
+    st.bold = false;
+    st.color = 0x2BD67B;
+    st.accent = 0x4DA3FF;
+    st.background = 0;
+    st.shadow = false;
+    st.list = true;
+    st.items = kCounterOutputFps | kCounterLatency | kCounterGpuTime;
+    AppSettings before;
+    applyCounterStyle(before, st);
+    GFG_CHECK(before.counterDetail && before.counterCorner == 2);
+    GFG_CHECK(writeSettingsState(path, before, false));
+    AppSettings after;
+    GFG_CHECK(readSettingsState(path, after));
+    const CounterStyle back = counterStyleOf(after);
+    GFG_CHECK(back.corner == 2 && back.margin == 32 && back.font == "Cascadia Mono" && !back.bold);
+    GFG_CHECK_NEAR(back.scale, 1.5f, 1e-6);
+    GFG_CHECK(back.color == 0x2BD67B && back.accent == 0x4DA3FF && back.background == 0 && !back.shadow && back.list);
+    GFG_CHECK(back.items == (kCounterOutputFps | kCounterLatency | kCounterGpuTime));
+    // Old files (no item list): the default items, plus latency and ratio when the detail line was on.
+    AppSettings old;
+    old.counterDetail = true;
+    GFG_CHECK(counterStyleOf(old).items == (kCounterDefaultItems | kCounterLatency | kCounterRatio));
+}
+
 GFG_TEST("settings v2: complete engine and live round trip") {
     const auto dir = profileTestDir();
     const auto path = (dir / "state.ini").string();

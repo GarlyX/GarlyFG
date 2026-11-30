@@ -64,6 +64,7 @@ public:
     bool createOffscreen(int widthDip, int heightDip, float scale);
     bool savePng(const std::wstring& path);
     float scale() const { return dpi_ / 96.0f; }
+    ID2D1RenderTarget* target() const { return target_.Get(); }  // for drawing with other D2D code
     bool occluded();
 
     bool begin();

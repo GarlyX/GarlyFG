@@ -121,7 +121,6 @@ App::~App() {
 #if defined(GARLYFG_HAS_LIVE)
         live_.stop();
 #endif
-        if (task_.joinable()) task_.join();
         if (logFile_) std::fclose(logFile_);
     }
 
@@ -181,9 +180,7 @@ void App::startLive(uintptr_t hwnd, const std::string& title) {
         cfg.targetFps = settings_.targetFps;
         cfg.captureApi = settings_.captureApi;
         cfg.powerSaver = settings_.powerSaver;
-        cfg.counterCorner = settings_.counterCorner;
-        cfg.counterScale = static_cast<float>(settings_.counterScale);
-        cfg.counterDetail = settings_.counterDetail;
+        cfg.counter = counterStyleOf(settings_);
         std::string err;
         lastLiveError_.clear();
         lastLiveWarning_.clear();
@@ -443,7 +440,7 @@ void App::tick(double now) {
             history_.push_back(static_cast<float>(st.submitMs));
             if (history_.size() > 200) history_.pop_front();
         }
-        if (!demo_.running() || paused_) {
+        if (!demo_.running()) {
             nextShow_ = 0;
             return;
         }
@@ -509,9 +506,18 @@ void App::setAdvanced(bool on) {
         saveSettings();
     }
 
-void App::togglePause() {
-        paused_ = !paused_;
-        log(paused_ ? txt::kOnizlemeDuraklatildi : txt::kOnizlemeDevamEdiyor);
+CounterStyle App::counterStyle() const { return counterStyleOf(settings_); }
+
+void App::setCounterStyle(const CounterStyle& style) {
+        applyCounterStyle(settings_, style);
+        options_[kCounterPos].index = settings_.counterCorner;
+        saveSettings();
+#if defined(GARLYFG_HAS_LIVE)
+        if (live_.running()) {
+            live_.setCounterStyle(style);  // applied at once, no restart
+            saveProfile();
+        }
+#endif
     }
 
 void App::setPreviewSize(int w, int h) {
@@ -603,12 +609,19 @@ void App::changeOption(int opt, int dir) {
         o.index = (o.index + dir + n) % n;
         updateSettingFromOption(settings_, opt, options_, adapters_);
         saveSettings();
-        const bool demoOnly = opt == kScene || opt == kFps || opt == kRes || opt == kSlowmo;
+        // Counter on/off and its corner change live; demo options never touch game mode.
+        const bool noRestart = opt == kScene || opt == kFps || opt == kRes || opt == kSlowmo || opt == kCounter ||
+                               opt == kCounterPos;
         if (opt != kSlowmo && demo_.running()) startDemo();  // apply immediately
 #if defined(GARLYFG_HAS_LIVE)
-        if (!demoOnly && live_.running()) startLive(liveHwnd_, liveTitle_);
+        if (live_.running()) {
+            if (opt == kCounter) live_.setCounterVisible(settings_.counterVisible);
+            if (opt == kCounterPos) live_.setCounterStyle(counterStyleOf(settings_));
+            if (noRestart) saveProfile();
+            else startLive(liveHwnd_, liveTitle_);
+        }
 #else
-        (void)demoOnly;
+        (void)noRestart;
 #endif
     }
 
@@ -641,84 +654,4 @@ void App::loadSettingsFrom(const std::string& path) {
         }
     }
 
-void App::toggleDemo() {
-#if defined(GARLYFG_HAS_LIVE)
-        // Starting the demo must never stop game mode by accident.
-        if (live_.running()) {
-            log(txt::kOyunModuZatenCalisiyor);
-            return;
-        }
-#endif
-        if (demo_.running()) {
-            demo_.stop();
-            log("Demo durduruldu.");
-        } else {
-            startDemo();
-        }
-    }
-
-bool App::taskBusy() {
-        if (taskBusy_) {
-            log(txt::kBirTestZatenCalisiyor);
-            return true;
-        }
-        if (task_.joinable()) task_.join();
-        return false;
-    }
-
-void App::runBenchmark() {
-        if (taskBusy()) return;
-        const bool wasRunning = demo_.running();
-        if (wasRunning) demo_.stop();
-#if defined(GARLYFG_HAS_LIVE)
-        if (live_.running()) stopLive();
-#endif
-        FGSettings s = currentSettings();
-        taskBusy_ = true;
-        log("Benchmark başlıyor (1920x1080, 2x/3x/4x)...");
-        task_ = std::thread([this, s]() mutable {
-            std::string err;
-            auto fg = createAndInitialize(s, 1920, 1080, &err);
-            if (!fg) {
-                log(txt::kBenchmarkHatasi + err);
-            } else {
-                log("  " + fg->name() + " | " + fg->deviceName());
-                ThreadPool pool;
-                for (int m = 2; m <= 4; ++m) {
-                    const BenchResult r = benchmark(*fg, m, fg->type() == BackendType::CPU ? 3 : 30, &pool);
-                    char b[200];
-                    std::snprintf(b, sizeof(b),
-                                  "  %dx: hareket %.2f ms + ara kare %.2f ms x%d = %.2f ms -> maks %.0f temel / %.0f çıkış FPS",
-                                  m, r.motionMs, r.interpMs, m - 1, r.perRealFrameMs, r.maxBaseFps, r.maxOutputFps);
-                    log(b);
-                }
-            }
-            log(txt::kBenchmarkTamamlandi);
-            taskBusy_ = false;
-        });
-    }
-
-void App::runQuality() {
-        if (taskBusy()) return;
-        FGSettings s = currentSettings();
-        const SceneType scene = static_cast<SceneType>(options_[kScene].index);
-        taskBusy_ = true;
-        log(std::string(txt::kKaliteTestiBasliyorSahne) + toString(scene) + ", 960x540)...");
-        task_ = std::thread([this, s, scene]() {
-            std::string err;
-            auto fg = createAndInitialize(s, 960, 540, &err);
-            if (!fg) {
-                log(txt::kKaliteTestiHatasi + err);
-            } else {
-                ThreadPool pool;
-                const QualityResult q = evaluateQuality(*fg, scene, s.multiplier, 4, &pool);
-                char b[220];
-                std::snprintf(b, sizeof(b), "  GarlyFG PSNR %.2f dB SSIM %.4f | karışım %.2f dB | kopya %.2f dB | kesme %d/%d",
-                              q.psnrFG, q.ssimFG, q.psnrBlend, q.psnrDup, q.sceneCutsDetected, q.pairs);
-                log(b);
-                log(q.psnrFG > q.psnrBlend ? txt::kSonucGarlyfgNaifKarisimdan : txt::kSonucDikkatKarisimdanIyi);
-            }
-            taskBusy_ = false;
-        });
-    }
 }  // namespace gfg::app

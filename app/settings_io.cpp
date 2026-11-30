@@ -65,6 +65,29 @@ std::string real(double value) {
     return text;
 }
 
+std::string hexColor(unsigned rgb) {
+    char text[16];
+    std::snprintf(text, sizeof(text), "%06X", rgb & 0xFFFFFFu);
+    return text;
+}
+
+// "RRGGBB" (optionally with a leading #).
+bool parseHexColor(const std::string& text, unsigned& rgb) {
+    std::string t = text;
+    if (!t.empty() && t[0] == '#') t.erase(0, 1);
+    if (t.size() != 6) return false;
+    unsigned v = 0;
+    for (char c : t) {
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<unsigned>(c - 'A' + 10);
+        else return false;
+    }
+    rgb = v;
+    return true;
+}
+
 const std::map<std::string, std::string>::value_type* find(const std::map<std::string, std::string>& values,
                                                             const char* key) {
     const auto it = values.find(key);
@@ -214,6 +237,46 @@ void updateSettingFromOption(AppSettings& state, int option, const std::vector<O
     }
 }
 
+CounterStyle counterStyleOf(const AppSettings& s) {
+    CounterStyle st;
+    st.corner = std::clamp(s.counterCorner, 0, 3);
+    st.scale = static_cast<float>(std::clamp(s.counterScale, 0.5, 3.0));
+    st.margin = std::clamp(s.counterMargin, 0, 200);
+    st.font = s.counterFont;
+    st.bold = s.counterBold;
+    st.color = s.counterColor;
+    st.accent = s.counterAccent;
+    st.background = std::clamp(s.counterBackground, 0, 100);
+    st.shadow = s.counterShadow;
+    st.list = s.counterList;
+    st.items = s.counterItems >= 0 ? static_cast<unsigned>(s.counterItems)
+                                   : kCounterDefaultItems | (s.counterDetail ? kCounterLatency | kCounterRatio : 0u);
+    return st;
+}
+
+void applyCounterStyle(AppSettings& s, const CounterStyle& st) {
+    s.counterCorner = std::clamp(st.corner, 0, 3);
+    s.counterScale = std::clamp(static_cast<double>(st.scale), 0.5, 3.0);
+    s.counterMargin = st.margin;
+    s.counterFont = st.font;
+    s.counterBold = st.bold;
+    s.counterColor = st.color;
+    s.counterAccent = st.accent;
+    s.counterBackground = st.background;
+    s.counterShadow = st.shadow;
+    s.counterList = st.list;
+    s.counterItems = static_cast<int>(st.items & 127u);
+    s.counterDetail = (st.items & (kCounterLatency | kCounterRatio)) != 0;
+}
+
+CounterStyle counterStyleOf(const CliOptions& cli) {
+    CounterStyle st = cli.counterStyle;
+    st.corner = std::clamp(cli.counterCorner, 0, 3);
+    st.scale = static_cast<float>(std::clamp(cli.counterScale, 0.5, 3.0));
+    if (cli.counterDetail) st.items |= kCounterLatency | kCounterRatio;
+    return st;
+}
+
 void applySettingsToCli(const AppSettings& state, CliOptions& cli) {
     cli.settings = state.engine;
     cli.scene = state.scene;
@@ -227,6 +290,7 @@ void applySettingsToCli(const AppSettings& state, CliOptions& cli) {
     cli.counterCorner = state.counterCorner;
     cli.counterScale = state.counterScale;
     cli.counterDetail = state.counterDetail;
+    cli.counterStyle = counterStyleOf(state);
 #if defined(GARLYFG_HAS_LIVE)
     cli.latency = static_cast<LatencyMode>(std::clamp(state.latency, 0, 4));
 #endif
@@ -254,7 +318,12 @@ bool writeSettingsState(const std::string& path, const AppSettings& state, bool 
         {"fallback", real(s.fallbackStrength)}, {"yakalama", std::to_string(state.captureApi)},
         {"noral", s.neuralRefine ? "1" : "0"},
         {"guc", state.powerSaver ? "1" : "0"}, {"sayac_konum", std::to_string(state.counterCorner)},
-        {"sayac_olcek", real(state.counterScale)}, {"sayac_ayrinti", state.counterDetail ? "1" : "0"}, {"cpu_threads", std::to_string(s.cpuThreads)},
+        {"sayac_olcek", real(state.counterScale)}, {"sayac_ayrinti", state.counterDetail ? "1" : "0"},
+        {"sayac_font", state.counterFont}, {"sayac_kalin", state.counterBold ? "1" : "0"},
+        {"sayac_renk", hexColor(state.counterColor)}, {"sayac_vurgu", hexColor(state.counterAccent)},
+        {"sayac_arka", std::to_string(state.counterBackground)}, {"sayac_golge", state.counterShadow ? "1" : "0"},
+        {"sayac_liste", state.counterList ? "1" : "0"}, {"sayac_ogeler", std::to_string(state.counterItems)},
+        {"sayac_kenar", std::to_string(state.counterMargin)}, {"cpu_threads", std::to_string(s.cpuThreads)},
         {"scene_cost_threshold", real(s.sceneCostThreshold)}, {"scene_fraction_threshold", real(s.sceneFractionThreshold)},
         {"scene_hard_cost_threshold", real(s.sceneHardCostThreshold)},
         {"scene_hard_fraction_threshold", real(s.sceneHardFractionThreshold)}, {"occlusion_tau", real(s.occlusionTau)},
@@ -357,6 +426,15 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
     readInt(values, "sayac_konum", state.counterCorner, 0, 3);
     readReal(values, "sayac_olcek", state.counterScale, 0.5, 3.0);
     readBool(values, "sayac_ayrinti", state.counterDetail);
+    if (const auto* v = find(values, "sayac_font"); v && !v->second.empty() && v->second.size() < 64) state.counterFont = v->second;
+    readBool(values, "sayac_kalin", state.counterBold);
+    if (const auto* v = find(values, "sayac_renk")) parseHexColor(v->second, state.counterColor);
+    if (const auto* v = find(values, "sayac_vurgu")) parseHexColor(v->second, state.counterAccent);
+    readInt(values, "sayac_arka", state.counterBackground, 0, 100);
+    readBool(values, "sayac_golge", state.counterShadow);
+    readBool(values, "sayac_liste", state.counterList);
+    readInt(values, "sayac_ogeler", state.counterItems, -1, 127);
+    readInt(values, "sayac_kenar", state.counterMargin, 0, 200);
     readBool(values, "gelismis", state.advanced);
     readBool(values, "otobaslat", state.autoStart);
     int threads = static_cast<int>(s.cpuThreads); readInt(values, "cpu_threads", threads, 0, 1024); s.cpuThreads = static_cast<unsigned>(threads);

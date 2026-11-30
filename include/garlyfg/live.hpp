@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "garlyfg/counter_style.hpp"
 #include "garlyfg/settings.hpp"
 
 namespace gfg {
@@ -85,10 +86,8 @@ struct LiveConfig {
     bool powerSaver = false;
     bool asyncGpu = true;       // don't wait for the GPU between stages (timings sampled every 30 frames)
     bool alwaysShow = false;    // show the overlay even when the game is not the foreground window
-    bool showCounter = true;    // draw "2x 68>117 FPS" in the overlay (in-game FPS tools only see the game)
-    int counterCorner = 0;      // 0 top left, 1 top right, 2 bottom left, 3 bottom right
-    float counterScale = 1.0f;  // text size multiplier
-    bool counterDetail = false; // second line: latency (ms) and output / real ratio
+    bool showCounter = true;    // draw the FPS counter in the overlay (in-game FPS tools only see the game)
+    CounterStyle counter;       // its corner, size, font, colours and items
 };
 
 struct LiveStats {
@@ -183,6 +182,8 @@ public:
     LiveStats stats() const;
     // Show / hide the overlay counter while running (in-game shortcut).
     void setCounterVisible(bool visible);
+    // Change the counter's look / content while running (no restart).
+    void setCounterStyle(const CounterStyle& style);
     // After stop() returned false: the call the abandoned session was blocked in (e.g. "overlay.present").
     const char* stuckIn() const { return stuckIn_; }
     // ... and the modules on its call stack at that moment, innermost first (e.g. "win32u > dxgi > garlyfg").

@@ -203,7 +203,8 @@ void printHelp() {
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
         "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir, Ctrl+Alt+H sayacı göster/gizle.\n"
-        "Arayüz: Oyun Modu sayfasında pencereyi seçip OYUN MODUNU BAŞLAT; Ayarlar, Profiller, Demo ve Test, Sistem, Günlük.\n"
+        "Arayüz: Oyun Modu sayfasında pencereyi seçip OYUN MODUNU BAŞLAT; Ayarlar (FPS sayacı dahil), Profiller,\n"
+        "        Telemetri, Sistem, Günlük.\n"
         "garlyfg-cli.exe aynı programın konsol sürümüdür (betikler çıktıyı beklemek için onu kullanmalı).\n";
 }
 

@@ -58,6 +58,15 @@ inline constexpr wchar_t kGpu = 0xE950;
 inline constexpr wchar_t kChart = 0xE9D2;
 inline constexpr wchar_t kFlash = 0xE945;
 inline constexpr wchar_t kWindow = 0xE737;
+inline constexpr wchar_t kCpu = 0xE950;
+inline constexpr wchar_t kGraphicsCard = 0xF211;
+inline constexpr wchar_t kMemory = 0xE964;
+inline constexpr wchar_t kBoard = 0xEEA1;
+inline constexpr wchar_t kDisk = 0xEDA2;
+inline constexpr wchar_t kMonitor = 0xE7F4;
+inline constexpr wchar_t kWindows = 0xE770;
+inline constexpr wchar_t kFont = 0xE8D2;
+inline constexpr wchar_t kPalette = 0xE790;
 }  // namespace icons
 
 struct Input {
@@ -93,6 +102,10 @@ public:
     int combo(const std::string& id, const RectF& r, const std::vector<std::string>& values, int index);
     bool toggle(const std::string& id, const RectF& r, bool on);  // switch, returns the new state
     bool row(const std::string& id, const RectF& r, bool selected);  // list row: hover / selection, returns click
+    // Toggle chip (label with a check mark when on); returns the new state.
+    bool chip(const std::string& id, const RectF& r, const std::string& label, bool on);
+    // Row of colour swatches; returns the chosen colour.
+    Rgb swatches(const std::string& id, float x, float y, const std::vector<Rgb>& colors, Rgb current);
     void card(const RectF& r, const std::string& title = {}, wchar_t icon = 0);
     void gauge(const RectF& r, float frac, Rgb c);
     void badge(float x, float y, const std::string& text, Rgb bg, Rgb fg = theme::kWhite, float* width = nullptr);

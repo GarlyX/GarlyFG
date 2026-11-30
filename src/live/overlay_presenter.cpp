@@ -28,69 +28,24 @@ VSOut VSMain(uint id : SV_VertexID)
 Texture2D    gTex : register(t0);
 SamplerState gSmp : register(s0);
 
-// On-screen counter: up to 16 glyph indices (4 per uint), x = enabled, y = glyph count, z = pixel scale.
-// Optional second line (gText2 / gHud2.x glyphs); the block (text lines + graph) sits in a corner at gGraphInfo.zw.
+// FPS counter: drawn by Direct2D / DirectWrite into gHudTex (premultiplied BGRA, sRGB), composited here at gHudRect.
 cbuffer Hud : register(b0)
 {
-    uint4  gText;
-    float4 gHud;
-    float4 gGraph[8];   // 32 bar heights (0..1)
-    float4 gGraphInfo;  // x: bar count, y: text lines (1-2), zw: block origin in pixels
-    uint4  gText2;
-    float4 gHud2;       // x: glyph count of the second line
+    float4 gHudRect;  // xy: top-left in pixels, zw: size
+    float4 gHudInfo;  // x: enabled, y: brightness (1 SDR, ~2.5 = 200 nits in scRGB), z: HDR swap chain
 };
-
-// 3x5 bitmap font, row-major from the top, 3 bits per row (MSB = left), bit 14 = top-left.
-// 0-9, x, >, F, P, S, space, '.', M
-static const uint kGlyphs[18] = {
-    0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249,
-    0x7BEF, 0x7BCF, 0x0AA8, 0x4454, 0x79A4, 0x7BE4, 0x79CF, 0x0000, 0x0002, 0x5FED };
-
-// Frame-time graph under the counter: one bar per output frame (height = interval / 2x target).
-float3 DrawGraph(float3 c, float2 px)
-{
-    const uint n = (uint)gGraphInfo.x;
-    if (gHud.x < 0.5 || n == 0) return c;
-    const float s = gHud.z;
-    const float2 o = gGraphInfo.zw + float2(0.0, 8.0 * s * gGraphInfo.y);
-    const float2 size = float2(n * 2.0 * s / 3.0 + 2.0, 8.0 * s);
-    if (any(px < o) || any(px >= o + size)) return c;
-    c *= 0.3;
-    const uint i = min((uint)((px.x - o.x) / (2.0 * s / 3.0)), n - 1);
-    const float hgt = gGraph[i / 4][i % 4];
-    const float y = 1.0 - (px.y - o.y) / size.y;  // 0 bottom .. 1 top
-    if (abs(y - 0.5) < 0.5 / size.y) return float3(0.6, 0.6, 0.6) * gHud.w;  // target line
-    // Bar height 0.5 = on target: green up to 1.2x the target interval, yellow up to 1.5x, red above (a hitch).
-    if (y <= hgt)
-        c = (hgt > 0.75 ? float3(1.0, 0.3, 0.25) : (hgt > 0.6 ? float3(1.0, 0.85, 0.2) : float3(0.25, 1.0, 0.5))) * gHud.w;
-    return c;
-}
-
-float3 DrawLine(float3 c, float2 px, float2 o, uint4 text, uint count, float3 color)
-{
-    const float  s = gHud.z;
-    const float2 boxMax = o + float2((count * 4 + 1) * s, 7.0 * s);
-    if (count == 0 || any(px < o) || any(px >= boxMax)) return c;
-    c *= 0.3;  // dark backdrop keeps the text readable on any content
-    const float2 lp = (px - o) / s - 1.0;  // font pixel coordinates (1 px margin)
-    if (lp.x < 0.0 || lp.y < 0.0 || lp.y >= 5.0) return c;
-    const uint ci = (uint)lp.x / 4;
-    const uint gx = (uint)lp.x % 4;
-    if (gx >= 3 || ci >= count) return c;
-    const uint code = (text[ci / 4] >> ((ci % 4) * 8)) & 0xFF;
-    const uint bit = 14 - ((uint)lp.y * 3 + gx);
-    if ((kGlyphs[min(code, 17u)] >> bit) & 1) c = color * gHud.w;  // w: 1 (SDR) or ~2.5 (HDR, 200 nits)
-    return c;
-}
+Texture2D gHudTex : register(t1);
 
 float3 DrawHud(float3 c, float2 px)
 {
-    if (gHud.x < 0.5) return c;  // counter off: no further cost
-    c = DrawGraph(c, px);
-    const float2 o = gGraphInfo.zw;
-    c = DrawLine(c, px, o, gText, (uint)gHud.y, float3(0.25, 1.0, 0.8));
-    if (gGraphInfo.y > 1.5) c = DrawLine(c, px, o + float2(0.0, 8.0 * gHud.z), gText2, (uint)gHud2.x, float3(0.8, 0.85, 1.0));
-    return c;
+    if (gHudInfo.x < 0.5) return c;  // counter off: no further cost
+    const float2 p = px - gHudRect.xy;
+    if (any(p < 0.0) || any(p >= gHudRect.zw)) return c;
+    const float4 h = gHudTex.Load(int3((int2)p, 0));
+    if (h.a <= 0.0) return c;
+    float3 rgb = h.rgb;
+    if (gHudInfo.z > 0.5) rgb = pow(saturate(rgb / h.a), 2.2) * h.a * gHudInfo.y;  // sRGB -> linear scRGB
+    return rgb + c * (1.0 - h.a);
 }
 
 float4 PSMain(VSOut i) : SV_Target
@@ -107,21 +62,6 @@ float4 PSDebug(VSOut i) : SV_Target
 }
 )HLSL";
 
-// Maps text to glyph indices of kGlyphs (unknown characters become spaces).
-uint8_t glyphIndex(char ch) {
-    if (ch >= '0' && ch <= '9') return static_cast<uint8_t>(ch - '0');
-    switch (ch) {
-        case 'x': case 'X': return 10;
-        case '>': return 11;
-        case 'F': return 12;
-        case 'P': return 13;
-        case 'S': case 's': return 14;
-        case '.': return 16;
-        case 'm': case 'M': return 17;
-        default: return 15;
-    }
-}
-
 LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_NCHITTEST: return HTTRANSPARENT;         // never take mouse input
@@ -136,7 +76,76 @@ void OverlayPresenter::setGraph(const float* intervalsMs, int count, float targe
     graphCount_ = std::clamp(count, 0, 32);
     for (int k = 0; k < graphCount_; ++k)
         graph_[k] = std::clamp(intervalsMs[k] / std::max(0.1f, 2.0f * targetMs), 0.0f, 1.0f);
+    if (style_.items & kCounterGraph) hudDirty_ = true;
+}
+
+void OverlayPresenter::setCounter(const CounterValues& values, bool enabled) {
+    const bool same = enabled == hudEnabled_ && values.multiplier == values_.multiplier &&
+                      values.realFps == values_.realFps && values.outputFps == values_.outputFps &&
+                      values.latencyMs == values_.latencyMs && values.ratio == values_.ratio &&
+                      values.gpuMs == values_.gpuMs;
+    if (same) return;
+    values_ = values;
+    hudEnabled_ = enabled;
     hudDirty_ = true;
+}
+
+void OverlayPresenter::setCounterStyle(const CounterStyle& style) {
+    style_ = style;
+    style_.corner = std::clamp(style_.corner, 0, 3);
+    style_.scale = std::clamp(style_.scale, 0.5f, 3.0f);
+    hudDirty_ = true;
+}
+
+// Draws the counter into the HUD texture (grown as needed) and places it in its corner.
+void OverlayPresenter::renderHud() {
+    hudRect_[2] = hudRect_[3] = 0.0f;
+    if (!hudEnabled_ || !d2dCtx_) return;
+    const float textPx = CounterRenderer::textPxFor(height_, style_.scale);
+    const D2D1_SIZE_F sz = counter_.measure(style_, values_, graph_, graphCount_, textPx);
+    const int w = std::min(width_, static_cast<int>(std::ceil(sz.width)));
+    const int h = std::min(height_, static_cast<int>(std::ceil(sz.height)));
+    if (w <= 0 || h <= 0) return;
+    if (w > hudTexW_ || h > hudTexH_) {
+        hudBitmap_.Reset();
+        hudSrv_.Reset();
+        hudTex_.Reset();
+        d2dCtx_->SetTarget(nullptr);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = static_cast<UINT>(w + 64);  // slack: the text width changes with the numbers
+        td.Height = static_cast<UINT>(h + 16);
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<IDXGISurface> surface;
+        const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if (FAILED(device_->CreateTexture2D(&td, nullptr, &hudTex_)) ||
+            FAILED(device_->CreateShaderResourceView(hudTex_.Get(), nullptr, &hudSrv_)) ||
+            FAILED(hudTex_.As(&surface)) ||
+            FAILED(d2dCtx_->CreateBitmapFromDxgiSurface(surface.Get(), &bp, &hudBitmap_))) {
+            hudTex_.Reset();
+            hudSrv_.Reset();
+            hudBitmap_.Reset();
+            hudTexW_ = hudTexH_ = 0;
+            return;
+        }
+        hudTexW_ = static_cast<int>(td.Width);
+        hudTexH_ = static_cast<int>(td.Height);
+    }
+    d2dCtx_->SetTarget(hudBitmap_.Get());
+    d2dCtx_->BeginDraw();
+    d2dCtx_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    counter_.draw(d2dCtx_.Get(), style_, values_, graph_, graphCount_, textPx, 0.0f, 0.0f);
+    if (FAILED(d2dCtx_->EndDraw())) return;
+    const float margin = std::round(style_.margin * height_ / 1080.0f);
+    const bool right = style_.corner == 1 || style_.corner == 3, bottom = style_.corner >= 2;
+    hudRect_[0] = right ? std::max(0.0f, width_ - w - margin) : margin;
+    hudRect_[1] = bottom ? std::max(0.0f, height_ - h - margin) : margin;
+    hudRect_[2] = static_cast<float>(w);
+    hudRect_[3] = static_cast<float>(h);
 }
 
 bool OverlayPresenter::setExcludeFromCapture(bool exclude) {
@@ -271,6 +280,21 @@ bool OverlayPresenter::create(ID3D11Device* device, std::string* error, bool hdr
         return false;
     }
     hudDirty_ = true;
+    // Direct2D on the same device for the counter (the device is created with BGRA support). Without it the
+    // overlay still works, only without the counter.
+    {
+        D2D1_FACTORY_OPTIONS fo{};
+        ComPtr<ID2D1Device> d2dDevice;
+        if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &fo,
+                                        reinterpret_cast<void**>(d2dFactory_.ReleaseAndGetAddressOf()))) &&
+            SUCCEEDED(d2dFactory_->CreateDevice(dxgiDevice.Get(), &d2dDevice)) &&
+            SUCCEEDED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2dCtx_))) {
+            d2dCtx_->SetDpi(96.0f, 96.0f);
+            d2dCtx_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        } else {
+            d2dCtx_.Reset();
+        }
+    }
     D3D11_SAMPLER_DESC smp{};
     smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -285,6 +309,13 @@ void OverlayPresenter::destroy() {
         waitable_ = nullptr;
     }
     rtv_.Reset();
+    if (d2dCtx_) d2dCtx_->SetTarget(nullptr);
+    hudBitmap_.Reset();
+    hudSrv_.Reset();
+    hudTex_.Reset();
+    hudTexW_ = hudTexH_ = 0;
+    d2dCtx_.Reset();
+    d2dFactory_.Reset();
     visual_.Reset();
     target_.Reset();
     dcomp_.Reset();
@@ -352,6 +383,7 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     if (!rtv_ || !srv) return false;
     // Only render once the swap chain can accept the frame (bounded wait: never stall the pipeline).
     if (waitable_ && visible_) WaitForSingleObjectEx(waitable_, 20, TRUE);
+    if (hudDirty_) renderHud();  // Direct2D: before our state is set (it changes pipeline state)
     ID3D11RenderTargetView* rtvs[] = {rtv_.Get()};
     ctx_->OMSetRenderTargets(1, rtvs, nullptr);
     D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
@@ -360,38 +392,22 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx_->VSSetShader(vs_.Get(), nullptr, 0);
     ctx_->PSSetShader(ps_.Get(), nullptr, 0);
-    ctx_->PSSetShaderResources(0, 1, &srv);
+    // Direct2D (counter texture) may leave its own blend / rasterizer / depth state bound.
+    ctx_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    ctx_->OMSetDepthStencilState(nullptr, 0);
+    ctx_->RSSetState(nullptr);
+    ID3D11ShaderResourceView* srvs[] = {srv, hudSrv_.Get()};
+    ctx_->PSSetShaderResources(0, 2, srvs);
     ID3D11SamplerState* smp[] = {sampler_.Get()};
     ctx_->PSSetSamplers(0, 1, smp);
     if (hudDirty_ && hudCb_) {
         D3D11_MAPPED_SUBRESOURCE m{};
         if (SUCCEEDED(ctx_->Map(hudCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
             HudConstants hc{};
-            const size_t n = std::min<size_t>(hudText_.size(), 16);
-            for (size_t k = 0; k < n; ++k) hc.text[k / 4] |= static_cast<uint32_t>(glyphIndex(hudText_[k])) << ((k % 4) * 8);
-            const size_t n2 = std::min<size_t>(hudText2_.size(), 16);
-            for (size_t k = 0; k < n2; ++k)
-                hc.text2[k / 4] |= static_cast<uint32_t>(glyphIndex(hudText2_[k])) << ((k % 4) * 8);
-            hc.hud[0] = (hudEnabled_ && n > 0) ? 1.0f : 0.0f;
-            hc.hud[1] = static_cast<float>(n);
-            // ~34 px tall text at 1080p at scale 1.
-            const float s = std::max(2.0f, std::floor(static_cast<float>(std::max(3, height_ / 160)) * hudScale_ + 0.5f));
-            hc.hud[2] = s;
-            hc.hud[3] = hdr_ ? 2.5f : 1.0f;
-            hc.hud2[0] = static_cast<float>(n2);
-            for (int k = 0; k < 32; ++k) hc.graph[k] = graph_[k];
-            hc.graphInfo[0] = static_cast<float>(graphCount_);
-            const float lines = n2 > 0 ? 2.0f : 1.0f;
-            hc.graphInfo[1] = lines;
-            // Block size: widest of the text lines and the graph, lines * 8s + graph (8s) tall.
-            const float textW = (static_cast<float>(std::max(n, n2)) * 4.0f + 1.0f) * s;
-            const float graphW = graphCount_ * 2.0f * s / 3.0f + 2.0f;
-            const float blockW = std::max(textW, graphW);
-            const float blockH = lines * 8.0f * s + (graphCount_ > 0 ? 8.0f * s : 0.0f);
-            const float margin = 2.0f * s;
-            const bool right = hudCorner_ == 1 || hudCorner_ == 3, bottom = hudCorner_ >= 2;
-            hc.graphInfo[2] = right ? std::max(0.0f, width_ - blockW - margin) : margin;
-            hc.graphInfo[3] = bottom ? std::max(0.0f, height_ - blockH - margin) : margin;
+            for (int k = 0; k < 4; ++k) hc.rect[k] = hudRect_[k];
+            hc.info[0] = hudEnabled_ && hudSrv_ && hudRect_[2] > 0.0f ? 1.0f : 0.0f;
+            hc.info[1] = hdr_ ? 2.5f : 1.0f;
+            hc.info[2] = hdr_ ? 1.0f : 0.0f;
             std::memcpy(m.pData, &hc, sizeof(hc));
             ctx_->Unmap(hudCb_.Get(), 0);
             hudDirty_ = false;
@@ -401,24 +417,10 @@ bool OverlayPresenter::draw(ID3D11ShaderResourceView* srv) {
     ctx_->PSSetConstantBuffers(0, 1, cbs);
     ctx_->Draw(3, 0);
     // Unbind: the source texture is written by compute shaders right after.
-    ID3D11ShaderResourceView* nullSrv = nullptr;
-    ctx_->PSSetShaderResources(0, 1, &nullSrv);
+    ID3D11ShaderResourceView* nullSrvs[2] = {};
+    ctx_->PSSetShaderResources(0, 2, nullSrvs);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     return true;
-}
-
-void OverlayPresenter::setHud(const std::string& text, bool enabled, const std::string& line2) {
-    if (text == hudText_ && enabled == hudEnabled_ && line2 == hudText2_) return;
-    hudText_ = text;
-    hudText2_ = line2;
-    hudEnabled_ = enabled;
-    hudDirty_ = true;
-}
-
-void OverlayPresenter::setHudLayout(int corner, float scale) {
-    hudCorner_ = std::clamp(corner, 0, 3);
-    hudScale_ = std::clamp(scale, 0.5f, 3.0f);
-    hudDirty_ = true;
 }
 
 bool OverlayPresenter::present(double tag) {

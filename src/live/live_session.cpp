@@ -250,6 +250,9 @@ struct LiveSession::Impl {
     std::atomic<bool> stop{false};
     std::atomic<bool> running{false};
     std::atomic<bool> counterVisible{true};
+    std::mutex styleMutex;
+    CounterStyle counterStyle;    // guarded by styleMutex
+    std::atomic<bool> styleChanged{false};
     // The (potentially blocking) call the session thread is in: reported when stop() has to abandon it.
     std::atomic<const char*> phase{"başlatma"};
     mutable std::mutex mutex;
@@ -422,8 +425,13 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     setStatus("ilk kare bekleniyor");
     stepSince = 0.0;  // start-up done; waiting for the game is not a stall
     const bool adaptive = cfg.targetFps != 0.0;
-    overlay.setHudLayout(cfg.counterCorner, cfg.counterScale);
-    overlay.setHud(adaptive ? std::string() : std::to_string(m) + "x", counterVisible);
+    overlay.setCounterStyle(cfg.counter);
+    styleChanged = false;
+    {
+        CounterValues cv;
+        cv.multiplier = adaptive ? 0 : m;
+        overlay.setCounter(cv, counterVisible);
+    }
 
     FramePacer pacer(m, latencyBias(cfg.latency));
     // Extrapolation only in Ultra (user's choice: clean image first). Interpolation holds each real frame for
@@ -508,6 +516,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             graphN = std::min(graphN + 1, 32);
         }
         lastPresentAt = pnow;
+        if (styleChanged.exchange(false)) {
+            std::lock_guard<std::mutex> lk(styleMutex);
+            overlay.setCounterStyle(counterStyle);
+        }
         if (counterVisible && pnow - lastGraphPush > 0.25 && graphN > 0) {
             float ordered[32];
             for (int k = 0; k < graphN; ++k) ordered[k] = graphRing[(graphHead - graphN + k + 64) % 32];
@@ -816,16 +828,14 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                 pendingFlow = autoFlowStep(work, 1000.0 / stats.captureFps, cfg.powerSaver, flowLevel, finestAllowed);
             }
             {
-                std::string detail;
-                if (cfg.counterDetail) {
-                    char b[32];
-                    std::snprintf(b, sizeof(b), "%.1fMS %.2fx", stats.latencyMs, stats.ratio);
-                    detail = b;
-                }
-                overlay.setHud((adaptive ? std::string() : std::to_string(m) + "x ") +
-                                   std::to_string(static_cast<int>(stats.captureFps + 0.5)) + ">" +
-                                   std::to_string(static_cast<int>(stats.outputFps + 0.5)) + " FPS",
-                               counterVisible, detail);
+                CounterValues cv;
+                cv.multiplier = adaptive ? 0 : m;
+                cv.realFps = std::round(stats.captureFps);
+                cv.outputFps = std::round(stats.outputFps);
+                cv.latencyMs = std::round(stats.latencyMs * 10.0) / 10.0;
+                cv.ratio = std::round(stats.ratio * 100.0) / 100.0;
+                cv.gpuMs = std::round((stats.motionMs + stats.interpMs * std::max(0.0, stats.ratio - 1.0)) * 10.0) / 10.0;
+                overlay.setCounter(cv, counterVisible);
             }
             presentSum = acquireSum = pushSum = 0;
             presentCount = acquireCount = pushCount = 0;
@@ -901,6 +911,14 @@ bool LiveSession::stop(int timeoutMs) {
 bool LiveSession::running() const { return impl_ && impl_->running.load(); }
 
 void LiveSession::setCounterVisible(bool visible) { impl_->counterVisible = visible; }
+
+void LiveSession::setCounterStyle(const CounterStyle& style) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->styleMutex);
+        impl_->counterStyle = style;
+    }
+    impl_->styleChanged = true;  // picked up by the session thread at its next present
+}
 
 void prewarmLiveDevice(int adapterIndex) { D3D11Interpolator::prewarmSharedDevice(adapterIndex); }
 

@@ -36,10 +36,10 @@ GarlyFG penceresinin solunda sayfalar bulunur:
 | Sayfa | İçerik |
 |---|---|
 | Oyun Modu | Pencere seçimi ve başlatma; çalışırken canlı sayılar, grafikler, ayrıntılar, hızlı ayarlar, durdurma |
-| Ayarlar | Temel ve gelişmiş ayarlar (bölüm 4), her birinin açıklamasıyla |
+| Ayarlar | Temel ve gelişmiş ayarlar (bölüm 4), her birinin açıklamasıyla; oyun içi FPS sayacının tasarımı (bölüm 4.1) |
 | Profiller | Oyun profilleri ve otomatik başlatma (bölüm 6) |
-| Demo ve Test | Sentetik test sahnesinde canlı önizleme (gerçek / üretilmiş kare etiketiyle), benchmark ve kalite testi |
-| Sistem | Ekran kartları, kurulum önerileri, tanı raporu |
+| Telemetri | Oyun modu ölçümleri: saniyede bir örnek, son bir saat. Çıkış / oyun FPS, kare süresi ve en uzun aralık, GPU iş yükü ve bütçe, gecikme, present grafikleri; şimdi / min / ort / maks tablosu; çıkış FPS dağılımı (medyan, %5 ve %1 düşük); oturum zaman çizelgesi ve olaylar; 1 dk / 5 dk / 30 dk / tümü aralığı; CSV dışa aktarma |
+| Sistem | Bilgisayarın parçaları (işlemci, ekran kartları ve sürücü sürümü, bellek modülleri, anakart / BIOS, diskler, monitörler, Windows), kurulum önerileri, tanı raporu |
 | Günlük | Son 500 olay; hatalar kırmızı, uyarılar sarı |
 
 Pencerenin altındaki durum çubuğu son olayı gösterir. Ctrl+Tab sayfalar arasında geçer, F5 pencere ve profil
@@ -61,19 +61,38 @@ dosyasına kendiliğinden kaydedilir.
 | Kalite | Performans, Dengeli, Kalite | Hareket tahmininin ayrıntısı. Performans en ucuz; tümleşik GPU'larda önerilir. |
 | Akış ölçeği | Otomatik, %100, %50, %25, %12.5 | Hareket çözünürlüğü. Otomatik: GarlyFG'nin GPU işi oyunun kare süresinin %80'ini geçerse düşürür. |
 | Gecikme | Otomatik, Düşük, Dengeli, Pürüzsüz, Ultra (tahmin) | Otomatik (varsayılan) / Düşük / Dengeli / Pürüzsüz: ara kare, iki gerçek karenin arası; görüntü temiz, gecikme oyunun kare süresiyle büyür (The Last of Us 35–40 FPS: 2x 15–20 ms, 3x 22–30 ms). Pürüzsüz eşit aralık için biraz daha bekletir. Ultra: gerçek kare hemen gösterilir, sonraki kareler ileriye tahmin edilir (ekrana 2–9 ms); hızlı harekette ve tekrarlayan desenlerde (pencere ızgarası, çit) kenarlarda iz / yırtılma bırakabilir. |
-| FPS sayacı | Açık, Kapalı | Overlay'deki sayaç ve kare süresi grafiği. Oyunda Ctrl+Alt+H ile de aç / kapa. |
 | Kesme algıla | Açık, Kapalı | Sahne değişiminde iki ilgisiz kare karıştırılmaz. |
 | FG GPU'su | Otomatik, kart listesi | Frame Gen'in çalışacağı ekran kartı. |
 | *Gelişmiş:* Güç tasarrufu | Kapalı, Açık | Dizüstü / pil: tümleşik GPU'da Performans, daha erken akış düşürme, en çok 120 FPS çıkış. |
-| *Gelişmiş:* Sayaç konumu | Sol üst, Sağ üst, Sol alt, Sağ alt | Overlay sayacının köşesi. |
 | Hedef FPS (Çarpan "Ekrana uyarla" iken) | Ekran Hz, 60, 90, 100, 120, 144, 165, 240 | Çarpan "Ekrana uyarla" iken çıkış hedefi. Ekran Hz en akıcısı. Daha düşük hedef GPU yükünü azaltır ama titremeyi artırır: overlay Windows'un sabit tazelemesiyle birleştirilir, VRR'den yararlanmaz. |
 | *Gelişmiş:* Yakalama | Otomatik (WGC), WGC, DXGI (deneysel) | DXGI'de overlay kayıt yazılımlarında görünmez (OBS üretilen kareleri kaydedemez). |
 | *Gelişmiş:* HUD koruma | Açık, Kapalı | Sabit HUD ve altyazılar yerinde kalır. |
 | *Gelişmiş:* Hızlı hareket fallback | Kapalı, Normal, Yüksek | Hareket güvenilmezse en yakın gerçek kareye yaklaşır (hayalet yerine takılma). |
 | *Gelişmiş:* Nöral iyileştirme | Kapalı, Açık (deneysel) | Küçük bir sinir ağı düzeltmesi; her sahnede kazandırmadığı için kapalı. |
 
-Demo ayarları (Sahne, Temel FPS, Çözünürlük, Ağır çekim) **Demo ve Test** sayfasındadır ve oyun modunu etkilemez;
-Backend gelişmiş ayarlardadır.
+Benchmark ve kalite ölçümü arayüzden kaldırıldı; `tools\fg_bench.exe` ve `tools\fg_quality.exe` ile yapılır.
+
+### 4.1 FPS sayacı
+
+Oyunun üstündeki sayaç (overlay) DirectWrite ile gerçek, yumuşatılmış bir yazı tipiyle çizilir. **Ayarlar → FPS
+sayacı (oyun içi)** bölümünde her şeyi değiştirebilirsiniz; sağdaki önizleme sayacı 1080p'deki gerçek boyutunda
+gösterir. Oyun modu çalışırken değişiklikler oyundaki sayaca anında uygulanır (oyun modu yeniden başlamaz).
+
+| Seçenek | Değerler |
+|---|---|
+| Göster | Açık / Kapalı (oyunda Ctrl+Alt+H) |
+| Konum | Sol üst, Sağ üst, Sol alt, Sağ alt |
+| Boyut | %75 – %250 (1080p'de %100 = 26 px yazı; ekran çözünürlüğüyle ölçeklenir) |
+| Yazı tipi | Bahnschrift (varsayılan), Segoe UI, Cascadia Mono, Consolas, Arial, Verdana… (yüklü olanlar) · Kalın |
+| Değer rengi / Vurgu rengi | 8 renk; vurgu çarpanı, birimleri ve etiketleri boyar |
+| Arka plan | Yok, %30, %60, %85 saydamlık |
+| Kontur | Yazının çevresinde koyu çizgi (arka plansız da okunur) |
+| Düzen | Tek satır (`3x 49 → 147 FPS`, altında ayrıntılar) veya Liste (her değer etiketiyle ayrı satırda) |
+| Kenar boşluğu | 0, 8, 16, 32, 64 px |
+| Gösterilenler | Çarpan, Oyun FPS, Çıkış FPS, Gecikme, Kare oranı, GPU süresi, Kare süresi grafiği |
+
+**Varsayılana dön** tüm sayaç ayarlarını ilk hâline getirir. Kare süresi grafiğinde yeşil = hedefte, sarı = 1.2–1.5
+kat, kırmızı = takılma. Ayarlar `ayarlar.ini`'de `sayac_*` anahtarlarıyla saklanır ve oyun profillerine de yazılır.
 
 ## 5. Kısayollar
 
@@ -134,7 +153,7 @@ Arayüzsüz oyun modu her saniye bir durum satırı yazar ve sonunda bir özet v
 | OBS / Game Bar üretilen kareleri kaydetmiyor | Yakalama: WGC kullanın (DXGI'de overlay ekran yakalamadan hariç tutulur). |
 | HDR'de renkler soluk / aşırı parlak | `--hdr on` / `--hdr off` ile zorlayın; varsayılan monitörün Windows HDR ayarını izler. |
 | Monitör değiştirdim / sürücü güncellendi | GarlyFG kendini yeniden kurar ("kurtarma" sayacı artar). Durmazsa oyun modunu kapatıp açın. |
-| Sayaç oyunun HUD'unu kapatıyor | Gelişmiş → Sayaç konumu ile başka köşeye alın veya Ctrl+Alt+H ile gizleyin. |
+| Sayaç oyunun HUD'unu kapatıyor | Ayarlar → FPS sayacı → Konum / Kenar boşluğu / Boyut ile taşıyın veya Ctrl+Alt+H ile gizleyin. |
 
 Sorun bildirirken tanı raporunu (Sistem → **Tanı raporu oluştur** ya da `garlyfg-cli.exe --diag`) (sürüm, GPU, HAGS / HDR / VRR, ayarlar, profiller, son günlük
 satırları, oturum özetleri, çökme dökümleri) ekleyin. Dosyalar:

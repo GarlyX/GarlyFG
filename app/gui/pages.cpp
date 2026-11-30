@@ -3,18 +3,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 
 #include "diagnostics.hpp"
+#include "live/counter_renderer.hpp"
 #include "texts.hpp"
 
 namespace gfg::gui {
 
 using app::fmt;
 namespace txt = app::txt;
-using app::DemoRunner;
-using app::DemoStats;
-using app::PreviewFrame;
 
 Rgb logLineColor(const std::string& s) {
     if (s.rfind("HATA", 0) == 0 || s.find("hatası") != std::string::npos) return theme::kBad;
@@ -313,16 +313,19 @@ float MainWindow::pageGameLive(const RectF& r) {
              s.extrapolating ? "ms · tahmin" : "ms", s.latencyMs > 20.0 ? theme::kWarn : theme::kGood);
     y += 96.0f + 16.0f;
 
-    // Graphs
+    // Graphs: last 60 s of the telemetry
     const float gw = (r.w - 16.0f) * 0.5f;
+    const std::vector<float> realV = telemetry_.values(&TelemetrySample::realFps, 60.0);
+    const std::vector<float> outV = telemetry_.values(&TelemetrySample::outFps, 60.0);
+    const std::vector<float> workV = telemetry_.values(&TelemetrySample::workMs, 60.0);
     float fpsMax = static_cast<float>(std::max({s.refreshHz, s.targetFps, s.captureFps * ratio}));
-    for (float v : outFps_) fpsMax = std::max(fpsMax, v);
-    graph({r.x, y, gw, 240.0f}, "Kare hızı", {&realFps_, &outFps_}, {0x8A8A8A, theme::kAccent}, {"Gerçek", "Çıkış"},
+    for (float v : outV) fpsMax = std::max(fpsMax, v);
+    graph({r.x, y, gw, 240.0f}, "Kare hızı", {realV, outV}, {0x8A8A8A, theme::kAccent}, {"Gerçek", "Çıkış"},
           niceMax(fpsMax, 40.0f), "FPS");
     const float budget = s.captureFps > 0 ? static_cast<float>(1000.0 / s.captureFps) : 0.0f;
     float workMax = budget;
-    for (float v : workMs_) workMax = std::max(workMax, v);
-    graph({r.x + gw + 16.0f, y, gw, 240.0f}, "GPU iş yükü / gerçek kare", {&workMs_}, {theme::kAccent}, {"İş"},
+    for (float v : workV) workMax = std::max(workMax, v);
+    graph({r.x + gw + 16.0f, y, gw, 240.0f}, "GPU iş yükü / gerçek kare", {workV}, {theme::kAccent}, {"İş"},
           niceMax(std::max(workMax, 1.0f), 4.0f), "ms", budget);
     y += 240.0f + 16.0f;
 
@@ -397,14 +400,14 @@ float MainWindow::pageGameLive(const RectF& r) {
 
 float MainWindow::pageSettings(const RectF& r) {
     pageTitle(r, "Ayarlar",
-              "Değişiklikler anında kaydedilir; oyun modu çalışıyorsa yeni ayarlarla yeniden başlatılır.");
+              "Değişiklikler anında kaydedilir; oyun modu çalışıyorsa yeni ayarlarla yeniden başlatılır (FPS sayacı yeniden başlatmadan değişir).");
     float y = r.y + 78.0f;
     std::vector<int> basic = {app::kMultiplier};
     if (app_.adaptiveMode()) basic.push_back(app::kTarget);
-    for (int o : {app::kQuality, app::kFlow, app::kLatency, app::kCounter, app::kSceneDetect, app::kAdapter})
+    for (int o : {app::kQuality, app::kFlow, app::kLatency, app::kSceneDetect, app::kAdapter})
         basic.push_back(o);
-    const std::vector<int> adv = {app::kBackend,  app::kCaptureApi, app::kHud,       app::kFallback,
-                                  app::kCounterPos, app::kPower,    app::kNeural};
+    const std::vector<int> adv = {app::kBackend, app::kCaptureApi, app::kHud, app::kFallback, app::kPower,
+                                  app::kNeural};
 
     auto section = [&](const std::vector<int>& opts, float top, const char* title, wchar_t icon) {
         const float h = 52.0f + kOptionRowH * opts.size() + 8.0f;
@@ -417,6 +420,7 @@ float MainWindow::pageSettings(const RectF& r) {
         return top + h;
     };
     y = section(basic, y, "Temel", icons::kSettings) + kGap;
+    y += counterDesigner({r.x, y, r.w, 0.0f}) + kGap;
 
     // Advanced, collapsible.
     const bool advOn = app_.advanced();
@@ -435,7 +439,7 @@ float MainWindow::pageSettings(const RectF& r) {
         TextStyle t;
         t.size = 12.5f;
         t.color = theme::kDim;
-        g_.text("Backend, yakalama yöntemi, HUD koruma, hızlı hareket fallback, sayaç konumu, güç tasarrufu, nöral "
+        g_.text("Backend, yakalama yöntemi, HUD koruma, hızlı hareket fallback, güç tasarrufu, nöral "
                 "iyileştirme",
                 {c.x + 18.0f, c.y + 46.0f, c.w - 140.0f, 24.0f}, t);
         TextStyle s2 = t;
@@ -449,6 +453,225 @@ float MainWindow::pageSettings(const RectF& r) {
     f.color = theme::kMuted;
     g_.text("Ayar dosyası: " + app::settingsPath(), {r.x, y + 12.0f, r.w, 20.0f}, f);
     return y + 34.0f;
+}
+
+// FPS counter designer: every look / content option of the in-game counter with a real-size preview drawn by the
+// same renderer as the overlay. Changes apply to a running game mode at once.
+float MainWindow::counterDesigner(const RectF& r) {
+    const CounterStyle orig = app_.counterStyle();
+    CounterStyle st = orig;
+    const app::Option& vis = app_.options()[app::kCounter];
+    const bool shown = vis.values[vis.index].rfind("Açık", 0) == 0;
+
+    const float pad = 18.0f;
+    const float previewW = std::min(440.0f, r.w * 0.42f);
+    const float leftW = r.w - previewW - 3 * pad;
+    const float labelW = 150.0f;
+    const float ctlX = r.x + pad + labelW, ctlW = leftW - labelW;
+    const float rowH = 46.0f;
+
+    // Item chips: lay out first (they wrap) to know the card height.
+    struct ItemChip {
+        unsigned bit;
+        const char* label;
+    };
+    const ItemChip items[] = {{kCounterMultiplier, "Çarpan"},     {kCounterRealFps, "Oyun FPS"},
+                              {kCounterOutputFps, "Çıkış FPS"},   {kCounterLatency, "Gecikme"},
+                              {kCounterRatio, "Kare oranı"},      {kCounterGpuTime, "GPU süresi"},
+                              {kCounterGraph, "Kare süresi grafiği"}};
+    TextStyle chipText;
+    chipText.size = 12.5f;
+    chipText.weight = 600;
+    std::vector<RectF> chipRects;
+    {
+        float cx = 0, cy = 0;
+        for (const ItemChip& it : items) {
+            const float w = g_.measure(it.label, chipText) + 44.0f;
+            if (cx > 0 && cx + w > ctlW) {
+                cx = 0;
+                cy += 40.0f;
+            }
+            chipRects.push_back({cx, cy, w, 32.0f});
+            cx += w + 8.0f;
+        }
+    }
+    const float chipsH = chipRects.back().bottom();
+    const int rows = 9;
+    const float h = 56.0f + rows * rowH + chipsH + 16.0f + 62.0f;
+    ui_.card({r.x, r.y, r.w, h}, "FPS sayacı (oyun içi)", icons::kSpeed);
+    {
+        TextStyle t;
+        t.size = 12.5f;
+        t.color = theme::kDim;
+        t.align = Align::Right;
+        g_.text(shown ? "Gösteriliyor" : "Gizli", {r.right() - 180.0f, r.y + 10.0f, 104.0f, 26.0f}, t);
+        if (ui_.toggle("cnt.show", {r.right() - 66.0f, r.y + 10.0f, 48.0f, 26.0f}, shown) != shown)
+            app_.setOption(app::kCounter, 1 - vis.index);
+    }
+
+    float y = r.y + 54.0f;
+    TextStyle lab;
+    lab.size = 13.0f;
+    lab.weight = 600;
+    auto label = [&](const char* text) { g_.text(text, {r.x + pad, y, labelW - 10.0f, rowH - 10.0f}, lab); };
+    auto seg = [&](const char* id, const std::vector<std::string>& values, int index) {
+        const float w = std::min(ctlW, std::max(ui_.segmentedWidth(values), 260.0f));
+        return ui_.segmented(id, {ctlX, y + 2.0f, w, 32.0f}, values, index);
+    };
+
+    label("Konum");
+    st.corner = seg("cnt.corner", {"Sol üst", "Sağ üst", "Sol alt", "Sağ alt"}, st.corner);
+    y += rowH;
+
+    label("Boyut");
+    {
+        const float scales[] = {0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f};
+        int idx = 1;
+        for (int i = 0; i < 6; ++i)
+            if (std::fabs(scales[i] - st.scale) < 0.01f) idx = i;
+        const int n = seg("cnt.scale", {"%75", "%100", "%125", "%150", "%200", "%250"}, idx);
+        if (n != idx) st.scale = scales[n];
+    }
+    y += rowH;
+
+    label("Yazı tipi");
+    {
+        int idx = 0;
+        for (size_t i = 0; i < fonts_.size(); ++i)
+            if (fonts_[i] == st.font) idx = static_cast<int>(i);
+        const float cw = std::min(260.0f, ctlW - 130.0f);
+        const int n = ui_.combo("cnt.font", {ctlX, y + 2.0f, cw, 32.0f}, fonts_, idx);
+        if (n != idx && n >= 0 && n < static_cast<int>(fonts_.size())) st.font = fonts_[n];
+        st.bold = ui_.chip("cnt.bold", {ctlX + cw + 12.0f, y + 2.0f, 92.0f, 32.0f}, "Kalın", st.bold);
+    }
+    y += rowH;
+
+    const std::vector<Rgb> palette = {0xFFFFFF, 0xFF002B, 0x2BD67B, 0x00D6BE, 0x4DA3FF, 0xFFB02E, 0xFFE14D, 0xC77DFF};
+    label("Değer rengi");
+    st.color = ui_.swatches("cnt.color", ctlX + 3.0f, y + 4.0f, palette, st.color);
+    y += rowH;
+    label("Vurgu rengi");
+    st.accent = ui_.swatches("cnt.accent", ctlX + 3.0f, y + 4.0f, palette, st.accent);
+    y += rowH;
+
+    label("Arka plan");
+    {
+        const int levels[] = {0, 30, 60, 85};
+        int idx = 2;
+        int best = 1000;
+        for (int i = 0; i < 4; ++i)
+            if (std::abs(levels[i] - st.background) < best) {
+                best = std::abs(levels[i] - st.background);
+                idx = i;
+            }
+        const int n = seg("cnt.bg", {"Yok", "%30", "%60", "%85"}, idx);
+        if (n != idx) st.background = levels[n];
+    }
+    y += rowH;
+
+    label("Kontur");
+    {
+        st.shadow = ui_.toggle("cnt.shadow", {ctlX, y + 4.0f, 48.0f, 28.0f}, st.shadow);
+        TextStyle d;
+        d.size = 12.5f;
+        d.color = theme::kDim;
+        g_.text("Yazının çevresinde koyu çizgi (arka plansız da okunur).", {ctlX + 60.0f, y, ctlW - 60.0f, 36.0f}, d);
+    }
+    y += rowH;
+
+    label("Düzen");
+    st.list = seg("cnt.list", {"Tek satır", "Liste (etiketli)"}, st.list ? 1 : 0) == 1;
+    y += rowH;
+
+    label("Kenar boşluğu");
+    {
+        const int margins[] = {0, 8, 16, 32, 64};
+        int idx = 2;
+        int best = 1000;
+        for (int i = 0; i < 5; ++i)
+            if (std::abs(margins[i] - st.margin) < best) {
+                best = std::abs(margins[i] - st.margin);
+                idx = i;
+            }
+        const int n = seg("cnt.margin", {"0", "8 px", "16 px", "32 px", "64 px"}, idx);
+        if (n != idx) st.margin = margins[n];
+    }
+    y += rowH;
+
+    label("Gösterilenler");
+    for (size_t i = 0; i < chipRects.size(); ++i) {
+        const RectF cr{ctlX + chipRects[i].x, y + 2.0f + chipRects[i].y, chipRects[i].w, chipRects[i].h};
+        const bool on = (st.items & items[i].bit) != 0;
+        if (ui_.chip(std::string("cnt.item") + std::to_string(i), cr, items[i].label, on) != on) st.items ^= items[i].bit;
+    }
+    y += chipsH + 16.0f;
+
+    g_.fill({r.x + pad, y, leftW, 1.0f}, theme::kBorder);
+    if (ui_.button("cnt.reset", {r.x + pad, y + 12.0f, 170.0f, 36.0f}, "Varsayılana dön", ButtonKind::Ghost,
+                   icons::kRefresh))
+        st = CounterStyle{};
+    {
+        TextStyle d;
+        d.size = 12.0f;
+        d.color = theme::kMuted;
+        g_.text(app_.liveRunning() ? "Değişiklikler oyundaki sayaca anında uygulanır."
+                                   : "Değişiklikler kaydedilir; oyun modu başlayınca uygulanır.",
+                {r.x + pad + 184.0f, y + 12.0f, leftW - 190.0f, 36.0f}, d);
+    }
+
+    // Preview: one corner of a 1080p game picture with the counter at its real size.
+    const RectF pv{r.right() - pad - previewW, r.y + 54.0f, previewW, h - 54.0f - pad};
+    g_.fillRound(pv, 6.0f, 0x0A0A0A);
+    g_.pushClip(pv);
+    g_.gradientV({pv.x, pv.y, pv.w, pv.h * 0.62f}, 0x1B1D2A, 1.0f, 0x6A3424, 1.0f);
+    g_.gradientV({pv.x, pv.y + pv.h * 0.62f, pv.w, pv.h * 0.38f}, 0x2A1A14, 1.0f, 0x0E0A09, 1.0f);
+    g_.circle(pv.x + pv.w * 0.62f, pv.y + pv.h * 0.6f, pv.h * 0.12f, 0xFF8A3D, 0.55f);
+    for (int i = 0; i < 7; ++i) {  // a few hills
+        const float cx = pv.x + pv.w * (i / 6.0f);
+        g_.circle(cx, pv.y + pv.h * 0.72f, pv.h * (0.14f + 0.05f * (i % 3)), 0x1A110F);
+    }
+    if (shown) {
+        CounterValues v;
+        const app::Option& m = app_.options()[app::kMultiplier];
+        v.multiplier = m.index < 3 ? m.index + 2 : 0;
+        v.realFps = 49;
+        v.outputFps = v.multiplier > 0 ? 49.0 * v.multiplier : 165;
+        v.latencyMs = 14.2;
+        v.ratio = v.outputFps / v.realFps;
+        v.gpuMs = 2.6;
+        float graph[32];
+        for (int i = 0; i < 32; ++i) graph[i] = 0.45f + 0.06f * static_cast<float>(std::sin(i * 1.7)) + (i == 21 ? 0.32f : 0.0f);
+        const float textPx = live::CounterRenderer::textPxFor(1080, st.scale);
+        const D2D1_SIZE_F sz = counterPreview_->measure(st, v, graph, 32, textPx);
+        const float mg = static_cast<float>(st.margin);
+        const bool right = st.corner == 1 || st.corner == 3, bottom = st.corner >= 2;
+        const float cx = right ? pv.right() - mg - sz.width : pv.x + mg;
+        const float cy = bottom ? pv.bottom() - mg - sz.height : pv.y + mg;
+        counterPreview_->draw(g_.target(), st, v, graph, 32, textPx, std::round(cx), std::round(cy));
+    } else {
+        TextStyle t;
+        t.size = 13.0f;
+        t.color = theme::kDim;
+        t.align = Align::Center;
+        g_.text("Sayaç gizli", pv, t);
+    }
+    g_.popClip();
+    g_.strokeRound(pv, 6.0f, theme::kBorder);
+    {
+        TextStyle t = caps();
+        g_.fillRound({pv.x + (st.corner == 0 || st.corner == 2 ? pv.w - 196.0f : 8.0f), pv.bottom() - 30.0f, 188.0f, 22.0f},
+                     3.0f, 0x000000, 0.55f);
+        t.align = Align::Center;
+        g_.text("ÖNİZLEME · GERÇEK BOYUT (1080p)",
+                {pv.x + (st.corner == 0 || st.corner == 2 ? pv.w - 196.0f : 8.0f), pv.bottom() - 30.0f, 188.0f, 22.0f}, t);
+    }
+
+    const bool changed = st.corner != orig.corner || st.scale != orig.scale || st.margin != orig.margin ||
+                         st.font != orig.font || st.bold != orig.bold || st.color != orig.color ||
+                         st.accent != orig.accent || st.background != orig.background || st.shadow != orig.shadow ||
+                         st.list != orig.list || st.items != orig.items;
+    if (changed) app_.setCounterStyle(st);
+    return h;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -557,169 +780,366 @@ float MainWindow::pageProfiles(const RectF& r) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Demo ve Test
+// Telemetri
 // ---------------------------------------------------------------------------------------------------------------
 
-float MainWindow::pageDemo(const RectF& r) {
-    pageTitle(r, "Demo ve Test",
-              "Sentetik test sahnesinde Frame Gen'i izleyin; benchmark ve kalite testi sonuçları Günlük'e yazılır.");
-    const float y0 = r.y + 78.0f;
-    const float rightW = 340.0f;
-    const float leftW = r.w - rightW - kGap;
-    DemoRunner& demo = app_.demo();
-    const bool running = demo.running();
-    const app::DemoConfig cfg = running ? demo.config() : app_.currentConfig();
+namespace {
+constexpr double kRanges[] = {60.0, 300.0, 1800.0, 0.0};  // Telemetri: 1 min, 5 min, 30 min, all
 
-    // Preview
-    const float imgAreaW = leftW - 36.0f;
-    const float imgAreaH = std::round(imgAreaW * 9.0f / 16.0f);
-    const RectF prev{r.x, y0, leftW, 50.0f + imgAreaH + 76.0f};
-    ui_.card(prev, "Önizleme", icons::kDemo);
-    const RectF area{prev.x + 18.0f, prev.y + 48.0f, imgAreaW, imgAreaH};
-    g_.fillRound(area, 4.0f, 0x050505);
-    float iw = area.w, ih = iw * cfg.height / std::max(1, cfg.width);
-    if (ih > area.h) {
-        ih = area.h;
-        iw = ih * cfg.width / std::max(1, cfg.height);
+std::string clock(double seconds) {
+    const int s = static_cast<int>(seconds);
+    char b[16];
+    std::snprintf(b, sizeof(b), "%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+    return b;
+}
+
+float percentile(std::vector<float> v, double p) {
+    if (v.empty()) return 0.0f;
+    std::sort(v.begin(), v.end());
+    const size_t i = static_cast<size_t>(std::clamp(p, 0.0, 1.0) * static_cast<double>(v.size() - 1) + 0.5);
+    return v[i];
+}
+}  // namespace
+
+void MainWindow::telemetryCard(const RectF& r, const std::string& title, const std::string& unit, Telemetry::Field main,
+                               Telemetry::Field second, Rgb mainColor, float step, Telemetry::Field budget) {
+    const double win = kRanges[telemetryRange_];
+    ui_.card(r);
+    TextStyle t;
+    t.size = 12.5f;
+    t.weight = 600;
+    t.color = theme::kDim;
+    g_.text(title, {r.x + 14.0f, r.y + 10.0f, r.w - 110.0f, 22.0f}, t);
+    const Telemetry::Stat st = telemetry_.stat(main, win);
+    TextStyle v;
+    v.face = Face::Heading;
+    v.size = 24.0f;
+    v.weight = 600;
+    v.color = mainColor == theme::kAccent ? theme::kAccent : theme::kText;
+    v.align = Align::Right;
+    TextStyle u;
+    u.size = 11.5f;
+    u.color = theme::kDim;
+    const float uw = g_.measure(unit, u) + 4.0f;
+    g_.text(fmt(step >= 10.0f ? "%.0f" : "%.1f", st.cur), {r.right() - 140.0f - uw, r.y + 6.0f, 126.0f, 30.0f}, v);
+    g_.text(unit, {r.right() - 12.0f - uw, r.y + 14.0f, uw, 18.0f}, u);
+
+    const std::vector<float> a = telemetry_.values(main, win);
+    const std::vector<float> b = second ? telemetry_.values(second, win) : std::vector<float>();
+    float mx = 0.0f;
+    for (float x : a) mx = std::max(mx, x);
+    for (float x : b) mx = std::max(mx, x);
+    float budgetV = 0.0f;
+    if (budget) {
+        const Telemetry::Stat bs = telemetry_.stat(budget, win);
+        budgetV = bs.cur;
+        mx = std::max(mx, budgetV);
     }
-    const RectF img{area.x + (area.w - iw) * 0.5f, area.y + (area.h - ih) * 0.5f, iw, ih};
-    const float sc = g_.scale();
-    app_.setPreviewSize(std::min(960, static_cast<int>(iw * sc)), std::min(540, static_cast<int>(ih * sc)));
-    const PreviewFrame& f = app_.previewFrame();
-    if (running && !f.image.empty()) {
-        g_.image(f.image, img);
-        float bw = 0;
-        if (f.generated)
-            ui_.badge(img.x + 10.0f, img.y + 10.0f,
-                      "ÜRETİLMİŞ KARE " + std::to_string(f.subIndex) + "/" + std::to_string(f.multiplier),
-                      theme::kAccent, theme::kWhite, &bw);
-        else
-            ui_.badge(img.x + 10.0f, img.y + 10.0f, "GERÇEK KARE #" + std::to_string(f.realIndex), 0x1E8C50,
-                      theme::kWhite, &bw);
-        TextStyle q;
-        q.size = 12.0f;
-        q.color = theme::kText;
-        q.align = Align::Right;
-        g_.fillRound({img.right() - 130.0f, img.y + 10.0f, 120.0f, 20.0f}, 3.0f, 0x000000, 0.55f);
-        g_.text("kuyruk " + std::to_string(demo.queued()), {img.right() - 126.0f, img.y + 10.0f, 108.0f, 20.0f}, q);
-    } else {
-        TextStyle m;
-        m.size = 14.0f;
-        m.color = theme::kMuted;
-        m.align = Align::Center;
-        g_.text(running ? txt::kKarelerHazirlaniyor : "Demo çalışmıyor", {area.x, area.y + area.h * 0.5f - 46.0f, area.w, 24.0f},
-                m);
-        if (!running && ui_.button("demo.startc", {area.x + area.w * 0.5f - 110.0f, area.y + area.h * 0.5f - 8.0f, 220.0f,
-                                                   44.0f},
-                                   "DEMOYU BAŞLAT", ButtonKind::Primary, icons::kPlay, !app_.liveRunning()))
-            app_.toggleDemo();
+    const float top = niceMax(std::max(mx, step * 0.5f), step);
+    const RectF area{r.x + 40.0f, r.y + 44.0f, r.w - 52.0f, r.h - 44.0f - 60.0f};
+    TextStyle ax;
+    ax.size = 10.5f;
+    ax.color = theme::kMuted;
+    ax.align = Align::Right;
+    for (int i = 0; i <= 2; ++i) {
+        const float yy = area.bottom() - area.h * i / 2.0f;
+        g_.line(area.x, yy, area.right(), yy, theme::kBorder, 1.0f, i == 0 ? 1.0f : 0.6f);
+        g_.text(fmt("%.0f", top * i / 2.0f), {r.x + 2.0f, yy - 8.0f, 32.0f, 16.0f}, ax);
     }
-    // Controls under the preview
-    const float cy = area.bottom() + 16.0f;
-    if (ui_.button("demo.toggle", {prev.x + 18.0f, cy, 150.0f, 40.0f}, running ? "Durdur" : "Başlat",
-                   running ? ButtonKind::Secondary : ButtonKind::Primary, running ? icons::kStop : icons::kPlay,
-                   running || !app_.liveRunning()))
-        app_.toggleDemo();
-    if (ui_.button("demo.pause", {prev.x + 178.0f, cy, 130.0f, 40.0f}, app_.paused() ? "Devam" : "Duraklat",
-                   ButtonKind::Secondary, app_.paused() ? icons::kPlay : icons::kPause, running))
-        app_.togglePause();
+    if (budgetV > 0.0f) {
+        const float yy = area.bottom() - area.h * budgetV / top;
+        g_.line(area.x, yy, area.right(), yy, theme::kWarn, 1.0f, 0.75f);
+    }
+    const int cap = win > 0 ? static_cast<int>(win) : std::max(2, static_cast<int>(a.size()));
+    g_.pushClip(area.inset(-2.0f));
+    if (!b.empty()) g_.chart(b, cap, area, top, second == &TelemetrySample::worstMs ? theme::kWarn : 0x8A8A8A, 1.5f, false);
+    g_.chart(a, cap, area, top, mainColor, 2.0f, true);
+    g_.popClip();
+    // Legend of the extra lines, then min / avg / max of the main line.
+    TextStyle lg;
+    lg.size = 11.0f;
+    lg.color = theme::kDim;
+    const std::string extra = second == &TelemetrySample::worstMs   ? "en uzun aralık"
+                              : second == &TelemetrySample::displayMs ? "ekrana çıkış"
+                              : budget                                ? "bütçe (oyunun kare süresi)"
+                                                                      : "";
+    if (!extra.empty()) {
+        const Rgb ec = second == &TelemetrySample::worstMs || budget ? theme::kWarn : 0x8A8A8A;
+        g_.fillRound({r.x + 14.0f, r.bottom() - 47.0f, 10.0f, 3.0f}, 1.5f, ec);
+        g_.text(extra, {r.x + 30.0f, r.bottom() - 56.0f, r.w - 44.0f, 20.0f}, lg);
+    }
+    g_.fill({r.x + 1.0f, r.bottom() - 32.0f, r.w - 2.0f, 1.0f}, theme::kBorder);
+    TextStyle f;
+    f.size = 11.5f;
+    f.color = theme::kMuted;
+    const char* nf = step >= 10.0f ? "%.0f" : "%.1f";
+    g_.text("min " + fmt(nf, st.min) + "    ort " + fmt(nf, st.avg) + "    maks " + fmt(nf, st.max),
+            {r.x + 14.0f, r.bottom() - 31.0f, r.w - 28.0f, 30.0f}, f);
+}
+
+float MainWindow::pageTelemetry(const RectF& r) {
+    pageTitle(r, "Telemetri",
+              "Oyun modu ölçümleri: saniyede bir örnek, son bir saat. Grafikler ve tablo seçili zaman aralığını gösterir.");
+    float y = r.y + 78.0f;
+#if defined(GARLYFG_HAS_LIVE)
+    if (telemetry_.empty()) {
+        const RectF c{r.x, y, r.w, 280.0f};
+        ui_.card(c);
+        g_.fillRound({c.x + c.w * 0.5f - 34.0f, c.y + 40.0f, 68.0f, 68.0f}, 34.0f, theme::kAccent, 0.12f);
+        g_.icon(icons::kDemo, {c.x + c.w * 0.5f - 34.0f, c.y + 40.0f, 68.0f, 68.0f}, 28.0f, theme::kAccent);
+        TextStyle h;
+        h.face = Face::Heading;
+        h.size = 18.0f;
+        h.weight = 600;
+        h.align = Align::Center;
+        g_.text("Henüz ölçüm yok", {c.x, c.y + 124.0f, c.w, 28.0f}, h);
+        TextStyle d;
+        d.size = 13.0f;
+        d.color = theme::kDim;
+        d.align = Align::Center;
+        g_.text("Oyun modu çalışınca FPS, kare süresi, GPU iş yükü, gecikme ve present süresi saniyede bir kaydedilir.",
+                {c.x + 20.0f, c.y + 154.0f, c.w - 40.0f, 22.0f}, d);
+        if (ui_.button("tel.go", {c.x + c.w * 0.5f - 110.0f, c.y + 196.0f, 220.0f, 42.0f}, "Oyun Modu'na git",
+                       ButtonKind::Primary, icons::kGame))
+            setPage(Page::Game);
+        return c.bottom();
+    }
+    const double win = kRanges[telemetryRange_];
+    const bool live = app_.liveRunning();
+
+    // Toolbar: game, mode, session time, range, export, reset.
+    const RectF tb{r.x, y, r.w, 66.0f};
+    ui_.card(tb);
+    const float pulse = live ? 0.55f + 0.45f * static_cast<float>(std::sin(nowSeconds() * 4.0)) : 1.0f;
+    g_.circle(tb.x + 22.0f, tb.y + 24.0f, 5.0f, live ? theme::kAccent : theme::kMuted, pulse);
+    TextStyle gn;
+    gn.face = Face::Heading;
+    gn.size = 16.0f;
+    gn.weight = 600;
+    const float rightW = 600.0f;
+    g_.text(telemetry_.game(), {tb.x + 36.0f, tb.y + 10.0f, tb.w - rightW - 50.0f, 26.0f}, gn);
+    TextStyle md;
+    md.size = 12.0f;
+    md.color = theme::kDim;
+    g_.text((live ? std::string("Çalışıyor · ") : std::string("Durdu · ")) + telemetry_.mode(),
+            {tb.x + 36.0f, tb.y + 36.0f, tb.w - rightW - 50.0f, 20.0f}, md);
+    float x = tb.right() - 16.0f;
+    x -= 92.0f;
+    if (ui_.button("tel.reset", {x, tb.y + 16.0f, 92.0f, 34.0f}, "Sıfırla", ButtonKind::Ghost, icons::kDelete)) {
+        telemetry_.reset();
+        app_.log("Telemetri sıfırlandı.");
+        return y;
+    }
+    x -= 108.0f;
+    if (ui_.button("tel.csv", {x, tb.y + 16.0f, 100.0f, 34.0f}, "CSV", ButtonKind::Secondary, icons::kDownload)) {
+        const std::string dir = diag::dataDir() + "/telemetri";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::time_t now = std::time(nullptr);
+        char name[64];
+        std::strftime(name, sizeof(name), "telemetri_%Y%m%d_%H%M%S.csv", std::localtime(&now));
+        const std::string path = dir + "/" + name;
+        if (telemetry_.exportCsv(path)) {
+            app_.log("Telemetri kaydedildi: " + path);
+            openPath(dir);
+        } else {
+            app_.log("HATA: telemetri yazılamadı: " + path);
+        }
+    }
+    const std::vector<std::string> ranges = {"1 dk", "5 dk", "30 dk", "Tümü"};
+    const float sw = ui_.segmentedWidth(ranges);
+    x -= sw + 12.0f;
+    telemetryRange_ = ui_.segmented("tel.range", {x, tb.y + 16.0f, sw, 34.0f}, ranges, telemetryRange_);
+    TextStyle clk;
+    clk.face = Face::Heading;
+    clk.size = 20.0f;
+    clk.weight = 600;
+    clk.align = Align::Right;
+    g_.text(clock(telemetry_.sessionSeconds()), {x - 150.0f, tb.y + 10.0f, 130.0f, 28.0f}, clk);
+    TextStyle cl = caps();
+    cl.align = Align::Right;
+    g_.text("OTURUM", {x - 150.0f, tb.y + 38.0f, 130.0f, 16.0f}, cl);
+    y = tb.bottom() + 16.0f;
+
+    // Chart grid (3 x 2) and the sensor table.
+    const float sideW = 380.0f, gap = 14.0f;
+    const float gridW = r.w - sideW - 16.0f;
+    const float cw = (gridW - 2 * gap) / 3.0f, ch = 222.0f;
+    telemetryCard({r.x, y, cw, ch}, "Çıkış FPS", "FPS", &TelemetrySample::outFps, nullptr, theme::kAccent, 40.0f);
+    telemetryCard({r.x + cw + gap, y, cw, ch}, "Oyun FPS", "FPS", &TelemetrySample::realFps, nullptr, 0x9C9C9C, 20.0f);
+    telemetryCard({r.x + 2 * (cw + gap), y, cw, ch}, "Kare süresi", "ms", &TelemetrySample::frameMs,
+                  &TelemetrySample::worstMs, theme::kAccent, 4.0f);
+    const float y2 = y + ch + gap;
+    telemetryCard({r.x, y2, cw, ch}, "GPU iş yükü", "ms", &TelemetrySample::workMs, nullptr, theme::kAccent, 4.0f,
+                  &TelemetrySample::budgetMs);
+    telemetryCard({r.x + cw + gap, y2, cw, ch}, "Gecikme", "ms", &TelemetrySample::latencyMs, &TelemetrySample::displayMs,
+                  theme::kAccent, 8.0f);
+    telemetryCard({r.x + 2 * (cw + gap), y2, cw, ch}, "Present", "ms", &TelemetrySample::presentMs, nullptr,
+                  theme::kAccent, 2.0f);
+
+    const RectF tbl{r.right() - sideW, y, sideW, 2 * ch + gap};
+    ui_.card(tbl, "Sensörler", icons::kDemo);
     {
-        const app::Option& o = app_.options()[app::kSlowmo];
-        TextStyle t;
-        t.size = 12.5f;
-        t.color = theme::kDim;
-        t.align = Align::Right;
-        const float sw = ui_.segmentedWidth(o.values);
-        g_.text("Ağır çekim", {prev.right() - 18.0f - sw - 110.0f, cy, 100.0f, 40.0f}, t);
-        const int next = ui_.segmented("demo.slowmo", {prev.right() - 18.0f - sw, cy + 3.0f, sw, 34.0f}, o.values, o.index);
-        if (next != o.index) app_.setOption(app::kSlowmo, next);
+        const float c0 = tbl.x + 16.0f, cN = tbl.right() - 16.0f;
+        const float colW = 54.0f;
+        const float cx[4] = {cN - 3 * colW - 8.0f, cN - 2 * colW, cN - colW, cN};
+        float ty = tbl.y + 46.0f;
+        TextStyle hd = caps();
+        hd.align = Align::Right;
+        const char* heads[4] = {"ŞİMDİ", "MİN", "ORT", "MAKS"};
+        g_.text("ÖLÇÜM", {c0, ty, 120.0f, 18.0f}, caps());
+        for (int i = 0; i < 4; ++i) g_.text(heads[i], {cx[i] - colW, ty, colW, 18.0f}, hd);
+        ty += 24.0f;
+        g_.fill({tbl.x + 8.0f, ty - 3.0f, tbl.w - 16.0f, 1.0f}, theme::kBorder);
+        struct Row {
+            const char* group;
+            const char* name;
+            Telemetry::Field f;
+            const char* fmt;
+        };
+        const Row rows[] = {
+            {"KARE HIZI", "Çıkış FPS", &TelemetrySample::outFps, "%.1f"},
+            {nullptr, "Gerçek FPS", &TelemetrySample::realFps, "%.1f"},
+            {nullptr, "Kare oranı", &TelemetrySample::ratio, "%.2f"},
+            {"GECİKME (MS)", "Gerçek kare → sunum", &TelemetrySample::latencyMs, "%.1f"},
+            {nullptr, "Ekrana çıkış", &TelemetrySample::displayMs, "%.1f"},
+            {nullptr, "Present", &TelemetrySample::presentMs, "%.2f"},
+            {"GPU (MS)", "Hareket tahmini", &TelemetrySample::motionMs, "%.2f"},
+            {nullptr, "Ara kare", &TelemetrySample::interpMs, "%.2f"},
+            {nullptr, "İş yükü / gerçek kare", &TelemetrySample::workMs, "%.2f"},
+            {"DİĞER", "En uzun aralık (ms)", &TelemetrySample::worstMs, "%.1f"},
+            {nullptr, "Düzensiz aralık / sn", &TelemetrySample::uneven, "%.0f"},
+            {nullptr, "VRAM (MB)", &TelemetrySample::vramMb, "%.0f"},
+        };
+        TextStyle nm;
+        nm.size = 12.5f;
+        TextStyle vl = nm;
+        vl.align = Align::Right;
+        vl.color = theme::kDim;
+        int stripe = 0;
+        for (const Row& row : rows) {
+            if (row.group) {
+                TextStyle g = caps();
+                g.color = theme::kAccent;
+                g_.text(row.group, {c0, ty + 4.0f, 200.0f, 18.0f}, g);
+                ty += 24.0f;
+            }
+            if (stripe++ % 2) g_.fill({tbl.x + 8.0f, ty, tbl.w - 16.0f, 24.0f}, 0xFFFFFF, 0.018f);
+            const Telemetry::Stat s = telemetry_.stat(row.f, win);
+            g_.text(row.name, {c0, ty, cx[0] - colW - c0 - 4.0f, 24.0f}, nm);
+            const float vals[4] = {s.cur, s.min, s.avg, s.max};
+            for (int i = 0; i < 4; ++i) {
+                TextStyle vs = vl;
+                if (i == 0) {
+                    vs.color = row.f == &TelemetrySample::outFps ? theme::kAccent : theme::kWhite;
+                    vs.weight = 600;
+                }
+                g_.text(fmt(row.fmt, vals[i]), {cx[i] - colW - 4.0f, ty, colW + 4.0f, 24.0f}, vs);
+            }
+            ty += 24.0f;
+        }
     }
+    y = y2 + ch + 16.0f;
 
-    // Statistics + history under the preview
-    const DemoStats st = demo.stats();
-    float y = prev.bottom() + kGap;
-    const double budget = 1000.0 / cfg.baseFps;
-    const float statW = (leftW - 16.0f) * 0.5f;
-    const RectF sc1{r.x, y, statW, 296.0f};
-    ui_.card(sc1, "Performans", icons::kSpeed);
-    float yy = sc1.y + 50.0f;
-    const float kx = sc1.x + 18.0f, kw = sc1.w - 36.0f;
-    const char* unit = st.gpuTimes ? " ms (GPU)" : " ms";
-    kv(kx, yy, kw, "Backend", st.backendName.empty() ? "-" : st.backendName, theme::kAccent);
-    kv(kx, yy, kw, "Cihaz", st.deviceName.empty() ? "-" : st.deviceName);
-    kv(kx, yy, kw, "Hedef", fmt("%.0f", cfg.baseFps) + " → " + fmt("%.0f", cfg.baseFps * cfg.settings.multiplier) +
-                               " FPS (" + std::to_string(cfg.settings.multiplier) + "x)");
-    kv(kx, yy, kw, "Hareket", fmt("%.2f", st.motionMs) + unit);
-    kv(kx, yy, kw, "Ara kare", fmt("%.2f", st.genMsPerFrame) + unit + " / kare");
-    kv(kx, yy, kw, "Toplam", fmt("%.2f", st.submitMs) + " ms (okuma " + fmt("%.2f", st.readbackMs) + ")");
-    kv(kx, yy, kw, "Efektif FPS", running ? fmt("%.1f", app_.effectiveFps()) : std::string("-"), theme::kAccent);
-    kv(kx, yy, kw, "Sahne", "kesme " + std::to_string(st.sceneCuts) + " · tutarsız " + fmt("%.0f%%", st.inconsistent * 100.0));
-    const float frac = static_cast<float>(st.submitMs / budget);
-    TextStyle bl;
-    bl.size = 13.0f;
-    bl.color = theme::kMuted;
-    g_.text("Bütçe", {kx, yy + 4.0f, 150.0f, 20.0f}, bl);
-    ui_.gauge({kx + 150.0f, yy + 10.0f, kw - 240.0f, 8.0f}, frac,
-              frac < 0.8f ? theme::kGood : (frac < 1.0f ? theme::kWarn : theme::kBad));
-    TextStyle bv;
-    bv.size = 12.5f;
-    bv.color = theme::kDim;
-    bv.align = Align::Right;
-    g_.text(fmt("%.0f%%", frac * 100.0) + fmt(" / %.1f ms", budget), {kx + kw - 86.0f, yy + 4.0f, 86.0f, 20.0f}, bv);
-
-    std::deque<float> hist;
-    for (float v : app_.demoHistory()) hist.push_back(v);
-    float hm = static_cast<float>(budget);
-    for (float v : hist) hm = std::max(hm, v);
-    hm = std::min(hm, static_cast<float>(budget) * 3.0f);  // start-up spikes do not flatten the graph
-    graph({r.x + statW + 16.0f, y, statW, 296.0f}, "Süre geçmişi", {&hist}, {theme::kAccent}, {"Toplam"},
-          niceMax(hm, 8.0f), "ms", static_cast<float>(budget));
-    const float leftBottom = y + 296.0f;
-
-    // Right column: demo settings and tests
-    const RectF rs{r.right() - rightW, y0, rightW, 0};
-    const std::vector<std::pair<const char*, int>> demoOpts = {
-        {"SAHNE", app::kScene}, {"TEMEL FPS", app::kFps}, {"ÇÖZÜNÜRLÜK", app::kRes}, {"ÇARPAN", app::kMultiplier},
-        {"KALİTE", app::kQuality}};
-    const float dsH = 52.0f + 62.0f * demoOpts.size() + 6.0f;
-    ui_.card({rs.x, rs.y, rightW, dsH}, "Demo ayarları", icons::kSettings);
-    float dy = rs.y + 52.0f;
-    for (const auto& [label, opt] : demoOpts) {
-        g_.text(label, {rs.x + 18.0f, dy, rightW - 36.0f, 16.0f}, caps());
-        const RectF ctl{rs.x + 18.0f, dy + 20.0f, rightW - 36.0f, 34.0f};
-        const app::Option& o = app_.options()[opt];
-        int next = o.index;
-        if (o.values.size() <= 5 && ui_.segmentedWidth(o.values) <= ctl.w)
-            next = ui_.segmented(std::string("demo.") + app::kOptKeys[opt], ctl, o.values, o.index);
-        else
-            next = ui_.combo(std::string("demo.") + app::kOptKeys[opt], ctl, o.values, o.index);
-        if (next != o.index) app_.setOption(opt, next);
-        dy += 62.0f;
+    // Output FPS distribution + session timeline.
+    const float dw = (r.w - 16.0f) * 0.42f;
+    const RectF dc{r.x, y, dw, 200.0f};
+    ui_.card(dc, "Çıkış FPS dağılımı", icons::kChart);
+    {
+        const std::vector<float> v = telemetry_.values(&TelemetrySample::outFps, win);
+        const float lo = v.empty() ? 0.0f : *std::min_element(v.begin(), v.end());
+        const float hi = v.empty() ? 1.0f : *std::max_element(v.begin(), v.end());
+        const int nb = 24;
+        std::vector<int> bins(nb, 0);
+        const float span = std::max(1.0f, hi - lo);
+        for (float x0 : v) bins[std::min(nb - 1, static_cast<int>((x0 - lo) / span * nb))]++;
+        const int peak = std::max(1, *std::max_element(bins.begin(), bins.end()));
+        const float med = percentile(v, 0.5);
+        const RectF ha{dc.x + 16.0f, dc.y + 46.0f, dc.w * 0.58f, dc.h - 46.0f - 34.0f};
+        const float bw = ha.w / nb;
+        for (int i = 0; i < nb; ++i) {
+            const float h = ha.h * bins[i] / peak;
+            const float mid = lo + span * (i + 0.5f) / nb;
+            const bool isMed = std::fabs(mid - med) <= span / nb * 0.5f;
+            g_.fillRound({ha.x + i * bw + 1.0f, ha.bottom() - h, bw - 2.0f, h}, 1.5f,
+                         isMed ? theme::kAccent : (mid < percentile(v, 0.05) ? theme::kWarn : 0x5A5A5A));
+        }
+        TextStyle ax;
+        ax.size = 10.5f;
+        ax.color = theme::kMuted;
+        g_.text(fmt("%.0f", lo), {ha.x, ha.bottom() + 4.0f, 60.0f, 16.0f}, ax);
+        ax.align = Align::Right;
+        g_.text(fmt("%.0f FPS", hi), {ha.right() - 80.0f, ha.bottom() + 4.0f, 80.0f, 16.0f}, ax);
+        const float sx = ha.right() + 20.0f;
+        const struct {
+            const char* label;
+            float value;
+        } ps[] = {{"MEDYAN", med}, {"%5 DÜŞÜK", percentile(v, 0.05)}, {"%1 DÜŞÜK", percentile(v, 0.01)}};
+        float sy = dc.y + 46.0f;
+        for (const auto& p : ps) {
+            g_.text(p.label, {sx, sy, dc.right() - sx - 12.0f, 16.0f}, caps());
+            TextStyle pv;
+            pv.face = Face::Heading;
+            pv.size = 19.0f;
+            pv.weight = 600;
+            g_.text(fmt("%.0f", p.value), {sx, sy + 15.0f, dc.right() - sx - 12.0f, 26.0f}, pv);
+            sy += 44.0f;
+        }
     }
-    const RectF tc{rs.x, rs.y + dsH + kGap, rightW, 232.0f};
-    ui_.card(tc, "Testler", icons::kChart);
-    const bool busy = app_.taskRunning();
-    TextStyle td;
-    td.size = 12.5f;
-    td.color = theme::kDim;
-    td.wrap = true;
-    td.vcenter = false;
-    if (ui_.button("test.bench", {tc.x + 18.0f, tc.y + 50.0f, tc.w - 36.0f, 40.0f}, "Benchmark", ButtonKind::Secondary,
-                   icons::kSpeed, !busy))
-        app_.runBenchmark();
-    g_.text("1920×1080'de 2x / 3x / 4x hareket ve ara kare süreleri, en yüksek FPS.",
-            {tc.x + 18.0f, tc.y + 96.0f, tc.w - 36.0f, 36.0f}, td);
-    if (ui_.button("test.quality", {tc.x + 18.0f, tc.y + 136.0f, tc.w - 36.0f, 40.0f}, "Kalite testi",
-                   ButtonKind::Secondary, icons::kCheck, !busy))
-        app_.runQuality();
-    g_.text(busy ? "Test çalışıyor…" : "Seçili sahnede PSNR / SSIM; naif karışımla karşılaştırma.",
-            {tc.x + 18.0f, tc.y + 182.0f, tc.w - 36.0f, 36.0f}, td);
-    if (busy) {
-        TextStyle b = td;
-        b.color = theme::kWarn;
-        g_.text("Test çalışıyor…", {tc.x + 18.0f, tc.y + 182.0f, tc.w - 36.0f, 36.0f}, b);
+    const RectF sc{dc.right() + 16.0f, y, r.w - dw - 16.0f, 200.0f};
+    ui_.card(sc, "Oturum", icons::kLog);
+    {
+        // Timeline of the last hour of samples: game mode sessions + events.
+        const auto& smp = telemetry_.samples();
+        const double t0 = smp.front().t, t1 = std::max(smp.back().t, t0 + 1.0);
+        const RectF tl{sc.x + 16.0f, sc.y + 50.0f, sc.w - 32.0f, 26.0f};
+        g_.fillRound(tl, 4.0f, theme::kInput);
+        for (const auto& s : telemetry_.sessions()) {
+            const float a = tl.x + tl.w * static_cast<float>((std::max(s.start, t0) - t0) / (t1 - t0));
+            const float b = tl.x + tl.w * static_cast<float>((s.end - t0) / (t1 - t0));
+            g_.fillRound({a, tl.y, std::max(3.0f, b - a), tl.h}, 4.0f, theme::kAccent, 0.85f);
+        }
+        for (const auto& e : telemetry_.events()) {
+            if (e.t < t0 || e.kind == 0) continue;
+            const float ex = tl.x + tl.w * static_cast<float>((e.t - t0) / (t1 - t0));
+            g_.fill({ex - 1.0f, tl.y - 3.0f, 2.0f, tl.h + 6.0f},
+                    e.kind == 1 ? theme::kWarn : (e.kind == 3 ? theme::kBad : theme::kWhite));
+        }
+        TextStyle ax;
+        ax.size = 10.5f;
+        ax.color = theme::kMuted;
+        g_.text("-" + clock(t1 - t0), {tl.x, tl.bottom() + 4.0f, 100.0f, 16.0f}, ax);
+        ax.align = Align::Right;
+        g_.text("şimdi", {tl.right() - 60.0f, tl.bottom() + 4.0f, 60.0f, 16.0f}, ax);
+        // Totals and the last events.
+        float ey = tl.bottom() + 28.0f;
+        TextStyle tt;
+        tt.size = 12.5f;
+        tt.color = theme::kDim;
+        g_.text(std::to_string(telemetry_.realFrames()) + " gerçek · " + std::to_string(telemetry_.generatedFrames()) +
+                    " üretilmiş · " + std::to_string(telemetry_.droppedCaptures()) + " atlanan kare",
+                {sc.x + 16.0f, ey, sc.w - 32.0f, 20.0f}, tt);
+        ey += 26.0f;
+        const auto& ev = telemetry_.events();
+        TextStyle et;
+        et.size = 12.0f;
+        TextStyle tm;
+        tm.size = 11.5f;
+        tm.color = theme::kMuted;
+        tm.align = Align::Right;
+        for (size_t i = ev.size(), shown = 0; i-- > 0 && shown < 3; ++shown) {
+            const Rgb c = ev[i].kind == 1 ? theme::kWarn : ev[i].kind == 3 ? theme::kBad : ev[i].kind == 0 ? theme::kAccent
+                                                                                                         : theme::kDim;
+            g_.circle(sc.x + 21.0f, ey + 10.0f, 3.5f, c);
+            g_.text(ev[i].text, {sc.x + 32.0f, ey, sc.w - 160.0f, 20.0f}, et);
+            g_.text("-" + clock(t1 - ev[i].t), {sc.right() - 120.0f, ey, 104.0f, 20.0f}, tm);
+            ey += 21.0f;
+        }
     }
-    return std::max(leftBottom, tc.bottom());
+    return dc.bottom();
+#else
+    return y;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -727,51 +1147,168 @@ float MainWindow::pageDemo(const RectF& r) {
 // ---------------------------------------------------------------------------------------------------------------
 
 float MainWindow::pageSystem(const RectF& r) {
-    pageTitle(r, "Sistem", "Ekran kartları ve GarlyFG için önerilen Windows / sürücü ayarları.");
+    pageTitle(r, "Sistem", "Bilgisayarın parçaları, GarlyFG için önerilen Windows / sürücü ayarları ve tanı araçları.");
+    if (!inventoryRead_) {
+        inventory_ = app::querySystemInventory();
+        inventoryRead_ = true;
+    }
+    const app::SystemInventory& inv = inventory_;
     float y = r.y + 78.0f;
     TextStyle sec;
     sec.face = Face::Heading;
     sec.size = 15.0f;
     sec.weight = 600;
-    g_.text("Ekran kartları", {r.x, y, r.w, 22.0f}, sec);
-    y += 32.0f;
-    const auto& ads = app_.adapters();
-    if (ads.empty()) {
-        TextStyle t;
-        t.color = theme::kDim;
-        g_.text(txt::kDxgiAdaptoruYokCpu, {r.x, y, r.w, 22.0f}, t);
-        y += 34.0f;
+    g_.text("Donanım", {r.x, y, r.w, 26.0f}, sec);
+    if (ui_.button("sys.inv", {r.right() - 96.0f, y - 2.0f, 96.0f, 30.0f}, "Yenile", ButtonKind::Ghost, icons::kRefresh)) {
+        inventory_ = app::querySystemInventory();
+        app_.log("Sistem bilgileri yenilendi.");
     }
-    const float cw = (r.w - 16.0f) * 0.5f;
-    for (size_t i = 0; i < ads.size(); ++i) {
-        const auto& a = ads[i];
-        const RectF c{r.x + (i % 2) * (cw + 16.0f), y + (i / 2) * 108.0f, cw, 94.0f};
-        ui_.card(c);
-        g_.fillRound({c.x + 16.0f, c.y + 18.0f, 52.0f, 52.0f}, 6.0f, theme::kAccent, 0.12f);
-        g_.icon(icons::kGpu, {c.x + 16.0f, c.y + 18.0f, 52.0f, 52.0f}, 22.0f, theme::kAccent);
-        TextStyle n;
-        n.size = 15.0f;
-        n.weight = 600;
-        g_.text(a.name, {c.x + 84.0f, c.y + 16.0f, c.w - 230.0f, 24.0f}, n);
-        TextStyle d;
-        d.size = 12.5f;
-        d.color = theme::kDim;
-        g_.text("#" + std::to_string(a.index) + " · " + a.vendorName + " · " + app::formatBytes(a.dedicatedVideoMemory) +
-                    " · FL " + (a.maxFeatureLevel.empty() ? std::string("?") : a.maxFeatureLevel),
-                {c.x + 84.0f, c.y + 42.0f, c.w - 100.0f, 20.0f}, d);
-        float bw = 0;
-        if (a.computeCapable)
-            ui_.badge(c.right() - 140.0f, c.y + 18.0f, "DX11 COMPUTE", 0x0E3A24, theme::kGood, &bw);
-        else
-            ui_.badge(c.right() - 110.0f, c.y + 18.0f, "UYUMSUZ", 0x3A0A12, theme::kBad, &bw);
-        if (i == 0) {
-            TextStyle p;
-            p.size = 11.5f;
-            p.color = theme::kMuted;
-            g_.text("Otomatik seçimde Frame Gen bu kartta çalışır", {c.x + 84.0f, c.y + 64.0f, c.w - 100.0f, 18.0f}, p);
+    y += 38.0f;
+
+    struct HwCard {
+        wchar_t icon;
+        std::string category, title, badge;
+        Rgb badgeColor = theme::kGood;
+        std::vector<std::pair<std::string, std::string>> props;
+    };
+    std::vector<HwCard> cards;
+    auto gb = [](uint64_t b) {
+        return b >= (1ull << 40) ? fmt("%.2f TB", static_cast<double>(b) / static_cast<double>(1ull << 40))
+                                 : app::formatBytes(b);
+    };
+    {
+        HwCard c{icons::kCpu, "İŞLEMCİ", inv.cpu.name.empty() ? std::string("?") : inv.cpu.name, "", theme::kGood, {}};
+        const std::string vendor = inv.cpu.vendor == "AuthenticAMD" ? "AMD"
+                                   : inv.cpu.vendor == "GenuineIntel" ? "Intel" : inv.cpu.vendor;
+        c.props.push_back({"Çekirdek / iş parçacığı", std::to_string(inv.cpu.cores) + " / " + std::to_string(inv.cpu.threads)});
+        if (inv.cpu.mhz > 0) c.props.push_back({"Temel hız", std::to_string(inv.cpu.mhz) + " MHz"});
+        if (!vendor.empty()) c.props.push_back({"Üretici", vendor});
+        cards.push_back(c);
+    }
+    for (size_t i = 0; i < inv.gpus.size(); ++i) {
+        const auto& g = inv.gpus[i];
+        HwCard c{icons::kGraphicsCard, inv.gpus.size() > 1 ? "EKRAN KARTI " + std::to_string(i + 1) : "EKRAN KARTI", g.name,
+                 "", theme::kGood, {}};
+        c.props.push_back({"Video belleği", g.vram ? gb(g.vram) : std::string("paylaşımlı")});
+        if (!g.driver.empty()) c.props.push_back({"Sürücü", g.driver});
+        for (const auto& a : app_.adapters())
+            if (a.name == g.name) {
+                c.badge = a.computeCapable ? "FRAME GEN UYUMLU" : "UYUMSUZ";
+                c.badgeColor = a.computeCapable ? theme::kGood : theme::kBad;
+                c.props.push_back({"DirectX", "Feature Level " + (a.maxFeatureLevel.empty() ? std::string("?") : a.maxFeatureLevel)});
+            }
+        if (!g.vendor.empty()) c.props.push_back({"Üretici", g.vendor});
+        cards.push_back(c);
+    }
+    {
+        const auto& m = inv.memory;
+        std::string title = gb(m.total);
+        if (!m.modules.empty()) {
+            uint64_t sum = 0;
+            for (const auto& mod : m.modules) sum += mod.size;
+            title = gb(sum);
+            if (!m.modules[0].type.empty()) title += " " + m.modules[0].type;
+            const int sp = m.modules[0].configured > 0 ? m.modules[0].configured : m.modules[0].speed;
+            if (sp > 0) title += " · " + std::to_string(sp) + " MT/s";
         }
+        HwCard c{icons::kMemory, "BELLEK", title, "", theme::kGood, {}};
+        if (m.total) {
+            const uint64_t used = m.total - m.available;
+            c.props.push_back({"Kullanılan", gb(used) + " / " + gb(m.total) +
+                                                 fmt(" (%%%.0f)", 100.0 * static_cast<double>(used) / static_cast<double>(m.total))});
+        }
+        for (const auto& mod : m.modules) {
+            std::string v = gb(mod.size);
+            if (!mod.maker.empty() && mod.maker != "Unknown") v += " · " + mod.maker;
+            if (!mod.part.empty()) v += " " + mod.part;
+            if (mod.speed > 0) v += " · " + std::to_string(mod.speed) + " MT/s";
+            c.props.push_back({mod.slot.empty() ? std::string("Modül") : mod.slot, v});
+        }
+        cards.push_back(c);
     }
-    y += ((ads.size() + 1) / 2) * 108.0f + 12.0f;
+    {
+        const auto& b = inv.board;
+        HwCard c{icons::kBoard, "ANAKART", b.maker.empty() && b.product.empty() ? std::string("?") : b.maker + " " + b.product,
+                 "", theme::kGood, {}};
+        if (!b.biosVersion.empty()) c.props.push_back({"BIOS", (b.biosVendor.empty() ? "" : b.biosVendor + " ") + b.biosVersion});
+        if (!b.biosDate.empty()) c.props.push_back({"BIOS tarihi", b.biosDate});
+        cards.push_back(c);
+    }
+    {
+        uint64_t total = 0;
+        for (const auto& d : inv.disks) total += d.size;
+        HwCard c{icons::kDisk, "DEPOLAMA",
+                 std::to_string(inv.disks.size()) + " disk · " + gb(total), "", theme::kGood, {}};
+        for (const auto& d : inv.disks) {
+            std::string v = gb(d.size);
+            if (!d.bus.empty()) v += " · " + d.bus;
+            if (d.kind >= 0) v += d.kind ? " SSD" : " HDD";
+            c.props.push_back({d.model.empty() ? std::string("Disk") : d.model, v});
+        }
+        cards.push_back(c);
+    }
+    {
+        HwCard c{icons::kMonitor, inv.monitors.size() > 1 ? "MONİTÖRLER" : "MONİTÖR",
+                 inv.monitors.empty() ? std::string("?") : inv.monitors[0].name, "", theme::kGood, {}};
+        for (const auto& mon : inv.monitors)
+            c.props.push_back({mon.name + (mon.primary ? " (ana)" : ""),
+                               std::to_string(mon.width) + "×" + std::to_string(mon.height) + fmt(" · %.0f Hz", mon.hz)});
+        cards.push_back(c);
+    }
+    {
+        HwCard c{icons::kWindows, "İŞLETİM SİSTEMİ", inv.os.name.empty() ? std::string("Windows") : inv.os.name, "",
+                 theme::kGood, {}};
+        if (!inv.os.version.empty()) c.props.push_back({"Sürüm", inv.os.version});
+        if (!inv.os.build.empty()) c.props.push_back({"Derleme", inv.os.build});
+#if defined(GARLYFG_HAS_LIVE)
+        const SystemHints& h = app_.hints();
+        c.props.push_back({"GPU zamanlama (HAGS)", h.hags < 0 ? "bilinmiyor" : (h.hags ? "açık" : "kapalı")});
+        c.props.push_back({"HDR / VRR", std::string(h.hdr ? "HDR açık" : "HDR kapalı") + (h.tearing ? " · VRR destekli" : "")});
+#endif
+        cards.push_back(c);
+    }
+
+    // Two columns, each card goes into the shorter one.
+    const float colW = (r.w - 16.0f) * 0.5f;
+    float colY[2] = {y, y};
+    TextStyle cat = caps();
+    TextStyle title;
+    title.size = 15.0f;
+    title.weight = 600;
+    TextStyle pk;
+    pk.size = 12.5f;
+    pk.color = theme::kMuted;
+    TextStyle pv;
+    pv.size = 12.5f;
+    for (const HwCard& c : cards) {
+        const int col = colY[1] < colY[0] ? 1 : 0;
+        const float h = 78.0f + c.props.size() * 25.0f + (c.props.empty() ? 0.0f : 10.0f);
+        const RectF cr{r.x + col * (colW + 16.0f), colY[col], colW, h};
+        ui_.card(cr);
+        g_.fillRound({cr.x + 16.0f, cr.y + 16.0f, 46.0f, 46.0f}, 6.0f, theme::kAccent, 0.12f);
+        g_.icon(c.icon, {cr.x + 16.0f, cr.y + 16.0f, 46.0f, 46.0f}, 20.0f, theme::kAccent);
+        g_.text(c.category, {cr.x + 76.0f, cr.y + 16.0f, cr.w - 92.0f, 18.0f}, cat);
+        float bw = 0;
+        if (!c.badge.empty()) {
+            TextStyle bs;
+            bs.size = 11.0f;
+            bs.weight = 700;
+            bw = g_.measure(c.badge, bs) + 14.0f;
+            ui_.badge(cr.right() - bw - 16.0f, cr.y + 14.0f, c.badge, c.badgeColor == theme::kGood ? 0x0E3A24 : 0x3A0A12,
+                      c.badgeColor);
+        }
+        g_.text(c.title, {cr.x + 76.0f, cr.y + 36.0f, cr.w - 92.0f, 24.0f}, title);
+        float py = cr.y + 74.0f;
+        const float keyW = std::min(200.0f, cr.w * 0.42f);
+        for (size_t i = 0; i < c.props.size(); ++i) {
+            if (i == 0) g_.fill({cr.x + 16.0f, py - 6.0f, cr.w - 32.0f, 1.0f}, theme::kBorder);
+            g_.text(c.props[i].first, {cr.x + 18.0f, py, keyW - 8.0f, 24.0f}, pk);
+            g_.text(c.props[i].second, {cr.x + 18.0f + keyW, py, cr.w - keyW - 36.0f, 24.0f}, pv);
+            py += 25.0f;
+        }
+        colY[col] += h + 16.0f;
+    }
+    y = std::max(colY[0], colY[1]) + 6.0f;
 
 #if defined(GARLYFG_HAS_LIVE)
     const SystemHints& h = app_.hints();

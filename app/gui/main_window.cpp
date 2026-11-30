@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "diagnostics.hpp"
+#include "live/counter_renderer.hpp"
 #include "texts.hpp"
 
 namespace gfg::gui {
@@ -22,7 +23,6 @@ namespace {
 constexpr float kHeaderH = 60.0f;
 constexpr float kSidebarW = 228.0f;
 constexpr float kStatusH = 30.0f;
-constexpr size_t kGraphSamples = 240;  // 60 s at 4 samples per second
 constexpr wchar_t kClassName[] = L"GarlyFGMainWindow";
 
 struct PageInfo {
@@ -31,12 +31,43 @@ struct PageInfo {
 };
 constexpr PageInfo kPages[] = {
     {"Oyun Modu", icons::kGame}, {"Ayarlar", icons::kSettings},   {"Profiller", icons::kProfiles},
-    {"Demo ve Test", icons::kDemo}, {"Sistem", icons::kSystem}, {"Günlük", icons::kLog},
+    {"Telemetri", icons::kDemo}, {"Sistem", icons::kSystem}, {"Günlük", icons::kLog},
 };
+
+// Fonts offered for the FPS counter (only the installed ones are listed).
+const wchar_t* const kCounterFonts[] = {L"Bahnschrift", L"Segoe UI", L"Segoe UI Variable Display", L"Cascadia Mono",
+                                        L"Consolas", L"Arial", L"Verdana", L"Tahoma", L"Trebuchet MS", L"Calibri",
+                                        L"Impact", L"Franklin Gothic Medium", L"Lucida Console"};
+
+std::vector<std::string> installedCounterFonts() {
+    std::vector<std::string> out;
+    Microsoft::WRL::ComPtr<IDWriteFactory> dw;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> fc;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dw.GetAddressOf()))) ||
+        FAILED(dw->GetSystemFontCollection(&fc, FALSE)))
+        return {"Bahnschrift", "Segoe UI"};
+    for (const wchar_t* f : kCounterFonts) {
+        UINT32 i = 0;
+        BOOL exists = FALSE;
+        fc->FindFamilyName(f, &i, &exists);
+        if (exists) {
+            const int n = WideCharToMultiByte(CP_UTF8, 0, f, -1, nullptr, 0, nullptr, nullptr);
+            std::string u(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, f, -1, u.data(), n, nullptr, nullptr);
+            out.push_back(u);
+        }
+    }
+    return out;
+}
 
 }  // namespace
 
+MainWindow::~MainWindow() = default;
+
 MainWindow::MainWindow(app::App& app) : app_(app) {
+    counterPreview_ = std::make_unique<live::CounterRenderer>();
+    fonts_ = installedCounterFonts();
     if (app_.consumeFirstRun()) page_ = Page::System;  // first start: setup hints
 #if defined(GARLYFG_HAS_LIVE)
     app_.refreshWindows();
@@ -59,6 +90,10 @@ void MainWindow::setPage(Page p) {
     if (p == Page::Profiles) app_.refreshProfiles();
 #endif
     if (p == Page::Log) ui_.scrollToEnd("scroll.log");
+    if (p == Page::System && !inventoryRead_) {
+        inventory_ = app::querySystemInventory();
+        inventoryRead_ = true;
+    }
 }
 
 void MainWindow::openPath(const std::string& path) {
@@ -178,32 +213,22 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 double MainWindow::nextTimeout() const {
-    // Demo preview on screen: frames at the output rate of the demo. Otherwise a few updates a second for the
-    // numbers (and the app's background work: hotkeys, auto start, test game).
-    if (page_ == Page::Demo && app_.demo().running() && !app_.paused()) {
-        const app::DemoConfig cfg = app_.demo().config();
-        const double interval = app_.slowmoFactor() / (cfg.baseFps * std::max(1, cfg.settings.multiplier));
-        return std::clamp(interval * 0.5, 0.004, 0.016);
-    }
-    if (app_.liveRunning() || app_.taskRunning() || app_.demo().running()) return 0.25;
-    return 0.5;
+    // A few updates a second for the numbers (and the app's background work: hotkeys, auto start, test game).
+    return app_.liveRunning() ? 0.25 : 0.5;
 }
 
 void MainWindow::sample(double now) {
-    if (now - lastSample_ < 0.25) return;
-    lastSample_ = now;
 #if defined(GARLYFG_HAS_LIVE)
     if (!app_.liveRunning()) return;
-    const LiveStats s = app_.liveStats();
-    const double ratio = s.ratio > 0 ? s.ratio : app_.multiplier();
-    auto push = [](std::deque<float>& d, double v) {
-        d.push_back(static_cast<float>(v));
-        while (d.size() > kGraphSamples) d.pop_front();
-    };
-    push(realFps_, s.captureFps);
-    push(outFps_, s.outputFps);
-    push(workMs_, s.motionMs + s.interpMs * std::max(0.0, ratio - 1.0));
-    dirty_ = true;
+    const LiveStats st = app_.liveStats();
+    const size_t before = telemetry_.samples().size();
+    const app::Option& m = app_.options()[app::kMultiplier];
+    const app::Option& q = app_.options()[app::kQuality];
+    telemetry_.update(now, st, st.target.empty() ? app_.liveTitle() : st.target,
+                      m.values[m.index] + " · " + q.values[q.index] + " · " + st.captureApi + " · " + st.device);
+    if (telemetry_.samples().size() != before) dirty_ = true;
+#else
+    (void)now;
 #endif
 }
 
@@ -311,7 +336,7 @@ void MainWindow::frame() {
         case Page::Game: bottom = pageGame(inner); break;
         case Page::Settings: bottom = pageSettings(inner); break;
         case Page::Profiles: bottom = pageProfiles(inner); break;
-        case Page::Demo: bottom = pageDemo(inner); break;
+        case Page::Telemetry: bottom = pageTelemetry(inner); break;
         case Page::System: bottom = pageSystem(inner); break;
         case Page::Log: bottom = pageLog(inner); break;
         default: break;
@@ -365,18 +390,10 @@ void MainWindow::drawHeader(const RectF& r) {
     // State pill on the right.
     std::string state = "BEKLEMEDE";
     Rgb bg = theme::kInput, fg = theme::kDim;
-    if (app_.taskRunning()) {
-        state = "TEST ÇALIŞIYOR";
-        bg = 0x3A2A08;
-        fg = theme::kWarn;
-    } else if (app_.liveRunning()) {
+    if (app_.liveRunning()) {
         state = "OYUN MODU ÇALIŞIYOR";
         bg = theme::kAccent;
         fg = theme::kWhite;
-    } else if (app_.demo().running()) {
-        state = app_.paused() ? "DEMO DURAKLATILDI" : "DEMO ÇALIŞIYOR";
-        bg = 0x0E3A24;
-        fg = theme::kGood;
     }
     TextStyle ps;
     ps.size = 12.0f;
@@ -536,9 +553,9 @@ void MainWindow::kv(float x, float& y, float w, const std::string& key, const st
     y += 26.0f;
 }
 
-void MainWindow::graph(const RectF& r, const std::string& title, const std::vector<const std::deque<float>*>& series,
+void MainWindow::graph(const RectF& r, const std::string& title, const std::vector<std::vector<float>>& series,
                        const std::vector<Rgb>& colors, const std::vector<std::string>& names, float maxValue,
-                       const std::string& unit, float budgetLine) {
+                       const std::string& unit, float budgetLine, int capacity) {
     ui_.card(r, title, icons::kChart);
     // Legend, top right.
     TextStyle lg;
@@ -546,7 +563,7 @@ void MainWindow::graph(const RectF& r, const std::string& title, const std::vect
     lg.color = theme::kDim;
     float lx = r.right() - 16.0f;
     for (size_t i = series.size(); i-- > 0;) {
-        const std::string label = names[i] + (series[i]->empty() ? std::string() : " " + app::fmt("%.1f", series[i]->back()));
+        const std::string label = names[i] + (series[i].empty() ? std::string() : " " + app::fmt("%.1f", series[i].back()));
         const float w = g_.measure(label, lg);
         lx -= w;
         g_.text(label, {lx, r.y + 12.0f, w + 2.0f, 20.0f}, lg);
@@ -580,11 +597,10 @@ void MainWindow::graph(const RectF& r, const std::string& title, const std::vect
     }
     g_.pushClip(area.inset(-2.0f));
     for (size_t i = 0; i < series.size(); ++i) {
-        const std::vector<float> v(series[i]->begin(), series[i]->end());
-        g_.chart(v, static_cast<int>(kGraphSamples), area, maxValue, colors[i], 2.0f, i + 1 == series.size());
+        g_.chart(series[i], capacity, area, maxValue, colors[i], 2.0f, i + 1 == series.size());
     }
     g_.popClip();
-    if (series.empty() || series[0]->size() < 2) {
+    if (series.empty() || series[0].size() < 2) {
         TextStyle e;
         e.size = 12.0f;
         e.color = theme::kMuted;
@@ -624,7 +640,7 @@ int runUiTest(const CliOptions& cli) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     gui::MainWindow win(app);
-    const char* names[] = {"oyun_modu", "ayarlar", "profiller", "demo", "sistem", "gunluk"};
+    const char* names[] = {"oyun_modu", "ayarlar", "profiller", "telemetri", "sistem", "gunluk"};
     int saved = 0;
     for (int p = 0; p < static_cast<int>(gui::Page::Count); ++p) {
         const std::filesystem::path png = dir / (std::string(names[p]) + ".png");
@@ -645,8 +661,11 @@ int runUiTest(const CliOptions& cli) {
             win.sample(nowSeconds());
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        const std::filesystem::path png = dir / "oyun_modu_canli.png";
-        if (win.screenshot(gui::Page::Game, 1320, 840, png.wstring())) std::cout << "ekran görüntüsü: " << png.string() << "\n";
+        for (const auto& [page, name] : {std::pair{gui::Page::Game, "oyun_modu_canli.png"},
+                                         std::pair{gui::Page::Telemetry, "telemetri_canli.png"}}) {
+            const std::filesystem::path png = dir / name;
+            if (win.screenshot(page, 1320, 840, png.wstring())) std::cout << "ekran görüntüsü: " << png.string() << "\n";
+        }
         const LiveStats ls = app.liveStats();
         std::cout << "oyun modu: " << ls.status << " · gerçek " << ls.captureFps << " FPS · çıkış " << ls.outputFps
                   << " FPS\n";

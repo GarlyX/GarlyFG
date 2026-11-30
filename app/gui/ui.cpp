@@ -218,6 +218,37 @@ bool Ui::row(const std::string& id, const RectF& r, bool selected) {
     return clicked(id, r);
 }
 
+bool Ui::chip(const std::string& id, const RectF& r, const std::string& label, bool on) {
+    const bool over = interactive(r);
+    if (over) hand_ = true;
+    const bool result = clicked(id, r) ? !on : on;
+    g.fillRound(r, r.h * 0.5f, on ? theme::kAccent : (over ? theme::kInputHover : theme::kInput), on ? 0.16f : 1.0f);
+    g.strokeRound(r, r.h * 0.5f, on ? theme::kAccent : (over ? 0x444444 : theme::kBorder));
+    g.icon(on ? icons::kCheck : 0xE710 /* add */, {r.x + 10.0f, r.y, 16.0f, r.h}, 11.0f, on ? theme::kAccent : theme::kMuted);
+    TextStyle s;
+    s.size = 12.5f;
+    s.weight = on ? 600 : 400;
+    s.color = on ? theme::kText : theme::kDim;
+    g.text(label, {r.x + 30.0f, r.y, r.w - 38.0f, r.h}, s);
+    return result;
+}
+
+Rgb Ui::swatches(const std::string& id, float x, float y, const std::vector<Rgb>& colors, Rgb current) {
+    Rgb result = current;
+    for (size_t i = 0; i < colors.size(); ++i) {
+        const RectF r{x + i * 34.0f, y, 28.0f, 28.0f};
+        const bool sel = colors[i] == current;
+        const bool over = interactive(r);
+        if (over) hand_ = true;
+        if (sel) g.strokeRound(r.inset(-3.0f), 7.0f, theme::kWhite, 2.0f);
+        else if (over) g.strokeRound(r.inset(-3.0f), 7.0f, 0x555555, 1.5f);
+        g.fillRound(r, 5.0f, colors[i]);
+        g.strokeRound(r, 5.0f, 0x000000, 1.0f, 0.4f);
+        if (clicked(id + "#" + std::to_string(i), r)) result = colors[i];
+    }
+    return result;
+}
+
 void Ui::card(const RectF& r, const std::string& title, wchar_t icon) {
     g.fillRound(r, 6.0f, theme::kCard);
     g.strokeRound(r, 6.0f, theme::kBorder);

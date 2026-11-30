@@ -63,9 +63,7 @@ int runCapture(const CliOptions& o) {
     cfg.maxRatio = o.maxRatio;
     cfg.captureApi = o.captureApi;
     cfg.powerSaver = o.powerSaver;
-    cfg.counterCorner = o.counterCorner;
-    cfg.counterScale = static_cast<float>(o.counterScale);
-    cfg.counterDetail = o.counterDetail;
+    cfg.counter = counterStyleOf(o);
     cfg.hdr = o.hdr;
     cfg.showCounter = !o.noCounter;
     LiveSession live;

@@ -3,12 +3,16 @@
 // Uses a DirectComposition swap chain (works with layered/transparent windows, no redirection bitmap).
 
 #include <windows.h>
+#include <d2d1_1.h>
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <string>
+
+#include "garlyfg/counter_style.hpp"
+#include "live/counter_renderer.hpp"
 
 namespace gfg::live {
 
@@ -36,13 +40,12 @@ public:
     // reached the screen; latency = that time - tag. Adds the samples seen since the last call.
     void pollDisplayLatency(double& sumMs, int& count);
 
-    // Small on-screen counter, e.g. "2x 68>117 FPS", with an optional second line ("12.3ms 3.33x").
-    // Supported characters: 0-9 x > F P S s . M m and space.
-    void setHud(const std::string& text, bool enabled, const std::string& line2 = std::string());
-    // Counter corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right; scale multiplies the text size.
-    void setHudLayout(int corner, float scale);
-    // Frame-time graph under the counter (Phase 18): up to 32 output frame intervals in ms, scaled to
-    // 2x targetMs (a bar at half height = on target). Drawn when the counter is enabled.
+    // FPS counter (e.g. "3x 49 → 147 FPS"), drawn with DirectWrite in the style's font, corner and colours.
+    // Redrawn only when the values, the style or the graph change.
+    void setCounter(const CounterValues& values, bool enabled);
+    void setCounterStyle(const CounterStyle& style);
+    // Frame-time graph of the counter: up to 32 output frame intervals in ms, scaled to 2x targetMs (a bar at half
+    // height = on target). Shown when the style includes kCounterGraph.
     void setGraph(const float* intervalsMs, int count, float targetMs);
     // Hide the overlay from screen capture (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+). Needed when GarlyFG
     // itself captures the monitor (DXGI duplication); note that recorders (OBS display capture) then don't
@@ -57,23 +60,27 @@ private:
     using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     bool resize(int w, int h);
+    void renderHud();
 
     struct alignas(16) HudConstants {
-        uint32_t text[4];  // glyph indices, 4 per uint
-        float hud[4];      // enabled, count, scale, brightness
-        float graph[32];   // bar heights 0..1 (frame-time graph)
-        float graphInfo[4];  // bar count, text lines, block origin x, y
-        uint32_t text2[4];   // second line glyphs
-        float hud2[4];       // second line glyph count
+        float rect[4];  // counter texture placement: x, y, width, height (pixels)
+        float info[4];  // enabled, brightness, HDR
     };
     ComPtr<ID3D11Buffer> hudCb_;
-    std::string hudText_, hudText2_;
-    int hudCorner_ = 0;
-    float hudScale_ = 1.0f;
+    CounterRenderer counter_;
+    CounterStyle style_;
+    CounterValues values_;
     bool hudEnabled_ = false;
     bool hudDirty_ = true;
+    float hudRect_[4] = {};
     float graph_[32] = {};
     int graphCount_ = 0;
+    ComPtr<ID2D1Factory1> d2dFactory_;
+    ComPtr<ID2D1DeviceContext> d2dCtx_;
+    ComPtr<ID3D11Texture2D> hudTex_;
+    ComPtr<ID3D11ShaderResourceView> hudSrv_;
+    ComPtr<ID2D1Bitmap1> hudBitmap_;
+    int hudTexW_ = 0, hudTexH_ = 0;
 
     HWND hwnd_ = nullptr;
     ComPtr<ID3D11Device> device_;
