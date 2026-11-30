@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(GarlyFG
     VERSION 1.1.0
-    DESCRIPTION "GarlyFG - GPU-agnostic frame generation (2x-4x) with a terminal UI"
+    DESCRIPTION "GarlyFG - GPU-agnostic frame generation (2x-4x)"
     LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -14,7 +14,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-option(GARLYFG_BUILD_APP   "Build the GarlyFG terminal UI application" ON)
+option(GARLYFG_BUILD_APP   "Build the GarlyFG application (GUI + CLI)" ON)
 option(GARLYFG_BUILD_TOOLS "Build the test / benchmark tools in tools/"  ON)
 if(WIN32)
     option(GARLYFG_ENABLE_D3D11 "Build the D3D11 compute backend (any DX11 GPU)" ON)
@@ -85,26 +85,40 @@ if(GARLYFG_ENABLE_D3D11)
 endif()
 
 # ---------------------------------------------------------------------------
-# Terminal UI application
+# Application: garlyfg.exe (windowed GUI, Direct2D) and garlyfg-cli.exe (the same program as a console
+# application, for scripts that wait for --headless / --capture / --diag output)
 # ---------------------------------------------------------------------------
 if(GARLYFG_BUILD_APP)
-    add_executable(garlyfg
-        app/main.cpp
+    add_library(garlyfg_app OBJECT
         app/cli.cpp
         app/app.cpp
-        app/panels.cpp
         app/live_cli.cpp
         app/settings_io.cpp
         app/session_log.cpp
         app/diagnostics.cpp
         app/demo_runner.cpp
-        app/tui/terminal.cpp
-        app/tui/canvas.cpp)
-    target_include_directories(garlyfg PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app)
-    target_link_libraries(garlyfg PRIVATE garlyfg_core)
+        app/gui/gfx.cpp
+        app/gui/ui.cpp
+        app/gui/main_window.cpp
+        app/gui/pages.cpp)
+    target_include_directories(garlyfg_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app)
+    target_link_libraries(garlyfg_app PUBLIC garlyfg_core)
     if(WIN32)
-        target_link_libraries(garlyfg PRIVATE dbghelp)  # crash minidumps (Phase 19)
+        # dbghelp: crash minidumps; d2d1/dwrite/windowscodecs: GUI drawing and screenshots
+        target_link_libraries(garlyfg_app PUBLIC dbghelp d2d1 dwrite windowscodecs dwmapi winmm shell32)
     endif()
+
+    add_executable(garlyfg WIN32 app/main.cpp app/garlyfg.rc)
+    target_link_libraries(garlyfg PRIVATE garlyfg_app)
+    target_compile_definitions(garlyfg PRIVATE GARLYFG_GUI_SUBSYSTEM=1)
+    if(MSVC)
+        target_link_options(garlyfg PRIVATE /ENTRY:mainCRTStartup)  # keep main(argc, argv)
+    elseif(MINGW)
+        target_link_options(garlyfg PRIVATE -mconsole)
+    endif()
+
+    add_executable(garlyfg-cli app/main.cpp app/garlyfg.rc)
+    target_link_libraries(garlyfg-cli PRIVATE garlyfg_app)
 endif()
 
 # ---------------------------------------------------------------------------

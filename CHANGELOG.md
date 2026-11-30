@@ -1,5 +1,22 @@
 # Değişiklik günlüğü
 
+## Geliştirmede (yayınlanmadı)
+
+### Arayüz
+- **Terminal arayüzü yerine pencereli arayüz** (Win32 + Direct2D / DirectWrite; ek kütüphane yok). OCCT'nin renk
+  paleti: neredeyse siyah yüzeyler, açık gri yazı, kırmızı (#FF002B) vurgu; Windows 11'de koyu başlık çubuğu.
+- Sayfalar: **Oyun Modu** (pencere listesi, önerilen oyun, tek tık başlat / çift tık; çalışırken gerçek / çıkış FPS,
+  kare oranı, gecikme kutucukları, 60 sn FPS ve GPU iş yükü grafikleri, ayrıntılar, hızlı ayarlar, DURDUR, bu oyunda
+  otomatik başlat), **Ayarlar** (açıklamalı satırlar, seçici / açılır liste / anahtar), **Profiller**, **Demo ve
+  Test** (gerçek piksellerle önizleme, gerçek / üretilmiş kare etiketi, benchmark, kalite testi), **Sistem** (GPU
+  kartları, kurulum önerileri, tanı raporu), **Günlük**.
+- İlk açılışta Sistem sayfası (kurulum önerileri) açılır. Boştayken saniyede 2 çizim (CPU ~%0.6), oyun modunda 4;
+  pencere gizliyken çizilmez.
+- `garlyfg.exe` artık konsol penceresi açmaz; `garlyfg-cli.exe` aynı programın konsol sürümüdür (komut satırı
+  modları ve betikler için). Uygulama simgesi ve sürüm bilgisi eklendi.
+- `--ui-test` her sayfanın ekran görüntüsünü `%TEMP%\garlyfg_ui\*.png` olarak yazar (test penceresi açıksa oyun
+  modu sayfası da).
+
 ## 1.1.0-rc1 — 2026-11-28 (yayınlanmadı)
 
 30 fazlık planın devamı. Ölçümler RTX 3080 Ti + 200 Hz ekranda, sentetik sahneler 960x540, 2x2 kenar yumuşatmalı.

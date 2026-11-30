@@ -8,11 +8,11 @@ oyunun tam üstündeki **tıklama geçirgen** bir overlay penceresinde (DirectCo
 zamanlamasıyla sunar. Yakalama, üretim ve sunum aynı D3D11 cihazında çalışır; CPU'ya kopya yoktur.
 
 ```powershell
-build\bin\garlyfg.exe                                   # arayüzde Enter → pencere seç → Enter
-build\bin\garlyfg.exe --list-windows                    # yakalanabilir pencereler
-build\bin\garlyfg.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu (Ctrl+C ile dur)
-build\bin\garlyfg.exe --capture "oyun adı" -m auto      # ekrana uyarla: çıkış = ekran tazelemesi
-build\bin\garlyfg.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkış (kesirli çarpan)
+build\bin\garlyfg.exe                                   # arayüz: Oyun Modu sayfası → pencere seç → BAŞLAT
+build\bin\garlyfg-cli.exe --list-windows                    # yakalanabilir pencereler
+build\bin\garlyfg-cli.exe --capture "oyun adı" -m 2         # arayüzsüz oyun modu (Ctrl+C ile dur)
+build\bin\garlyfg-cli.exe --capture "oyun adı" -m auto      # ekrana uyarla: çıkış = ekran tazelemesi
+build\bin\garlyfg-cli.exe --capture "oyun adı" --target 120 # sabit 120 FPS çıkış (kesirli çarpan)
 ```
 
 - **Ekrana uyarla** (arayüzde Çarpan = "Ekrana uyarla", `-m auto`): oyun FPS'i dalgalansa da çıkış ekran
@@ -142,6 +142,6 @@ takılmalar; ayrıntı ve tuşlar: `kilavuz.md` bölüm 10). Eski 2B sahneler `-
 
 ```powershell
 build\bin\fg_testwindow.exe --fps 30 --scene objects
-build\bin\garlyfg.exe --capture "GarlyFG Test" -m 2
+build\bin\garlyfg-cli.exe --capture "GarlyFG Test" -m 2
 ```
 

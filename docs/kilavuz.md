@@ -9,31 +9,51 @@ arayüzüyle okur. DirectX 11 destekleyen her ekran kartında (NVIDIA, AMD, Inte
 - Windows 10 1903 veya daha yeni, ya da Windows 11 (64 bit).
 - DirectX 11 (Feature Level 11_0) destekli ekran kartı.
 - Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı; özel (exclusive) tam ekran yakalanamaz.
-- Terminal penceresi en az 90 x 28 karakter (Windows Terminal önerilir).
-
 ## 2. Kurulum
 
 1. `GarlyFG-<sürüm>-win64.zip` dosyasını bir klasöre açın.
-2. `garlyfg.exe`'yi çalıştırın. Kurulum veya yönetici yetkisi gerekmez.
-3. İlk açılışta **kurulum önerileri** penceresi gelir (ekran kartı, HAGS, VRR, önerilen FPS sınırları). Herhangi bir
-   tuşla kapanır, `Y` ile yeniden açılır.
+2. `garlyfg.exe`'yi çalıştırın (çift tık). Kurulum veya yönetici yetkisi gerekmez.
+3. İlk açılışta **Sistem** sayfası açılır: ekran kartları ve kurulum önerileri (HAGS, VRR, önerilen FPS sınırları).
+   Öneriler her zaman Sistem sayfasındadır.
 
-`tools\` klasöründeki `fg_*.exe` araçları test ve ölçüm içindir; normal kullanımda gerekmez.
+`garlyfg-cli.exe` aynı programın konsol sürümüdür (komut satırı ve betikler için, bölüm 7). `tools\` klasöründeki
+`fg_*.exe` araçları test ve ölçüm içindir; normal kullanımda gerekmez.
 
 ## 3. Hızlı başlangıç
 
 1. `garlyfg.exe` açıkken oyunu başlatın (pencereli / kenarlıksız).
 2. Oyundayken **Ctrl+Alt+G**'ye basın: Frame Gen o anda öndeki pencereye uygulanır. Tekrar basınca kapanır.
-3. Alternatif: GarlyFG penceresinde **Enter** → listeden oyun penceresini seçin → **Enter**.
+3. Alternatif: GarlyFG'de **Oyun Modu** sayfasında listeden oyun penceresini seçin → **OYUN MODUNU BAŞLAT** (ya da
+   pencereye çift tıklayın). Oyuna benzeyen pencere "ÖNERİLEN" etiketiyle işaretlenir.
 4. Overlay'in sol üstünde `2x 60>120 FPS` gibi bir sayaç görünür: çarpan, oyunun gerçek FPS'i ve ekrana giden FPS.
+   Oyun Modu sayfası çalışırken gerçek / çıkış FPS'ini, kare oranını, gecikmeyi, FPS ve GPU iş yükü grafiklerini
+   gösterir; **DURDUR** oyun modunu kapatır.
+
+### Arayüz sayfaları
+
+GarlyFG penceresinin solunda sayfalar bulunur:
+
+| Sayfa | İçerik |
+|---|---|
+| Oyun Modu | Pencere seçimi ve başlatma; çalışırken canlı sayılar, grafikler, ayrıntılar, hızlı ayarlar, durdurma |
+| Ayarlar | Temel ve gelişmiş ayarlar (bölüm 4), her birinin açıklamasıyla |
+| Profiller | Oyun profilleri ve otomatik başlatma (bölüm 6) |
+| Demo ve Test | Sentetik test sahnesinde canlı önizleme (gerçek / üretilmiş kare etiketiyle), benchmark ve kalite testi |
+| Sistem | Ekran kartları, kurulum önerileri, tanı raporu |
+| Günlük | Son 500 olay; hatalar kırmızı, uyarılar sarı |
+
+Pencerenin altındaki durum çubuğu son olayı gösterir. Ctrl+Tab sayfalar arasında geçer, F5 pencere ve profil
+listelerini yeniler.
 
 Öneri: oyunda bir FPS sınırı koyun ve V-Sync'i kapatın. 144 Hz ekranda 2x için 72, 3x için 48, 4x için 36 FPS gibi
 (ekran tazelemesi / çarpan). "Ekrana uyarla" çarpanında sınır şart değildir ama sabit FPS daha akıcıdır.
 
 ## 4. Ayarlar
 
-`↑↓` ile seçin, `←→` ile değiştirin. Seçili ayarın açıklaması ayarlar panelinin altında görünür. `A` gelişmiş
-ayarları açar / kapatır. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına kendiliğinden kaydedilir.
+**Ayarlar** sayfasında her ayarın yanında açıklaması ve seçicisi vardır; değişiklik anında uygulanır (oyun modu
+çalışıyorsa yeni ayarlarla yeniden başlar). "Gelişmiş" bölümü **Göster** anahtarıyla açılır. Çarpan, Kalite, Gecikme
+ve FPS sayacı Oyun Modu sayfasındaki **Hızlı ayarlar**'da da bulunur. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini`
+dosyasına kendiliğinden kaydedilir.
 
 | Ayar | Seçenekler | Ne işe yarar |
 |---|---|---|
@@ -46,14 +66,14 @@ ayarları açar / kapatır. Ayarlar `%APPDATA%\GarlyFG\ayarlar.ini` dosyasına k
 | FG GPU'su | Otomatik, kart listesi | Frame Gen'in çalışacağı ekran kartı. |
 | *Gelişmiş:* Güç tasarrufu | Kapalı, Açık | Dizüstü / pil: tümleşik GPU'da Performans, daha erken akış düşürme, en çok 120 FPS çıkış. |
 | *Gelişmiş:* Sayaç konumu | Sol üst, Sağ üst, Sol alt, Sağ alt | Overlay sayacının köşesi. |
-| *Gelişmiş:* Hedef FPS | Ekran Hz, 60, 90, 100, 120, 144, 165, 240 | Çarpan "Ekrana uyarla" iken çıkış hedefi. Ekran Hz en akıcısı. Daha düşük hedef GPU yükünü azaltır ama titremeyi artırır: overlay Windows'un sabit tazelemesiyle birleştirilir, VRR'den yararlanmaz. |
+| Hedef FPS (Çarpan "Ekrana uyarla" iken) | Ekran Hz, 60, 90, 100, 120, 144, 165, 240 | Çarpan "Ekrana uyarla" iken çıkış hedefi. Ekran Hz en akıcısı. Daha düşük hedef GPU yükünü azaltır ama titremeyi artırır: overlay Windows'un sabit tazelemesiyle birleştirilir, VRR'den yararlanmaz. |
 | *Gelişmiş:* Yakalama | Otomatik (WGC), WGC, DXGI (deneysel) | DXGI'de overlay kayıt yazılımlarında görünmez (OBS üretilen kareleri kaydedemez). |
 | *Gelişmiş:* HUD koruma | Açık, Kapalı | Sabit HUD ve altyazılar yerinde kalır. |
 | *Gelişmiş:* Hızlı hareket fallback | Kapalı, Normal, Yüksek | Hareket güvenilmezse en yakın gerçek kareye yaklaşır (hayalet yerine takılma). |
 | *Gelişmiş:* Nöral iyileştirme | Kapalı, Açık (deneysel) | Küçük bir sinir ağı düzeltmesi; her sahnede kazandırmadığı için kapalı. |
 
-Demo ve test ayarları (Sahne, Temel FPS, Çözünürlük, Ağır çekim, Backend) yalnız gelişmiş modda görünür ve oyun
-modunu etkilemez.
+Demo ayarları (Sahne, Temel FPS, Çözünürlük, Ağır çekim) **Demo ve Test** sayfasındadır ve oyun modunu etkilemez;
+Backend gelişmiş ayarlardadır.
 
 ## 5. Kısayollar
 
@@ -62,33 +82,37 @@ modunu etkilemez.
 | Oyunda | Ctrl+Alt+G | Frame Gen aç / kapat (öndeki pencere) |
 | Oyunda | Ctrl+Alt+M | Çarpanı değiştir (2x → 3x → 4x) |
 | Oyunda | Ctrl+Alt+H | Overlay sayacını göster / gizle |
-| GarlyFG | Enter | Oyun modu: pencere seç |
-| GarlyFG | O | Oyun modunu durdur |
-| GarlyFG | T | (oyun modunda) bu oyun için otomatik başlatma |
-| GarlyFG | L | Oyun profilleri |
-| GarlyFG | Y | Kurulum önerileri |
-| GarlyFG | A | Gelişmiş ayarlar |
-| GarlyFG | Q | Çıkış |
+| GarlyFG | Ctrl+Tab / Ctrl+Shift+Tab | Sonraki / önceki sayfa |
+| GarlyFG | F5 | Pencere ve profil listelerini yenile |
+| GarlyFG | Esc | Açık seçim listesini kapat |
+
+Kısayolu başka bir program kullanıyorsa GarlyFG'nin sol alt köşesinde "başka programda" yazar; o işlevi arayüzden
+kullanın.
 
 ## 6. Oyun profilleri ve otomatik başlatma
 
 Oyun modu bir oyunda başlayınca o oyunun ayarları ayrı bir profile kaydedilir
-(`%APPDATA%\GarlyFG\profiller\<oyun>.exe.ini`) ve bir dahaki sefere kendiliğinden yüklenir. Oyun modundayken `T`,
-o oyun öne geldiğinde Frame Gen'i kendiliğinden başlatır.
+(`%APPDATA%\GarlyFG\profiller\<oyun>.exe.ini`) ve bir dahaki sefere kendiliğinden yüklenir. Oyun modu çalışırken
+**Bu oyunda otomatik başlat** anahtarı, o oyun öne geldiğinde Frame Gen'i kendiliğinden başlatır.
 
-`L` profil ekranını açar: `Enter` profilin ayarlarını yükler, `W` geçerli ayarları seçili profile yazar, `T` otomatik
-başlatmayı açar / kapar, `X` (iki kez) profili siler, `Esc` kapatır.
+**Profiller** sayfası tüm profilleri listeler: **Ayarları yükle** seçili profilin ayarlarını geçerli ayarlar yapar,
+**Geçerli ayarları yaz** geçerli ayarları seçili profile yazar, satırdaki anahtar otomatik başlatmayı açar / kapar,
+**Profili sil** (onaylayarak) profili siler, **Klasörü aç** profil klasörünü gösterir.
 
 ## 7. Komut satırı
 
+Komut satırında `garlyfg-cli.exe` kullanın: konsol programıdır, çıktısı aynı pencerede kalır ve komut bitene kadar
+bekler. (`garlyfg.exe` de aynı seçenekleri kabul eder ama pencereli bir program olduğu için kabuk onu beklemez.)
+
 ```powershell
-garlyfg.exe --list-windows                               # yakalanabilir pencereler
-garlyfg.exe --capture "Oyun Adı" -m 3                    # arayüzsüz oyun modu, 3x
-garlyfg.exe --capture "Oyun Adı" --target refresh        # ekrana uyarla
-garlyfg.exe --capture "Oyun Adı" --latency ultra         # en düşük gecikme
-garlyfg.exe --capture "Oyun Adı" --counter-pos br --counter-detail on
-garlyfg.exe --diag                                       # tanı raporu
-garlyfg.exe --help                                       # tüm seçenekler
+garlyfg-cli.exe --list-windows                           # yakalanabilir pencereler
+garlyfg-cli.exe --capture "Oyun Adı" -m 3                # arayüzsüz oyun modu, 3x
+garlyfg-cli.exe --capture "Oyun Adı" --target refresh    # ekrana uyarla
+garlyfg-cli.exe --capture "Oyun Adı" --latency ultra     # en düşük gecikme
+garlyfg-cli.exe --capture "Oyun Adı" --counter-pos br --counter-detail on
+garlyfg-cli.exe --diag                                   # tanı raporu
+garlyfg-cli.exe --help                                   # tüm seçenekler
+garlyfg.exe -m 3 -q quality                              # arayüzü bu ayarlarla aç
 ```
 
 Arayüzsüz oyun modu her saniye bir durum satırı yazar ve sonunda bir özet verir; Ctrl+C ile durur.
@@ -106,13 +130,13 @@ Arayüzsüz oyun modu her saniye bir durum satırı yazar ve sonunda bir özet v
 | Oyun listede yok / siyah görüntü | Oyunu pencereli veya kenarlıksız tam ekrana alın; özel tam ekran yakalanamaz. Küçültülmüş pencereler listelenmez. |
 | Oyun modu "GPU kaynakları hazırlanıyor"da bekliyor | İlk çalıştırmada (ve her güncellemeden sonra) gölgelendiriciler derlenir: yaklaşık 15–20 sn, oyun açıkken biraz daha uzun. Sonraki açılışlar önbellekten 1–2 sn sürer. |
 | Oyun modu "ilk kare bekleniyor"da kalıyor | Oyun kare göndermiyor: büyük olasılıkla özel (exclusive) tam ekran. Oyunun görüntü ayarından "Kenarlıksız pencere" / "Pencereli tam ekran" seçin (RDR2: Grafik → Ekran türü). |
-| Oyun modu bir adımda 10 sn'den uzun kalıyor | Günlükte "HATA: oyun modu 10 saniyedir … adımında" satırı çıkar. `O` ile durdurun (program donmaz), oyunu kenarlıksız pencereye alıp yeniden deneyin; sürerse `garlyfg --diag` raporunu paylaşın. |
+| Oyun modu bir adımda 10 sn'den uzun kalıyor | Günlükte "HATA: oyun modu 10 saniyedir … adımında" satırı çıkar. **DURDUR** ile durdurun (program donmaz), oyunu kenarlıksız pencereye alıp yeniden deneyin; sürerse tanı raporunu (Sistem → Tanı raporu oluştur) paylaşın. |
 | OBS / Game Bar üretilen kareleri kaydetmiyor | Yakalama: WGC kullanın (DXGI'de overlay ekran yakalamadan hariç tutulur). |
 | HDR'de renkler soluk / aşırı parlak | `--hdr on` / `--hdr off` ile zorlayın; varsayılan monitörün Windows HDR ayarını izler. |
 | Monitör değiştirdim / sürücü güncellendi | GarlyFG kendini yeniden kurar ("kurtarma" sayacı artar). Durmazsa oyun modunu kapatıp açın. |
 | Sayaç oyunun HUD'unu kapatıyor | Gelişmiş → Sayaç konumu ile başka köşeye alın veya Ctrl+Alt+H ile gizleyin. |
 
-Sorun bildirirken `garlyfg.exe --diag` çıktısını (sürüm, GPU, HAGS / HDR / VRR, ayarlar, profiller, son günlük
+Sorun bildirirken tanı raporunu (Sistem → **Tanı raporu oluştur** ya da `garlyfg-cli.exe --diag`) (sürüm, GPU, HAGS / HDR / VRR, ayarlar, profiller, son günlük
 satırları, oturum özetleri, çökme dökümleri) ekleyin. Dosyalar:
 
 - Ayarlar ve profiller: `%APPDATA%\GarlyFG\`
@@ -142,14 +166,14 @@ kamerayla yürür, koşar, fareyle hızla döner, nişan alır, zıplar. Sahne G
 Oyunlarda Frame Gen'i zorlayan her şey içindedir: HUD, altyazılar, duman, patlamalar, su birikintisi yansımaları, gece
 ve el feneri, film greni, hareket bulanıklığı, takılmalar.
 
-En kolay yol: GarlyFG'de **Enter** → pencere listesinde **T**. Test oyunu 40 FPS'te açılır ve oyun modu ona bağlanır.
+En kolay yol: GarlyFG'nin Oyun Modu sayfasında **Test oyunu**. Test oyunu 40 FPS'te açılır ve oyun modu ona bağlanır.
 Komut satırından:
 
 ```powershell
 tools\fg_testwindow.exe --preset explore                 # 40 FPS, değişken FPS, film görünümü
 tools\fg_testwindow.exe --preset night                   # 30 FPS gece + el feneri (The Last of Us benzeri)
 tools\fg_testwindow.exe --preset stress --fullscreen     # takılmalar, hareket bulanıklığı, ağır GPU
-garlyfg.exe --capture "GarlyFG Test" -m 2
+garlyfg-cli.exe --capture "GarlyFG Test" -m 2
 ```
 
 Hazır ayarlar: `clean` (yalnız sahne), `shooter` (60 FPS), `explore`, `night`, `stress`. Ayrıca verilen seçenekler

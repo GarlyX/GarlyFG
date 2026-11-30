@@ -89,10 +89,10 @@ App::App(const CliOptions& cli, bool loadSaved) {
             if (!a.software) adapters_.push_back(a);
         buildOptions(cli);
 #if defined(GARLYFG_HAS_LIVE)
-        // First run (no settings file yet): show the setup hints (Phase 18).
-        if (loadSaved && !fileExists(settingsPath())) wizard_ = true;
         if (loadSaved) hints_ = querySystemHints();
 #endif
+        // First run (no settings file yet): the GUI opens the setup hints.
+        if (loadSaved && !fileExists(settingsPath())) firstRun_ = true;
         if (loadSaved) loadSettings();
         log("GarlyFG " GARLYFG_VERSION_STRING " hazır · " + std::to_string(adapters_.size()) + txt::kEkranKarti);
 #if defined(GARLYFG_HAS_LIVE)
@@ -105,7 +105,7 @@ App::App(const CliOptions& cli, bool loadSaved) {
         if (hotkeys_.toggleRegistered())
             log(std::string("Oyundayken Ctrl+Alt+G: Frame Gen aç/kapat") +
                 (hotkeys_.multiplierRegistered() ? " · Ctrl+Alt+M: çarpanı değiştir" : "") +
-                (hotkeys_.counterRegistered() ? " · Ctrl+Alt+H: sayaç" : "") + ". (Konsola geçmeniz gerekmez.)");
+                (hotkeys_.counterRegistered() ? " · Ctrl+Alt+H: sayaç" : "") + ". (GarlyFG'ye geçmeniz gerekmez.)");
         else
             log(txt::kUyariCtrlAltG);
         if (!hotkeys_.multiplierRegistered()) log(txt::kUyariCtrlAltM);
@@ -125,16 +125,17 @@ App::~App() {
         if (logFile_) std::fclose(logFile_);
     }
 
-bool App::quit() const { return quit_; }
+bool App::consumeFirstRun() {
+        if (!firstRun_) return false;
+        firstRun_ = false;
+        saveSettings();  // the hints are shown once
+        return true;
+    }
 
 #if defined(GARLYFG_HAS_LIVE)
-void App::openPicker() {
+void App::refreshWindows() {
         windows_ = listCaptureWindows();
-        pickSel_ = guessGameWindow(windows_);
-        picker_ = true;
-        std::string msg = std::to_string(windows_.size()) + txt::kPencereBulunduSecEnter;
-        if (!windows_.empty()) msg += txt::kOnerilen + windows_[pickSel_].title;
-        log(msg);
+        suggested_ = guessGameWindow(windows_);
     }
 
 int App::guessGameWindow(const std::vector<CaptureWindowInfo>& list) {
@@ -143,7 +144,7 @@ int App::guessGameWindow(const std::vector<CaptureWindowInfo>& list) {
             "msiafterburner", "rtss", "discord", "spotify", "steam", "steamwebhelper", "epicgameslauncher", "code",
             "devenv", "cmd", "powershell", "pwsh", "conhost", "taskmgr", "notepad", "garlyfg", "obs64", "telegram",
             "whatsapp", "applicationframehost", "systemsettings", "textinputhost", "nvidia app", "nvcontainer"};
-        int best = 0;
+        int best = -1;  // no likely game: nothing is suggested
         long long bestArea = -1;
         for (int i = 0; i < static_cast<int>(list.size()); ++i) {
             std::string p = list[i].process;
@@ -241,33 +242,15 @@ void App::handleHotkey(const HotkeyListener::Event& e) {
         log(txt::kCtrlAltGOnde);
     }
 
-bool App::handlePickerKey(const KeyEvent& ev) {
-        if (!picker_) return false;
-        const int n = static_cast<int>(windows_.size());
-        switch (ev.key) {
-            case Key::Up: if (n) pickSel_ = (pickSel_ + n - 1) % n; break;
-            case Key::Down:
-            case Key::Tab: if (n) pickSel_ = (pickSel_ + 1) % n; break;
-            case Key::Escape: picker_ = false; break;
-            case Key::Enter:
-                if (n) {
-                    picker_ = false;
-                    startLive(windows_[pickSel_].hwnd, windows_[pickSel_].title);
-                }
-                break;
-            case Key::Char:
-                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'r') openPicker();
-                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 't') launchTestGame();
-                if (std::tolower(static_cast<unsigned char>(ev.ch)) == 'q' ||
-                    std::tolower(static_cast<unsigned char>(ev.ch)) == 'o')
-                    picker_ = false;
-                break;
-            default: break;
-        }
-        return true;
+void App::toggleAutoStart() {
+        if (!live_.running()) return;
+        autoStart_ = !autoStart_;
+        saveProfile();
+        log(liveProcess_ + txt::kOtomatikBaslatma + (autoStart_ ? txt::kAcikOyunOneGelince : txt::kKapali2));
     }
-// The test game (fg_testwindow next to garlyfg.exe): started without a console (its output would draw into this
-// terminal); tick() starts game mode on its window once it is open.
+
+// The test game (fg_testwindow next to garlyfg.exe), started without a console; tick() starts game mode on its
+// window once it is open.
 void App::launchTestGame() {
         wchar_t self[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -290,12 +273,11 @@ void App::launchTestGame() {
         }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        picker_ = false;
         testGameLaunched_ = nowSeconds();
         log(txt::kTestOyunuBaslatildi);
     }
 
-void App::openProfiles() {
+void App::refreshProfiles() {
         profileList_.clear();
         const std::filesystem::path dir = std::filesystem::path(profilePath("x")).parent_path();
         std::error_code ec;
@@ -315,138 +297,53 @@ void App::openProfiles() {
             }
         std::sort(profileList_.begin(), profileList_.end(),
                   [](const ProfileEntry& a, const ProfileEntry& b) { return a.exe < b.exe; });
-        profSel_ = std::clamp(profSel_, 0, std::max(0, static_cast<int>(profileList_.size()) - 1));
-        profDeleteArmed_ = false;
-        profiles_ = true;
     }
 
-bool App::handleProfilesKey(const KeyEvent& ev) {
-        if (!profiles_) return false;
-        const int n = static_cast<int>(profileList_.size());
-        const char ch = ev.key == Key::Char ? static_cast<char>(std::tolower(static_cast<unsigned char>(ev.ch))) : 0;
-        const bool armed = profDeleteArmed_;
-        profDeleteArmed_ = false;
-        if (ev.key == Key::Up && n) {
-            profSel_ = (profSel_ + n - 1) % n;
-        } else if ((ev.key == Key::Down || ev.key == Key::Tab) && n) {
-            profSel_ = (profSel_ + 1) % n;
-        } else if (ev.key == Key::Escape || ch == 'l' || ch == 'q') {
-            profiles_ = false;
-        } else if (n && ev.key == Key::Enter) {
-            loadSettingsFrom(profilePath(profileList_[profSel_].exe));
-            saveSettings();
-            log(txt::kProfilAyarlariYuklendi + profileList_[profSel_].exe);
-        } else if (n && ch == 'w') {
-            // Current settings into the selected profile; its auto start flag is kept.
-            AppSettings s = settings_;
-            s.autoStart = profileList_[profSel_].autoStart;
-            if (writeSettingsState(profilePath(profileList_[profSel_].exe), s, true))
-                log(txt::kGecerliAyarlarProfileYazildi + profileList_[profSel_].exe);
-            openProfiles();
-        } else if (n && ch == 't') {
-            const std::string path = profilePath(profileList_[profSel_].exe);
-            AppSettings s;
-            if (readSettingsState(path, s)) {
-                s.autoStart = !s.autoStart;
-                writeSettingsState(path, s, true);
-                log(profileList_[profSel_].exe + txt::kOtomatikBaslatma + (s.autoStart ? txt::kAcik2 : txt::kKapali2));
-            }
-            openProfiles();
-        } else if (n && ch == 'x') {
-            if (!armed) {
-                profDeleteArmed_ = true;
-                log(profileList_[profSel_].exe + txt::kProfiliniSilmekIcinX);
-            } else {
-                std::error_code ec;
-                const std::string exe = profileList_[profSel_].exe;
-                if (std::filesystem::remove(profilePath(exe), ec)) log("Profil silindi: " + exe);
-                else log("HATA: profil silinemedi: " + exe);
-                openProfiles();
-            }
+void App::loadProfile(int i) {
+        if (i < 0 || i >= static_cast<int>(profileList_.size())) return;
+        loadSettingsFrom(profilePath(profileList_[i].exe));
+        saveSettings();
+        log(txt::kProfilAyarlariYuklendi + profileList_[i].exe);
+    }
+
+void App::writeProfile(int i) {
+        if (i < 0 || i >= static_cast<int>(profileList_.size())) return;
+        // Current settings into the selected profile; its auto start flag is kept.
+        AppSettings s = settings_;
+        s.autoStart = profileList_[i].autoStart;
+        if (writeSettingsState(profilePath(profileList_[i].exe), s, true))
+            log(txt::kGecerliAyarlarProfileYazildi + profileList_[i].exe);
+        refreshProfiles();
+    }
+
+void App::toggleProfileAutoStart(int i) {
+        if (i < 0 || i >= static_cast<int>(profileList_.size())) return;
+        const std::string path = profilePath(profileList_[i].exe);
+        AppSettings s;
+        if (readSettingsState(path, s)) {
+            s.autoStart = !s.autoStart;
+            writeSettingsState(path, s, true);
+            log(profileList_[i].exe + txt::kOtomatikBaslatma + (s.autoStart ? txt::kAcik2 : txt::kKapali2));
+            if (profileList_[i].exe == liveProcess_) autoStart_ = s.autoStart;
         }
-        return true;
+        refreshProfiles();
     }
 
-void App::testProfiles(bool on) {
-        if (on) openProfiles();
-        else profiles_ = false;
+void App::deleteProfile(int i) {
+        if (i < 0 || i >= static_cast<int>(profileList_.size())) return;
+        std::error_code ec;
+        const std::string exe = profileList_[i].exe;
+        if (std::filesystem::remove(profilePath(exe), ec)) log("Profil silindi: " + exe);
+        else log("HATA: profil silinemedi: " + exe);
+        refreshProfiles();
     }
+
+void App::refreshHints() { hints_ = querySystemHints(); }
 
 bool App::liveRunning() const { return live_.running(); }
 #else
 bool App::liveRunning() const { return false; }
 #endif
-
-void App::handleKey(const KeyEvent& ev) {
-#if defined(GARLYFG_HAS_LIVE)
-        if (wizard_) {  // any key closes the setup hints
-            wizard_ = false;
-            saveSettings();
-            return;
-        }
-        if (handlePickerKey(ev)) return;
-        if (handleProfilesKey(ev)) return;
-        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'l') {
-            openProfiles();
-            return;
-        }
-        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'y') {
-            hints_ = querySystemHints();
-            wizard_ = true;
-            return;
-        }
-        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 't' && live_.running()) {
-            autoStart_ = !autoStart_;
-            saveProfile();
-            log(liveProcess_ + txt::kOtomatikBaslatma + (autoStart_ ? txt::kAcikOyunOneGelince : txt::kKapali2));
-            return;
-        }
-        // Enter = the main action: apply Frame Gen to a real game. O stops (or also starts) it.
-        if (ev.key == Key::Enter) {
-            if (live_.running()) log(txt::kOyunModuZatenCalisiyor);
-            else openPicker();
-            return;
-        }
-        if (ev.key == Key::Char && std::tolower(static_cast<unsigned char>(ev.ch)) == 'o') {
-            if (live_.running()) stopLive();
-            else openPicker();
-            return;
-        }
-#endif
-        switch (ev.key) {
-            case Key::Up: selected_ = (selected_ + visibleOptCount() - 1) % visibleOptCount(); break;
-            case Key::Down:
-            case Key::Tab: selected_ = (selected_ + 1) % visibleOptCount(); break;
-            case Key::Left: changeOption(selected_, -1); break;
-            case Key::Right: changeOption(selected_, +1); break;
-            case Key::Enter: toggleDemo(); break;
-            case Key::Escape: quit_ = true; break;
-            case Key::Char:
-                switch (std::tolower(static_cast<unsigned char>(ev.ch))) {
-                    case 'q': quit_ = true; break;
-                    case 'd': toggleDemo(); break;
-                    case 'a':
-                        advanced_ = !advanced_;
-                        if (selected_ >= visibleOptCount()) selected_ = 0;
-                        saveSettings();
-                        break;
-#if defined(GARLYFG_HAS_LIVE)
-                    case 'f':
-                        changeOption(kCounter, +1);
-                        log(options_[kCounter].index == 0 ? txt::kOverlayFpsSayaciAcik : txt::kOverlayFpsSayaciKapali);
-                        break;
-#endif
-                    case 'b': runBenchmark(); break;
-                    case 'k': runQuality(); break;
-                    case 's': changeOption(kSlowmo, +1); break;
-                    case 'm': changeOption(kMultiplier, +1); break;
-                    case 'p': paused_ = !paused_; log(paused_ ? txt::kOnizlemeDuraklatildi : txt::kOnizlemeDevamEdiyor); break;
-                    default: break;
-                }
-                break;
-            default: break;
-        }
-    }
 
 void App::startDemo() {
         DemoConfig cfg = currentConfig();
@@ -479,7 +376,7 @@ void App::tick(double now) {
             }
         }
         // Auto start (Phase 18): a game whose profile has "otobaslat" comes to the front.
-        if (!live_.running() && !picker_ && now - lastAutoScan_ > 2.0) {
+        if (!live_.running() && now - lastAutoScan_ > 2.0) {
             lastAutoScan_ = now;
             const uintptr_t fgw = foregroundWindow();
             const std::string exe = fgw ? windowProcessName(fgw) : std::string();
@@ -514,7 +411,7 @@ void App::tick(double now) {
                     (ls.status == "ilk kare bekleniyor"
                          ? std::string("Oyun kare göndermiyor: özel (exclusive) tam ekran yakalanamaz; oyunu pencereli / "
                                        "kenarlıksız tam ekrana alın.")
-                         : std::string("O ile durdurun; oyunu kenarlıksız tam ekrana alıp yeniden deneyin. Sürerse "
+                         : std::string("DURDUR ile durdurun; oyunu kenarlıksız tam ekrana alıp yeniden deneyin. Sürerse "
                                        "'garlyfg --diag' raporunu paylaşın.")));
             }
             if (!ls.error.empty() && ls.error != lastLiveError_) {
@@ -575,7 +472,7 @@ void App::tick(double now) {
 void App::log(const std::string& s) {
         std::lock_guard<std::mutex> lk(logMutex_);
         logs_.push_back(s);
-        while (logs_.size() > 100) logs_.pop_front();
+        while (logs_.size() > 500) logs_.pop_front();
         // Mirror to %LOCALAPPDATA%/GarlyFG/garlyfg.log so problems can be reported after the fact.
         if (!logFile_) {
             const char* base = std::getenv("LOCALAPPDATA");
@@ -593,7 +490,35 @@ void App::log(const std::string& s) {
         }
     }
 
+std::vector<std::string> App::logLines(size_t maxLines) const {
+        std::lock_guard<std::mutex> lk(logMutex_);
+        const size_t n = std::min(maxLines, logs_.size());
+        return {logs_.end() - static_cast<std::ptrdiff_t>(n), logs_.end()};
+    }
+
 DemoRunner& App::demo() { return demo_; }
+
+void App::setOption(int opt, int index) {
+        const int n = static_cast<int>(options_[opt].values.size());
+        if (index < 0 || index >= n || index == options_[opt].index) return;
+        changeOption(opt, index - options_[opt].index);
+    }
+
+void App::setAdvanced(bool on) {
+        advanced_ = on;
+        saveSettings();
+    }
+
+void App::togglePause() {
+        paused_ = !paused_;
+        log(paused_ ? txt::kOnizlemeDuraklatildi : txt::kOnizlemeDevamEdiyor);
+    }
+
+void App::setPreviewSize(int w, int h) {
+        previewW_ = std::max(8, w);
+        previewH_ = std::max(8, h);
+        demo_.setPreviewSize(previewW_, previewH_);
+    }
 
 void App::buildOptions(const CliOptions& cli) {
         options_.resize(kOptCount);
@@ -610,8 +535,12 @@ void App::buildOptions(const CliOptions& cli) {
             options_[kAdapter].values.push_back(adapters_[i].name);
             if (adapters_[i].index == cli.settings.adapterIndex) options_[kAdapter].index = static_cast<int>(i) + 1;
         }
-        options_[kLatency] = {"Gecikme", {txt::kDusuk, "Dengeli", txt::kPuruzsuz, "Ultra (tahmin)", "Otomatik"},
-                              static_cast<int>(cli.latency)};
+#if defined(GARLYFG_HAS_LIVE)
+        const int latency = static_cast<int>(cli.latency);
+#else
+        const int latency = 4;  // Otomatik
+#endif
+        options_[kLatency] = {"Gecikme", {txt::kDusuk, "Dengeli", txt::kPuruzsuz, "Ultra (tahmin)", "Otomatik"}, latency};
         options_[kFlow] = {txt::kAkisOlcegi, {"Otomatik", "%100", "%50", "%25", "%12.5"},
                            cli.settings.flowLevel < 0 ? 0 : std::min(cli.settings.flowLevel, 3) + 1};
         options_[kCounter] = {txt::kFpsSayaci, {txt::kAcik3, txt::kKapali3}, cli.noCounter ? 1 : 0};
@@ -714,7 +643,7 @@ void App::loadSettingsFrom(const std::string& path) {
 
 void App::toggleDemo() {
 #if defined(GARLYFG_HAS_LIVE)
-        // Enter must never stop the game mode by accident (users press it to "start").
+        // Starting the demo must never stop game mode by accident.
         if (live_.running()) {
             log(txt::kOyunModuZatenCalisiyor);
             return;
@@ -792,108 +721,4 @@ void App::runQuality() {
             taskBusy_ = false;
         });
     }
-#if defined(GARLYFG_HAS_LIVE)
-void App::testOpenPicker() { openPicker(); }
-
-void App::testClosePicker() { picker_ = false; }
-
-void App::testWizard(bool on) {
-        hints_ = querySystemHints();
-        wizard_ = on;
-    }
-#endif
-
-int runUiTest(const CliOptions& cli) {
-    App app(cli);
-    Canvas canvas;
-    canvas.resize(140, 45);
-    app.draw(canvas);  // computes preview size
-    app.startDemo();
-    const double start = nowSeconds();
-    while (nowSeconds() - start < 2.0) {
-        app.tick(nowSeconds());
-        app.draw(canvas);
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    }
-    app.draw(canvas);
-    std::cout << canvas.plainText();
-    const DemoStats st = app.demo().stats();
-    app.demo().stop();
-    std::cout << "ui-test: " << st.realFrames << txt::kGercekKareIslendiBackend << st.backendName << "\n";
-#if defined(GARLYFG_HAS_LIVE)
-    app.testOpenPicker();
-    app.draw(canvas);
-    std::cout << txt::kNOyunModuPencere << canvas.plainText();
-    app.testClosePicker();
-    app.testWizard(true);
-    app.draw(canvas);
-    std::cout << txt::kNKurulumOnerileriN << canvas.plainText();
-    app.testWizard(false);
-    app.testProfiles(true);
-    app.draw(canvas);
-    std::cout << "\n--- profiller ---\n" << canvas.plainText();
-    app.testProfiles(false);
-    // If fg_testwindow is open, also exercise the live (game mode) screens.
-    // --capture METİN: exercise the same path against another window (e.g. a real game) for --seconds (default 3).
-    const CaptureWindowInfo tw = findCaptureWindow(cli.capture.empty() ? "GarlyFG Test" : cli.capture);
-    if (tw.hwnd) {
-        app.startLive(tw.hwnd, tw.title);
-        const double t0 = nowSeconds();
-        const double runFor = cli.seconds > 0 ? cli.seconds : 3.0;
-        while (nowSeconds() - t0 < runFor) {
-            app.tick(nowSeconds());
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        app.draw(canvas);
-        std::cout << "\n--- oyun modu ---\n" << canvas.plainText();
-        app.stopLive();
-    }
-#endif
-    return st.realFrames > 1 && st.error.empty() ? 0 : 1;
-}
-
-int runInteractive(const CliOptions& cli) {
-    Terminal term;
-    if (!term.open()) {
-        std::cerr << txt::kTerminalAcilamadiKonsolDegil;
-        return 1;
-    }
-    App app(cli, !cli.anyArgs);  // plain `garlyfg` restores the saved settings
-    Canvas front, back;
-    int lastW = 0, lastH = 0;
-    while (!app.quit()) {
-        KeyEvent ev;
-        bool resized = false;
-        while (term.poll(ev)) {
-            if (ev.key == Key::Resize) resized = true;
-            else app.handleKey(ev);
-        }
-        int cols = 0, rows = 0;
-        term.size(cols, rows);
-        cols = std::max(cols - 1, 20);  // keep the last column free: avoids auto-wrap scrolling
-        rows = std::max(rows, 10);
-        const bool full = resized || cols != lastW || rows != lastH;
-        if (full) {
-            lastW = cols;
-            lastH = rows;
-            front.resize(cols, rows);
-            back.resize(0, 0);
-        }
-        app.tick(nowSeconds());
-        if (cols < 90 || rows < 28) {
-            front.clear(theme::kBg);
-            front.text(1, 1, txt::kPencereCokKucukEn + std::to_string(cols) + "x" +
-                                 std::to_string(rows) + ")", theme::kBad, true);
-            front.text(1, 3, txt::kQCikis, theme::kDim);
-        } else {
-            app.draw(front);
-        }
-        term.write(front.render(full ? nullptr : &back));
-        back = front;
-        std::this_thread::sleep_for(std::chrono::milliseconds(8));
-    }
-    term.close();
-    return 0;
-}
-
 }  // namespace gfg::app

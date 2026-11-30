@@ -14,16 +14,12 @@
 #if defined(GARLYFG_HAS_LIVE)
 #include "garlyfg/live.hpp"
 #endif
-#include "tui/canvas.hpp"
-#include "tui/terminal.hpp"
 
 #if defined(_WIN32)
 #include <windows.h>
 #endif
 
 namespace gfg::app {
-
-using namespace gfg::tui;
 
 struct CliOptions {
     bool help = false;
@@ -62,8 +58,8 @@ struct CliOptions {
 bool parseCli(int argc, char** argv, CliOptions& o, std::string& err);
 void printHelp();
 int runHeadless(const CliOptions& o);
-int runUiTest(const CliOptions& cli);
-int runInteractive(const CliOptions& cli);
+int runUiTest(const CliOptions& cli);       // gui/main_window.cpp
+int runInteractive(const CliOptions& cli);  // gui/main_window.cpp
 #if defined(GARLYFG_HAS_LIVE)
 int runListWindows();
 int runMeasureFps(const CliOptions& o);
@@ -138,98 +134,108 @@ void updateSettingFromOption(AppSettings& settings, int option, const std::vecto
                              const std::vector<AdapterInfo>& adapters);
 void applySettingsToCli(const AppSettings& settings, CliOptions& cli);
 
+// Application state and actions behind the GUI: settings, game mode, demo, tests, profiles and the log.
+// The GUI (gui/main_window.cpp) only draws this state and calls the actions.
 class App {
 public:
     explicit App(const CliOptions& cli, bool loadSaved = false);
     ~App();
-    bool quit() const;
 
-#if defined(GARLYFG_HAS_LIVE)
-    void openPicker();
-    static int guessGameWindow(const std::vector<CaptureWindowInfo>& list);
-    void startLive(uintptr_t hwnd, const std::string& title);
-    void stopLive();
-    void handleHotkey(const HotkeyListener::Event& e);
-    bool handlePickerKey(const KeyEvent& ev);
-    void openProfiles();
-    bool handleProfilesKey(const KeyEvent& ev);
-#endif
-    bool liveRunning() const;
-
-    void handleKey(const KeyEvent& ev);
-    void startDemo();
     void tick(double now);
-    void draw(Canvas& c);
     void log(const std::string& s);
-    DemoRunner& demo();
+    std::vector<std::string> logLines(size_t maxLines) const;  // newest last
+    bool consumeFirstRun();  // true once after the first start (no settings file yet)
 
-#if defined(GARLYFG_HAS_LIVE)
-    void testOpenPicker();
-    void testClosePicker();
-    void testWizard(bool on);
-    void testProfiles(bool on);
-#endif
-
-private:
-    void buildOptions(const CliOptions& cli);
-    double slowmoFactor() const;
-    double baseFps() const;
+    // Settings: options_ is the presentation view of settings_; changes are saved and applied at once.
+    const std::vector<Option>& options() const { return options_; }
+    void changeOption(int opt, int dir);
+    void setOption(int opt, int index);
+    bool advanced() const { return advanced_; }
+    void setAdvanced(bool on);
+    int visibleOptCount() const;
     int multiplier() const;
     bool adaptiveMode() const;
-    FGSettings currentSettings() const;
-    DemoConfig currentConfig() const;
-    void changeOption(int opt, int dir);
-    int visibleOptCount() const;
-    void saveSettings() const;
-    void saveProfile() const;
-    void writeSettings(const std::string& path, bool profile) const;
-    void loadSettings();
-    void loadSettingsFrom(const std::string& path);
+    const std::vector<AdapterInfo>& adapters() const { return adapters_; }
+
+    // Synthetic demo and the built-in tests.
+    DemoRunner& demo();
+    void startDemo();
     void toggleDemo();
-    bool taskBusy();
+    bool paused() const { return paused_; }
+    void togglePause();
+    void setPreviewSize(int w, int h);
+    const PreviewFrame& previewFrame() const { return current_; }
+    double effectiveFps() const { return effectiveFps_; }
+    int shownFrames() const { return shown_; }
+    std::vector<float> demoHistory() const { return {history_.begin(), history_.end()}; }
+    DemoConfig currentConfig() const;
+    double slowmoFactor() const;
+    bool taskRunning() const { return taskBusy_; }
     void runBenchmark();
     void runQuality();
 
-    void drawTitle(Canvas& c, int W);
-    void drawSettings(Canvas& c, int x, int y, int w, int h);
-    void drawAdapters(Canvas& c, int x, int y, int w, int h);
-    void drawPreview(Canvas& c, int x, int y, int w, int h);
-    void drawStats(Canvas& c, int x, int y, int w, int h);
-    void drawLog(Canvas& c, int x, int y, int w, int h);
-    void drawHelp(Canvas& c, int y, int W);
+    bool liveRunning() const;
 #if defined(GARLYFG_HAS_LIVE)
-    void drawWizard(Canvas& c, int x, int y, int w, int h);
-    void drawPicker(Canvas& c, int x, int y, int w, int h);
-    void drawLive(Canvas& c, int x, int y, int w, int h);
-    void drawLiveStats(Canvas& c, int x, int y, int w, int h);
-    void drawProfiles(Canvas& c, int x, int y, int w, int h);
-#endif
-
-#if defined(GARLYFG_HAS_LIVE)
-    LiveSession live_;
-    HotkeyListener hotkeys_;
-    bool picker_ = false;
-    std::vector<CaptureWindowInfo> windows_;
-    int pickSel_ = 0;
-    double testGameLaunched_ = 0.0;  // T in the picker: fg_testwindow started, waiting for its window
+    // Game mode
+    void refreshWindows();
+    const std::vector<CaptureWindowInfo>& windows() const { return windows_; }
+    int suggestedWindow() const { return suggested_; }  // -1: no window looks like a game
+    static int guessGameWindow(const std::vector<CaptureWindowInfo>& list);
+    void startLive(uintptr_t hwnd, const std::string& title);
+    void stopLive();
+    LiveStats liveStats() const { return live_.stats(); }
+    const std::string& liveTitle() const { return liveTitle_; }
+    const std::string& liveProcess() const { return liveProcess_; }
+    bool autoStart() const { return autoStart_; }
+    void toggleAutoStart();
+    std::vector<float> liveHistory() const { return {liveHistory_.begin(), liveHistory_.end()}; }
     void launchTestGame();
-    uintptr_t liveHwnd_ = 0;
-    std::string liveTitle_;
-    std::string liveProcess_;
-    bool autoStart_ = false;
-    std::string autoSuppress_;
-    double lastAutoScan_ = 0.0;
-    bool wizard_ = false;
-    // Profile manager (L): per-game profiles in %APPDATA%/GarlyFG/profiller.
+    bool testGameStarting() const { return testGameLaunched_ > 0.0; }
+    bool hotkeyToggle() const { return hotkeys_.toggleRegistered(); }
+    bool hotkeyMultiplier() const { return hotkeys_.multiplierRegistered(); }
+    bool hotkeyCounter() const { return hotkeys_.counterRegistered(); }
+
+    // Per-game profiles in %APPDATA%/GarlyFG/profiller.
     struct ProfileEntry {
         std::string exe;      // file name without .ini
         std::string summary;  // "3x · Dengeli"
         bool autoStart = false;
     };
-    bool profiles_ = false;
+    void refreshProfiles();
+    const std::vector<ProfileEntry>& profiles() const { return profileList_; }
+    void loadProfile(int i);
+    void writeProfile(int i);
+    void toggleProfileAutoStart(int i);
+    void deleteProfile(int i);
+
+    const SystemHints& hints() const { return hints_; }
+    void refreshHints();
+#endif
+
+private:
+    void buildOptions(const CliOptions& cli);
+    double baseFps() const;
+    FGSettings currentSettings() const;
+    void saveSettings() const;
+    void saveProfile() const;
+    void writeSettings(const std::string& path, bool profile) const;
+    void loadSettings();
+    void loadSettingsFrom(const std::string& path);
+    bool taskBusy();
+
+#if defined(GARLYFG_HAS_LIVE)
+    void handleHotkey(const HotkeyListener::Event& e);
+
+    LiveSession live_;
+    HotkeyListener hotkeys_;
+    std::vector<CaptureWindowInfo> windows_;
+    int suggested_ = -1;
+    double testGameLaunched_ = 0.0;  // test game started, waiting for its window
+    uintptr_t liveHwnd_ = 0;
+    std::string liveTitle_;
+    std::string autoSuppress_;
+    double lastAutoScan_ = 0.0;
     std::vector<ProfileEntry> profileList_;
-    int profSel_ = 0;
-    bool profDeleteArmed_ = false;
     SystemHints hints_;
     std::string lastLiveError_, lastLiveWarning_;
     std::string lastLiveStatus_;
@@ -238,18 +244,19 @@ private:
     uint64_t lastLiveReal_ = 0;
     std::deque<float> liveHistory_;
 #endif
+    bool firstRun_ = false;
+    std::string liveProcess_;  // game of the running / last game mode session (profile name)
+    bool autoStart_ = false;
 
     std::vector<AdapterInfo> adapters_;
     std::vector<Option> options_;  // presentation-only view of settings_
     AppSettings settings_;
-    int selected_ = 0;
     bool advanced_ = false;
-    bool quit_ = false;
     bool paused_ = false;
 
     DemoRunner demo_;
     PreviewFrame current_;
-    int previewW_ = 64, previewH_ = 36;
+    int previewW_ = 640, previewH_ = 360;
     double nextShow_ = 0;
     int shown_ = 0;
     int underflows_ = 0;
@@ -263,7 +270,7 @@ private:
     std::thread task_;
     std::atomic<bool> taskBusy_{false};
 
-    std::mutex logMutex_;
+    mutable std::mutex logMutex_;
     std::deque<std::string> logs_;
     std::FILE* logFile_ = nullptr;
     double logStart_ = nowSeconds();

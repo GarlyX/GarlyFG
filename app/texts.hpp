@@ -1,5 +1,5 @@
 #pragma once
-// User-facing texts of the TUI that are looked up by key (first step towards localisation; Turkish only).
+// User-facing texts of the GUI that are looked up by key (first step towards localisation; Turkish only).
 // optionHelp texts are word-wrapped onto two lines of the settings panel, which is 32 characters wide in the
 // narrowest layout: keep them to about 60 characters.
 
@@ -7,7 +7,7 @@
 
 namespace gfg::app {
 
-// TUI texts (app.cpp, panels.cpp). One place for wording changes and a later translation; the names follow
+// GUI texts (app.cpp, gui/). One place for wording changes and a later translation; the names follow
 // the first words of each text.
 namespace txt {
 inline constexpr const char* k0fMbGarlyfgSureci = "%.0f MB (GarlyFG süreci)";
@@ -73,7 +73,7 @@ inline constexpr const char* kEkranKarti2 = "Ekran kartı: ";
 inline constexpr const char* kEkranKartlari = "Ekran Kartları";
 inline constexpr const char* kEkranaUyarlaCarpanindaSinir = "   'Ekrana uyarla' çarpanında sınır şart değil ama sabit bir FPS daha akıcıdır.";
 inline constexpr const char* kEkranaUyarlaEnYuksek = " · 'Ekrana uyarla' en yüksek tazelemeyi hedefler.";
-inline constexpr const char* kEnterIleSentetikDemoyu = "Enter ile sentetik demoyu başlat.";
+inline constexpr const char* kEnterIleSentetikDemoyu = "Sentetik demo: Demo ve Test sayfası.";
 inline constexpr const char* kFpsSayaci = "FPS sayacı";
 inline constexpr const char* kGecerliAyarlarProfileYazildi = "Geçerli ayarlar profile yazıldı: ";
 inline constexpr const char* kGelismis = "gelişmiş";
@@ -130,7 +130,7 @@ inline constexpr const char* kOverlayFpsSayaciAcik = "Overlay FPS sayacı açık
 inline constexpr const char* kOverlayFpsSayaciKapali = "Overlay FPS sayacı kapalı.";
 inline constexpr const char* kOverlayYalnizcaOyunPenceresi = "Overlay yalnızca oyun penceresi öndeyken görünür ve tıklamaları oyuna geçirir.";
 inline constexpr const char* kOyunModuPencereSec = "Oyun Modu · Pencere Seç";
-inline constexpr const char* kOyunModuZatenCalisiyor = "Oyun modu zaten çalışıyor. Durdurmak için O tuşuna basın.";
+inline constexpr const char* kOyunModuZatenCalisiyor = "Oyun modu zaten çalışıyor. Durdurmak için Oyun Modu sayfasında DURDUR'a basın.";
 inline constexpr const char* kOyunPencereliVeyaKenarliksiz = "Oyun pencereli veya kenarlıksız tam ekran olmalı (özel tam ekran yakalanamaz).";
 inline constexpr const char* kOyunPenceresineGecinOverlay = ". Oyun penceresine geçin; overlay oyun öndeyken görünür.";
 inline constexpr const char* kOyundaAcKapat = "oyunda aç/kapat";
@@ -168,11 +168,11 @@ inline constexpr const char* kUretilmis = " üretilmiş · ";
 inline constexpr const char* kUretilmisKare = " ÜRETİLMİŞ KARE ";
 inline constexpr const char* kUyariCtrlAltM = "UYARI: Ctrl+Alt+M başka bir program tarafından kullanılıyor; çarpanı burada Ayarlar'dan değiştirin.";
 inline constexpr const char* kUyariCtrlAltH = "UYARI: Ctrl+Alt+H başka bir program tarafından kullanılıyor; sayacı burada Ayarlar'dan açıp kapatın.";
-inline constexpr const char* kUyariCtrlAltG = "UYARI: Ctrl+Alt+G kısayolu başka bir program tarafından kullanılıyor; Enter ile pencere seçin.";
+inline constexpr const char* kUyariCtrlAltG = "UYARI: Ctrl+Alt+G kısayolu başka bir program tarafından kullanılıyor; oyunu Oyun Modu sayfasından seçin.";
 inline constexpr const char* kVarsayilan = "varsayılan";
 inline constexpr const char* kVrrGSyncFreesync = "   VRR (G-SYNC / FreeSync) destekleniyor · Windows pencereli VRR ayarı: ";
-inline constexpr const char* kYaDaBuradaEnter = "Ya da burada Enter → oyun penceresini seçin → Enter.";
-inline constexpr const char* kYakalanabilirPencereBulunamadiR = "Yakalanabilir pencere bulunamadı. R ile yenileyin.";
+inline constexpr const char* kYaDaBuradaEnter = "Ya da Oyun Modu sayfasında oyun penceresini seçip OYUN MODUNU BAŞLAT'a basın.";
+inline constexpr const char* kYakalanabilirPencereBulunamadiR = "Yakalanabilir pencere bulunamadı. Oyunu açıp Yenile'ye basın.";
 inline constexpr const char* kYariSaydamHud = "Yarı saydam HUD";
 inline constexpr const char* kYesilSayacVeBu = "yeşil sayaç ve bu panel gösterir.";
 inline constexpr const char* kYuksek = "Yüksek";

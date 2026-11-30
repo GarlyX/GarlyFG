@@ -9,7 +9,7 @@ namespace gfg::app {
 
 bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
     o.anyArgs = argc > 1;
-    // Load defaults through the same schema used by TUI profiles; explicit CLI flags below override them.
+    // Load defaults through the same schema used by GUI profiles; explicit CLI flags below override them.
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) != "--config") continue;
         o.configFile = argv[i + 1];
@@ -168,10 +168,10 @@ void printHelp() {
     std::cout <<
         "GarlyFG " GARLYFG_VERSION_STRING " - her ekran kartında çalışan Frame Generation (2x-4x)\n\n"
         "Kullanım: garlyfg [seçenekler]\n"
-        "  (seçenek yok)            interaktif terminal arayüzü\n"
+        "  (seçenek yok)            pencereli arayüz (yalnız ayar seçenekleriyle de açılır)\n"
         "  --headless               arayüzsüz çalıştır, istatistikleri yazdır\n"
         "  --diag                   tanı raporu yaz (sürüm, GPU, HAGS/HDR, ayarlar, profiller, log, çökme dökümleri)\n"
-        "  --ui-test                arayüzü ekransız ~2 sn çalıştırıp metin olarak dök\n"
+        "  --ui-test                arayüzü ekransız ~2 sn çalıştır, her sayfanın PNG görüntüsünü %TEMP%\\garlyfg_ui'ye yaz\n"
         "  --frames N               headless modda gerçek kare sayısı (varsayılan 120)\n"
         "  --config DOSYA           surum=2 ayarlarını yükle; sonra verilen CLI seçenekleri dosyayı geçersiz kılar\n"
         "  -b, --backend B          auto | cpu | d3d11\n"
@@ -203,9 +203,8 @@ void printHelp() {
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
         "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir, Ctrl+Alt+H sayacı göster/gizle.\n"
-        "Arayüz tuşları: Enter OYUN MODU (pencere seç → Enter), O oyun modunu durdur, A gelişmiş ayarlar, D demo,\n"
-        "                Yukarı/Aşağı seç, Sol/Sağ değiştir,\n"
-        "                B benchmark, K kalite testi, S ağır çekim, P duraklat, Q çıkış\n";
+        "Arayüz: Oyun Modu sayfasında pencereyi seçip OYUN MODUNU BAŞLAT; Ayarlar, Profiller, Demo ve Test, Sistem, Günlük.\n"
+        "garlyfg-cli.exe aynı programın konsol sürümüdür (betikler çıktıyı beklemek için onu kullanmalı).\n";
 }
 
 int runHeadless(const CliOptions& o) {

@@ -24,6 +24,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force (Join-Path $stage "tools") | Out-Null
 $bin = Join-Path $build "bin\Release"
 Copy-Item (Join-Path $bin "garlyfg.exe") $stage
+Copy-Item (Join-Path $bin "garlyfg-cli.exe") $stage
 Get-ChildItem $bin -Filter "fg_*.exe" | Copy-Item -Destination (Join-Path $stage "tools")
 foreach ($doc in "README.md", "CHANGELOG.md", "LICENSE") {
     $p = Join-Path $root $doc

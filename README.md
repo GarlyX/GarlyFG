@@ -1,6 +1,6 @@
 # GarlyFG
 
-**Her ekran kartında çalışan Frame Generation — C++20, terminal arayüzlü.**
+**Her ekran kartında çalışan Frame Generation — C++20, Direct2D arayüzlü.**
 
 GarlyFG, iki gerçek kare arasındaki hareketi tahmin edip aralarına yapay kareler üretir
 (**Frame Gen** 2x, **Multi Frame Gen** 3x / 4x). Üreticiye özel donanım (Tensor/Optical Flow
@@ -31,8 +31,9 @@ gerçek kare N+1 ┘  (ileri + geri)      └── (4x Multi Frame Gen)
   nesne kenarlarındaki hale (halo) etkisini azaltır.
 - **Sahne kesmesi algılama**: ilgisiz iki kare asla harmanlanmaz, en yakın gerçek kare gösterilir.
 - **Frame pacing**: EMA aralık tahmini + slot kuyruğu + gecikme sınırı.
-- **Terminal UI**: canlı truecolor önizleme (yarım blok karakterler), ayarlar, GPU listesi, canlı performans,
-  bütçe göstergesi, süre grafiği, tek tuşla benchmark ve kalite testi.
+- **Pencereli arayüz** (Direct2D / DirectWrite, ek kütüphane yok; OCCT tarzı koyu tema, kırmızı vurgu): oyun
+  modu sayfasında pencere seçimi, canlı FPS / gecikme kutucukları ve grafikleri; açıklamalı ayarlar, oyun profilleri,
+  demo önizlemesi (gerçek / üretilmiş kare etiketiyle), benchmark ve kalite testi, sistem önerileri, günlük.
 
 ## Derleme
 
@@ -48,7 +49,7 @@ Visual Studio Developer PowerShell'de çalıştırın (veya `vcvars64.bat` sonra
 
 | CMake seçeneği         | Varsayılan | Açıklama                         |
 |------------------------|------------|----------------------------------|
-| `GARLYFG_BUILD_APP`    | ON         | `garlyfg` terminal uygulaması    |
+| `GARLYFG_BUILD_APP`    | ON         | `garlyfg.exe` (arayüz) + `garlyfg-cli.exe` (konsol) |
 | `GARLYFG_BUILD_TOOLS`  | ON         | `tools/` altındaki araçlar + testler |
 | `GARLYFG_ENABLE_D3D11` | ON (Win)   | D3D11 compute backend            |
 
@@ -59,18 +60,19 @@ içindir (CPU backend + araçlar, oyun modu yok); MSVC ve clang ile uyarısız d
 ## Kullanım
 
 ```powershell
-build\bin\garlyfg.exe                       # interaktif terminal arayüzü
-build\bin\garlyfg.exe --headless -m 4 --res 1920x1080 --frames 120
-build\bin\garlyfg.exe --help
+build\bin\garlyfg.exe                           # pencereli arayüz
+build\bin\garlyfg-cli.exe --headless -m 4 --res 1920x1080 --frames 120
+build\bin\garlyfg-cli.exe --help
 ```
 
 **En kolay kullanım:** `garlyfg.exe`'yi açık bırakın, oyuna geçin ve **Ctrl+Alt+G**'ye basın → Frame Gen o anda
 öndeki oyun penceresine uygulanır; tekrar basınca kapanır. **Ctrl+Alt+M** çarpanı (2x → 3x → 4x) değiştirir,
 **Ctrl+Alt+H** overlay sayacını gizler. Ayrıntılı kullanım ve sorun giderme: **[docs/kilavuz.md](docs/kilavuz.md)**.
 
-Arayüz tuşları: **`Enter` oyun modu** (pencere seç → Enter; oyun otomatik önerilir) · `O` oyun modunu durdur ·
-`↑↓` seç · `←→` değiştir · `L` oyun profilleri · `Y` kurulum önerileri · `A` gelişmiş ayarlar · `Q` çıkış. Gelişmiş modda ayrıca `D` demo, `F` FPS sayacı,
-`B` benchmark, `K` kalite testi, `S` ağır çekim, `P` duraklat. Pencere en az 90x28 karakter olmalı.
+Arayüz sayfaları: **Oyun Modu** (pencere seç → OYUN MODUNU BAŞLAT; oyun otomatik önerilir; çalışırken canlı sayılar,
+grafikler ve DURDUR) · **Ayarlar** · **Profiller** · **Demo ve Test** · **Sistem** (GPU'lar, kurulum önerileri, tanı
+raporu) · **Günlük**. `garlyfg-cli.exe` aynı programın konsol sürümüdür: komut satırı modları (`--capture`,
+`--headless`, `--diag` …) için onu kullanın, kabuk çıktıyı bekler.
 
 Temel ayarlar: **Çarpan** (2x/3x/4x), **Kalite** (Performans / Dengeli / Kalite), **Akış ölçeği** (Otomatik /
 %100 / %50 / %25 / %12.5), **Gecikme** (Düşük / Dengeli / Pürüzsüz), **FPS sayacı**, **Kesme algılama**, **Ekran kartı**.
@@ -81,7 +83,7 @@ hareket çözünürlüğünü kendiliğinden düşürür / yükseltir. Ayarlar `
 
 ## Oyun modu (gerçek oyunlarda Frame Gen)
 
-`garlyfg.exe` açıkken oyuna geçip **Ctrl+Alt+G** (veya arayüzde `Enter` → pencere seç): oyun penceresi yakalanır
+`garlyfg.exe` açıkken oyuna geçip **Ctrl+Alt+G** (veya Oyun Modu sayfasında pencere seç → BAŞLAT): oyun penceresi yakalanır
 (Windows.Graphics.Capture, isteğe bağlı DXGI), ara kareler GPU'da üretilir ve oyunun üstündeki tıklanmaz bir
 overlay'de gösterilir. Oyuna kod enjekte edilmez. Pencereli veya kenarlıksız tam ekran gerekir.
 
