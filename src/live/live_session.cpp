@@ -500,6 +500,8 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
 
     double presentSum = 0, acquireSum = 0, pushSum = 0;
     uint64_t presentCount = 0, acquireCount = 0, pushCount = 0;
+    double queueLatSum = 0;  // pacer queue latency of the real frames of the current 1 s window
+    uint64_t queueLatCount = 0;
     double dispLatSum = 0;
     int dispLatCount = 0;
     // Output frame intervals for the overlay frame-time graph (Phase 18).
@@ -721,7 +723,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         }
         stats.motionMs = lastMotionMs;
         stats.interpMs = lastInterpMs;
-        stats.latencyMs = pacer.queueLatency() * 1000.0;
+        // Averaged over the 1 s statistics window like the other numbers: published per frame it jumped on every
+        // read (the GUI showed a new value at each redraw, e.g. while the mouse moved over it).
+        queueLatSum += pacer.queueLatency() * 1000.0;
+        ++queueLatCount;
         stats.sceneChange = fg.stats().sceneChange;
         stats.sceneCuts += fg.stats().sceneChange ? 1 : 0;
         stats.realFrames += 1;
@@ -741,6 +746,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.halfRate = halfRate;
             stats.ratio = pacer.effectiveRatio();
             stats.presentMs = presentCount ? presentSum / presentCount : 0.0;
+            if (queueLatCount > 0) stats.latencyMs = queueLatSum / static_cast<double>(queueLatCount);
+            queueLatSum = 0;
+            queueLatCount = 0;
             if (adaptive && halfRateAllowed && stats.refreshHz > 1.0) {
                 const double periodMs = 1000.0 / stats.refreshHz;
                 if (!halfRate) {
