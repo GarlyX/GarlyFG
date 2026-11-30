@@ -79,7 +79,7 @@ private:
     float viewW_ = 1280, viewH_ = 800;
     Page page_ = Page::Game;
     bool dirty_ = true;
-    bool timerRes_ = false;
+    double lastDraw_ = 0;  // time of the last drawn frame (frame cap)
 
     // Game page
     uintptr_t pickHwnd_ = 0;

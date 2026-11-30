@@ -2,7 +2,6 @@
 
 #include <dwmapi.h>
 #include <shellapi.h>
-#include <timeapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -278,18 +277,17 @@ int MainWindow::run(int showCmd) {
     ShowWindow(hwnd_, showCmd);
     UpdateWindow(hwnd_);
 
-    double lastFrame = 0;
+    double lastFrame = 0, lastTick = 0;
     for (;;) {
         const double timeout = nextTimeout();
-        const bool fast = timeout < 0.02;
-        if (fast != timerRes_) {  // 1 ms timer resolution only while the demo animates
-            if (fast) timeBeginPeriod(1);
-            else timeEndPeriod(1);
-            timerRes_ = fast;
-        }
+        // Mouse moves only mark the window dirty; the redraw waits for the frame cap. A 1000 Hz mouse used to redraw
+        // the window hundreds of times a second, which took GPU time from the game and made game mode's latency jump.
+        const double minInterval = app_.liveRunning() ? 1.0 / 30.0 : 1.0 / 60.0;
         const double now0 = nowSeconds();
-        const double wait = std::max(0.0, lastFrame + timeout - now0);
-        MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(wait * 1000.0), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        double wait = std::max(0.0, lastFrame + timeout - now0);
+        if (dirty_) wait = std::min(wait, std::max(0.0, lastDraw_ + minInterval - now0));
+        MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(std::ceil(wait * 1000.0)), QS_ALLINPUT,
+                                    MWMO_INPUTAVAILABLE);
         MSG msg;
         bool quit = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -299,8 +297,11 @@ int MainWindow::run(int showCmd) {
         }
         if (quit) break;
         const double now = nowSeconds();
-        app_.tick(now);
-        sample(now);
+        if (now - lastTick >= 0.01) {  // also capped: tick reads game mode's statistics under its lock
+            lastTick = now;
+            app_.tick(now);
+            sample(now);
+        }
 #if defined(GARLYFG_HAS_LIVE)
         if (page_ == Page::Game && !app_.liveRunning() && now - lastWindowScan_ > 3.0) {
             lastWindowScan_ = now;
@@ -312,14 +313,14 @@ int MainWindow::run(int showCmd) {
             dirty_ = true;
             lastFrame = now;
         }
-        if (dirty_ && !IsIconic(hwnd_)) frame();
+        if (dirty_ && !IsIconic(hwnd_) && now - lastDraw_ >= minInterval) frame();
     }
-    if (timerRes_) timeEndPeriod(1);
     return 0;
 }
 
 void MainWindow::frame() {
     dirty_ = false;
+    lastDraw_ = nowSeconds();
     if (hwnd_ && g_.occluded()) return;
     if (!g_.begin()) return;
     g_.clear(theme::kBg);
