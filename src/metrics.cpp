@@ -1,6 +1,8 @@
 #include "garlyfg/metrics.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <vector>
 #include <cmath>
 
 namespace gfg {
@@ -79,6 +81,31 @@ double borderPsnr(const ImageRGBA8& a, const ImageRGBA8& b, int strip) {
     const double mse = se / (static_cast<double>(n) * 3.0);
     if (mse <= 1e-10) return 99.0;
     return std::min(99.0, 10.0 * std::log10(255.0 * 255.0 / mse));
+}
+
+double worstBlockShare(const ImageRGBA8& a, const ImageRGBA8& b, int block, double fraction) {
+    if (a.width != b.width || a.height != b.height || a.empty() || block < 1) return 0.0;
+    const int bw = a.width / block, bh = a.height / block;
+    if (bw < 1 || bh < 1) return 0.0;
+    std::vector<double> e(static_cast<size_t>(bw) * bh, 0.0);
+    double total = 0.0;
+    for (int y = 0; y < bh * block; ++y)
+        for (int x = 0; x < bw * block; ++x) {
+            const size_t i = (static_cast<size_t>(y) * a.width + x) * 4;
+            double se = 0.0;
+            for (int c = 0; c < 3; ++c) {
+                const double d = static_cast<double>(a.pixels[i + c]) - b.pixels[i + c];
+                se += d * d;
+            }
+            e[static_cast<size_t>(y / block) * bw + x / block] += se;
+            total += se;
+        }
+    if (total <= 0.0) return 0.0;
+    const size_t n = std::max<size_t>(1, static_cast<size_t>(e.size() * fraction));
+    std::nth_element(e.begin(), e.begin() + static_cast<std::ptrdiff_t>(n - 1), e.end(), std::greater<double>());
+    double worst = 0.0;
+    for (size_t k = 0; k < n; ++k) worst += e[k];
+    return worst / total;
 }
 
 double edgePsnr(const ImageRGBA8& out, const ImageRGBA8& ref) {

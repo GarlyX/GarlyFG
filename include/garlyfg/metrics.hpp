@@ -17,6 +17,9 @@ double meanAbsDiff(const ImageRGBA8& a, const ImageRGBA8& b);
 double edgePsnr(const ImageRGBA8& out, const ImageRGBA8& ref);
 // PSNR of the outer `strip` pixels only (all four sides): content entering / leaving the screen on camera motion.
 double borderPsnr(const ImageRGBA8& out, const ImageRGBA8& ref, int strip = 32);
+// Share of the total squared error that sits in the worst `fraction` of `block`x`block` tiles (0..1). Concentrated
+// error (high share) is what the eye sees as blocks / tears; spread error reads as softness.
+double worstBlockShare(const ImageRGBA8& out, const ImageRGBA8& ref, int block = 16, double fraction = 0.05);
 
 // Temporal flicker of the error between two consecutive generated frames:
 // mean |(out1 - ref1) - (out0 - ref0)| over RGB, 0..255. A stable generator keeps its (small)

@@ -314,7 +314,9 @@ int runCorpus(const tools::Args& args) {
                     continue;
                 }
                 borderLines.push_back(name + " " + std::to_string(stride) + "x " + fg->name() + ": GarlyFG " +
-                                      tools::f2(r.borderFG) + " dB, karışım " + tools::f2(r.borderBlend) + " dB");
+                                      tools::f2(r.borderFG) + " dB, karışım " + tools::f2(r.borderBlend) + " dB | bloklanma (en kötü %5 blok payı) %" +
+                                      tools::f2(100.0 * r.blockShareFG, "%.0f") + " | kopyadan kötü kare " +
+                                      std::to_string(r.worseThanCopy) + "/" + std::to_string(r.samples));
                 Sum& sum = perStride[stride];
                 sum.gain += gain;
                 sum.psnr += r.psnrFG;
@@ -325,7 +327,7 @@ int runCorpus(const tools::Args& args) {
     std::printf("\n");
     table.print();
     // Outer 32 px of the frame: smearing where content enters the screen on camera motion.
-    std::printf("\nKenar şeridi (dış 32 px) PSNR:\n");
+    std::printf("\nKenar şeridi (dış 32 px) PSNR, bloklanma, kopyadan kötü kareler:\n");
     for (const auto& l : borderLines) std::printf("  %s\n", l.c_str());
     if (dirs.size() > 1 || backends.size() > 1)
         for (const auto& [stride, sum] : perStride)

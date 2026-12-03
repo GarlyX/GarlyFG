@@ -51,6 +51,8 @@ struct CorpusResult {
     double psnrFG = 0, ssimFG = 0, edgeFG = 0, flickerFG = 0;
     double psnrBlend = 0, psnrDup = 0, edgeBlend = 0, flickerBlend = 0;
     double borderFG = 0, borderBlend = 0;  // outer 32 px (content entering the screen)
+    double blockShareFG = 0;               // share of the error in the worst 5 % of 16x16 tiles (blockiness)
+    int worseThanCopy = 0;                 // generated frames below the nearest real frame (PSNR)
 };
 // extrapolate: frames after B are predicted from A -> B (t = 1 + k / stride) and compared with the recorded frames
 // that follow B; "blend" and "dup" are then the newest real frame repeated. dumpDir: writes the predictions
