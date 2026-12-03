@@ -29,6 +29,21 @@ build\bin\garlyfg-cli.exe --capture "oyun adı" --target 120 # sabit 120 FPS ç�
   Simülasyonda (`fg_pacing --refresh 200 --target 200`) içerik titremesi sabit çarpana göre 1.5–3.2 ms'den
   ~1.2 ms'ye, tekrar eden tazeleme oranı %7–29'dan ~%3'e iner.
 
+  Oran **oyunun kare aralığından** (yakalama zaman damgaları) hesaplanır, GarlyFG'nin kendi işleme hızından değil;
+  ayrıca gerçek kare başına sunumlar kaynak aralığının ~%85'ine sığacak kadar sınırlanır (sunum maliyeti ölçülür).
+  Eski sürümde ekran kartı doluyken her sunum 4–14 ms sürüyor, döngü geride kalıyor, oran bununla birlikte 8x'e
+  tırmanıp oyunu 4 FPS'e düşürüyordu (The Last of Us Part I, 2026-12-01). Red Dead Redemption 2'de (2026-12-03,
+  1080p, 200 Hz): oyun 63 FPS → çıkış 186 FPS, oran 2.7–3.5x, gecikme 12.5 ms.
+
+- **Takılmadan sonra**: oyun ya da GarlyFG takıldığında (ör. ilk sunumların yüzlerce ms sürmesi) yakalama havuzu
+  dolar ve en yeni kare bile eski kalır. Bu kare 2 kare süresi + 10 ms'den eskiyse kısa bir süre yenisi beklenir;
+  4 kare aralığından uzun bir boşluktan sonraki gerçek kare ara karesiz gösterilir ve kare aralığı tahmini bozulmaz.
+  RDR2'de 10 aç / kapat: oyun öndeyken her oturumda 3. saniyeden sonra gecikme ≤ 13.5 ms, 1x saniyesi yok.
+- **Overlay gizliyken** (oyun önde değil) çıkış FPS'i 0, ekran gecikmesi "gizli" olarak raporlanır.
+- **Ultra (tahmin)** belirgin hızlı dönüşlerde (kare başına görüntü genişliğinin %2.5'inden fazla hareket) o anlık
+  ara kareye geçer, sakinleşince (%1.5 altı, 8 kare) tahmine döner; tahmin hızlı dönüşte yırtılıyordu.
+  `GARLYFG_ULTRA_ALWAYS_PREDICT=1` eski davranış (karşılaştırma için).
+
 - Oyun **pencereli** veya **kenarlıksız tam ekran** çalışmalı (özel/exclusive tam ekran yakalanamaz).
 - **Güvenilirlik:** GPU sıfırlanırsa (TDR / sürücü güncellemesi) ya da oyun penceresi başka bir monitöre
   taşınırsa oyun modu yakalamayı, ara kare üretimini ve overlay'i kendiliğinden yeniden kurar (panelde "Kurtarma",

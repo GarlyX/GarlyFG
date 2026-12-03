@@ -16,14 +16,30 @@ constexpr size_t kMaxEvents = 200;
 void Telemetry::update(double now, const LiveStats& s, const std::string& game, const std::string& mode) {
     if (!samples_.empty() && now - samples_.back().t < 1.0) return;
     if (s.captureFps <= 0 && s.outputFps <= 0) return;  // still starting: nothing measured yet
-    const bool newSession = sessions_.empty() || now - sessions_.back().end > 3.0 || game != game_;
+    // A settings change restarts game mode on the same game (a few seconds, longer while shaders compile): that is
+    // one session with an event, not a new one - the history used to start over at every change. A different game or
+    // a long pause starts a new session.
+    const bool newSession = sessions_.empty() || now - sessions_.back().end > 60.0 || game != game_;
     if (newSession) {
         sessions_.push_back({now, now});
         events_.push_back({now, 0, "Oyun modu: " + game});
         lastCuts_ = s.sceneCuts;
         lastRecoveries_ = s.recoveries;
         lastFlow_ = s.flowLevel;
+        realBase_ = generatedBase_ = droppedBase_ = 0;
+        lastReal_ = s.realFrames;
+    } else if (mode != mode_ || s.realFrames < lastReal_) {
+        // The game mode session restarted (its counters start at 0 again): keep the totals running.
+        if (s.realFrames < lastReal_) {
+            realBase_ = realFrames_;
+            generatedBase_ = generatedFrames_;
+            droppedBase_ = dropped_;
+            lastCuts_ = s.sceneCuts;
+            lastRecoveries_ = s.recoveries;
+        }
+        if (mode != mode_ && !mode_.empty()) events_.push_back({now, 4, "Ayar değişti: " + mode_ + " → " + mode});
     }
+    lastReal_ = s.realFrames;
     sessions_.back().end = now;
     game_ = game;
     mode_ = mode;
@@ -47,9 +63,9 @@ void Telemetry::update(double now, const LiveStats& s, const std::string& game, 
     samples_.push_back(x);
     while (samples_.size() > kMaxSamples) samples_.pop_front();
     while (sessions_.size() > 1 && sessions_.front().end < samples_.front().t) sessions_.erase(sessions_.begin());
-    realFrames_ = s.realFrames;
-    generatedFrames_ = s.generatedFrames;
-    dropped_ = s.droppedCaptures;
+    realFrames_ = realBase_ + s.realFrames;
+    generatedFrames_ = generatedBase_ + s.generatedFrames;
+    dropped_ = droppedBase_ + s.droppedCaptures;
     if (s.flowLevel != lastFlow_) {
         events_.push_back({now, 1, std::string("Akış ölçeği ") + flowLevelName(lastFlow_) + " → " + flowLevelName(s.flowLevel)});
         lastFlow_ = s.flowLevel;
@@ -71,6 +87,7 @@ void Telemetry::reset() {
     sessions_.clear();
     events_.clear();
     realFrames_ = generatedFrames_ = dropped_ = lastCuts_ = 0;
+    realBase_ = generatedBase_ = droppedBase_ = lastReal_ = 0;
     lastRecoveries_ = 0;
     lastFlow_ = -1;
 }

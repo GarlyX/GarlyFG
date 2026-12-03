@@ -164,11 +164,12 @@ bool parseCli(int argc, char** argv, CliOptions& o, std::string& err) {
     return true;
 }
 
-void printHelp() {
-    std::cout <<
+const char* helpText() {
+    return
         "GarlyFG " GARLYFG_VERSION_STRING " - her ekran kartında çalışan Frame Generation (2x-4x)\n\n"
         "Kullanım: garlyfg [seçenekler]\n"
         "  (seçenek yok)            pencereli arayüz (yalnız ayar seçenekleriyle de açılır)\n"
+        "  -h, --help               bu yardım\n"
         "  --headless               arayüzsüz çalıştır, istatistikleri yazdır\n"
         "  --diag                   tanı raporu yaz (sürüm, GPU, HAGS/HDR, ayarlar, profiller, log, çökme dökümleri)\n"
         "  --ui-test                arayüzü ekransız ~2 sn çalıştır, her sayfanın PNG görüntüsünü %TEMP%\\garlyfg_ui'ye yaz\n"
@@ -176,7 +177,7 @@ void printHelp() {
         "  --config DOSYA           surum=2 ayarlarını yükle; sonra verilen CLI seçenekleri dosyayı geçersiz kılar\n"
         "  -b, --backend B          auto | cpu | d3d11\n"
         "  --adapter N|warp         GPU adaptör indeksi (fg_gpuinfo ile listele)\n"
-        "  -m, --multiplier N       2 | 3 | 4 | auto (oyun modu: ekran tazelemesine uyarla)\n"
+        "  -m, --multiplier N       2 (varsayılan) | 3 | 4 | auto (oyun modu: ekran tazelemesine uyarla)\n"
         "  -q, --quality Q          performance | balanced | quality\n"
         "  --scene S                objects | pan | rotate | fast | scenecut\n"
         "  --fps F                  temel (gerçek) FPS, varsayılan 30\n"
@@ -184,14 +185,17 @@ void printHelp() {
         "Oyun modu (gerçek pencere yakalama + overlay, D3D11):\n"
         "  --list-windows           yakalanabilir pencereleri listele\n"
         "  --capture METİN          başlığı/işlem adı METİN içeren pencereye Frame Gen uygula\n"
-        "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar)\n"
-        "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle (oyunda Ctrl+Alt+H aç/kapat)\n"
+        "  --measure-fps METİN      oyunun kendi FPS'ini ölç (Frame Gen yok; taban ölçümü), --seconds kadar\n"
+        "  --seconds N              N saniye sonra dur (varsayılan: pencere kapanana kadar; --measure-fps: 10)\n"
+        "  --no-counter             overlay'deki GarlyFG FPS sayacını gizle\n"
         "  --counter-pos P          tl (varsayılan) | tr | bl | br  sayacın köşesi\n"
         "  --counter-scale S        0.5..3 sayaç boyutu (varsayılan 1)\n"
         "  --counter-detail on|off  ikinci satır: gecikme (ms) ve çıkış/gerçek oranı\n"
-        "  --latency M              low (varsayılan) | balanced | smooth | ultra (tahmin: gerçek kare hemen, ara kareler ileri tahmin)\n"
+        "  --latency M              auto (varsayılan) | low | balanced | smooth | ultra (tahmin: gerçek kare hemen, ara kareler\n"
+        "                           ileri tahmin)\n"
         "  --flow F                 auto (varsayılan) | 100 | 50 | 25 | 12  akış ölçeği (%)\n"
         "  --target T               refresh | FPS  hedef FPS modu: kesirli çarpanla sabit çıkış (ör. 47 -> 200)\n"
+        "  --max-ratio R            1..8 (varsayılan 8)  hedef FPS / ekrana uyarla: gerçek kare başına en çok R çıkış karesi\n"
         "  --vblank V               off (varsayılan) | on  ekran tazelemesine kilitli sunum (deneysel)\n"
         "  --sync-gpu               her aşamada GPU'yu bekle (ölçüm için; gecikmeyi artırır)\n"
         "  --capture-api A          auto (varsayılan, WGC) | wgc | dxgi  yakalama arka ucu (dxgi: overlay kayıt yazılımlarında da görünmez)\n"
@@ -202,11 +206,14 @@ void printHelp() {
         "  --hud-protect on|off     sabit HUD / altyazı koruması (varsayılan açık)\n"
         "  --hud x,y,g,y            her zaman sabit tutulacak bölge, pencerenin yüzdesi (ör. mini harita 80,75,18,22; en fazla 4)\n"
         "  --always-show            oyun önde değilken de overlay'i göster (test için)\n\n"
-        "Oyundayken: Ctrl+Alt+G Frame Gen aç/kapat, Ctrl+Alt+M çarpanı değiştir, Ctrl+Alt+H sayacı göster/gizle.\n"
-        "Arayüz: Oyun Modu sayfasında pencereyi seçip OYUN MODUNU BAŞLAT; Ayarlar (FPS sayacı dahil), Profiller,\n"
-        "        Telemetri, Sistem, Günlük.\n"
+        "Arayüz: Oyun Modu sayfasında pencereyi seçip OYUN MODUNU BAŞLAT; Ayarlar (FPS sayacı, kısayollar dahil),\n"
+        "        Profiller, Telemetri, Sistem, Günlük.\n"
+        "Kısayollar (yalnız pencereli arayüz açıkken; Ayarlar'dan değiştirilebilir): varsayılan Ctrl+Alt+G Frame Gen\n"
+        "        aç/kapat, Ctrl+Alt+M çarpanı değiştir, Ctrl+Alt+H sayacı göster/gizle. --capture ile kısayol yoktur.\n"
         "garlyfg-cli.exe aynı programın konsol sürümüdür (betikler çıktıyı beklemek için onu kullanmalı).\n";
 }
+
+void printHelp() { std::cout << helpText(); }
 
 int runHeadless(const CliOptions& o) {
     FrameGenerator gen;

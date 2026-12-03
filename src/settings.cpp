@@ -97,6 +97,9 @@ MotionParams resolveMotionParams(const FGSettings& s, int width, int height) {
     if (s.flowLevel >= 0) p.finestLevel = std::min(s.flowLevel, 3);
     p.finestLevel = std::min(p.finestLevel, p.levels - 1);
     p.light = s.lightInterp;
+    // Exhaustive radius at the coarsest level. 12 (+-192 px at 720p) was tried on 2026-12-03: +0.09 dB on a 125-degree
+    // flick recording, but frames that used to count as scene cuts (nearest real frame shown) were interpolated and
+    // tore into blocks where content entered the screen - kept at 4 (clean image first).
     p.coarseRadius = 4;
     p.lambda = 0.004f;
     return p;

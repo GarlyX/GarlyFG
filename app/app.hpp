@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <deque>
@@ -57,6 +58,7 @@ struct CliOptions {
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o, std::string& err);
+const char* helpText();  // the --help text (tests compare it with parseCli)
 void printHelp();
 int runHeadless(const CliOptions& o);
 int runUiTest(const CliOptions& cli);       // gui/main_window.cpp
@@ -68,6 +70,11 @@ int runCapture(const CliOptions& o);
 #endif
 
 std::string fmt(const char* f, double v);
+// In-game shortcuts: "Ctrl+Alt+G" <-> RegisterHotKey modifiers (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4) + virtual key.
+bool parseHotkey(const std::string& text, unsigned& mods, unsigned& vk);
+std::string hotkeyName(unsigned mods, unsigned vk);
+const std::vector<std::string>& hotkeyChoices();  // [0] = "Kapalı"
+int hotkeyChoiceIndex(const std::string& name);   // -1: not in the list
 std::string warningKind(const std::string& w);
 std::string formatBytes(uint64_t b);
 std::string settingsPath();
@@ -100,7 +107,8 @@ public:
     };
 
     ~HotkeyListener() { stop(); }
-    void start();
+    // keys: "Ctrl+Alt+G" form per Kind (Toggle, Multiplier, Counter); "" = not registered.
+    void start(const std::string (&keys)[3]);
     void stop();
     bool poll(Event& e);
     bool toggleRegistered() const { return okToggle_; }
@@ -111,6 +119,7 @@ private:
     std::thread thread_;
     std::atomic<DWORD> tid_{0};
     std::atomic<bool> ready_{false}, okToggle_{false}, okMult_{false}, okCounter_{false};
+    unsigned mods_[3] = {}, vks_[3] = {};
     std::mutex mutex_;
     std::deque<Event> events_;
 };
@@ -194,6 +203,12 @@ public:
     std::vector<float> liveHistory() const { return {liveHistory_.begin(), liveHistory_.end()}; }
     void launchTestGame();
     bool testGameStarting() const { return testGameLaunched_ > 0.0; }
+    // In-game shortcuts: 0 Frame Gen on/off, 1 multiplier, 2 counter. name "" = off.
+    const std::string& hotkeyName(int i) const { return settings_.hotkeys[std::clamp(i, 0, 2)]; }
+    void setHotkey(int i, const std::string& name);
+    bool hotkeyRegistered(int i) const {
+        return i == 0 ? hotkeys_.toggleRegistered() : i == 1 ? hotkeys_.multiplierRegistered() : hotkeys_.counterRegistered();
+    }
     bool hotkeyToggle() const { return hotkeys_.toggleRegistered(); }
     bool hotkeyMultiplier() const { return hotkeys_.multiplierRegistered(); }
     bool hotkeyCounter() const { return hotkeys_.counterRegistered(); }
@@ -227,6 +242,7 @@ private:
 
 #if defined(GARLYFG_HAS_LIVE)
     void handleHotkey(const HotkeyListener::Event& e);
+    void registerHotkeys();  // (re)registers settings_.hotkeys and logs which ones another program holds
 
     LiveSession live_;
     HotkeyListener hotkeys_;

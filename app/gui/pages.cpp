@@ -216,7 +216,8 @@ float MainWindow::pageGameIdle(const RectF& r) {
         TextStyle sub;
         sub.size = 12.0f;
         sub.color = theme::kMuted;
-        g_.text(w.process + "  ·  " + std::to_string(w.width) + "×" + std::to_string(w.height),
+        g_.text(w.process + "  ·  " + std::to_string(w.width) + "×" + std::to_string(w.height) +
+                    (w.minimized ? "  ·  küçültülmüş (açılınca başlar)" : ""),
                 {row.x + 16.0f, row.y + 27.0f, row.w - 140.0f, 20.0f}, sub);
         y += 54.0f;
     }
@@ -243,8 +244,10 @@ float MainWindow::pageGameIdle(const RectF& r) {
     tt.color = theme::kDim;
     tt.wrap = true;
     tt.vcenter = false;
-    g_.text("Oyundayken Ctrl+Alt+G ile o anda öndeki oyuna Frame Gen uygulanır; GarlyFG'ye geçmeniz gerekmez. "
-            "Overlay yalnızca oyun öndeyken görünür ve tıklamaları oyuna geçirir.",
+    g_.text((app_.hotkeyName(0).empty() ? std::string("Oyun Modu kısayolu kapalı (Ayarlar > Kısayollar). ")
+                                        : "Oyundayken " + app_.hotkeyName(0) +
+                                              " ile o anda öndeki oyuna Frame Gen uygulanır; GarlyFG'ye geçmeniz gerekmez. ") +
+                "Overlay yalnızca oyun öndeyken görünür ve tıklamaları oyuna geçirir.",
             {tip.x + 18.0f, tip.y + 44.0f, tip.w - 36.0f, tip.h - 52.0f}, tt);
     return std::max(card.bottom(), tip.bottom());
 #else
@@ -421,6 +424,9 @@ float MainWindow::pageSettings(const RectF& r) {
     };
     y = section(basic, y, "Temel", icons::kSettings) + kGap;
     y += counterDesigner({r.x, y, r.w, 0.0f}) + kGap;
+#if defined(GARLYFG_HAS_LIVE)
+    y = hotkeySettings({r.x, y, r.w, 0.0f}) + kGap;
+#endif
 
     // Advanced, collapsible.
     const bool advOn = app_.advanced();
@@ -454,6 +460,49 @@ float MainWindow::pageSettings(const RectF& r) {
     g_.text("Ayar dosyası: " + app::settingsPath(), {r.x, y + 12.0f, r.w, 20.0f}, f);
     return y + 34.0f;
 }
+
+#if defined(GARLYFG_HAS_LIVE)
+// In-game shortcuts: one drop-down per action; a combination another program holds is marked (it cannot be
+// registered), and choosing another one registers it at once.
+float MainWindow::hotkeySettings(const RectF& r) {
+    const char* labels[3] = {"Frame Gen aç / kapat", "Çarpanı değiştir", "FPS sayacını göster / gizle"};
+    const float rowH = 56.0f;
+    const float h = 52.0f + rowH * 3 + 34.0f;
+    ui_.card({r.x, r.y, r.w, h}, "Kısayollar (oyundayken)", icons::kFlash);
+    float y = r.y + 50.0f;
+    const std::vector<std::string>& choices = app::hotkeyChoices();
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) g_.fill({r.x + 18.0f, y, r.w - 36.0f, 1.0f}, theme::kBorder);
+        TextStyle l;
+        l.size = 14.0f;
+        l.weight = 600;
+        g_.text(labels[i], {r.x + 18.0f, y + 6.0f, r.w - 360.0f, 24.0f}, l);
+        const std::string& cur = app_.hotkeyName(i);
+        const bool ok = cur.empty() || app_.hotkeyRegistered(i);
+        TextStyle st;
+        st.size = 12.5f;
+        st.color = ok ? theme::kDim : theme::kWarn;
+        g_.text(cur.empty() ? std::string("kapalı")
+                            : ok ? "kayıtlı, oyun öndeyken çalışır" : "başka bir program kullanıyor: başka bir tuş seçin",
+                {r.x + 18.0f, y + 30.0f, r.w - 360.0f, 20.0f}, st);
+        std::vector<std::string> values = choices;
+        int idx = app::hotkeyChoiceIndex(cur);
+        if (idx < 0) {
+            values.push_back(cur);  // set by hand in the settings file
+            idx = static_cast<int>(values.size()) - 1;
+        }
+        const int next = ui_.combo("hotkey" + std::to_string(i), {r.right() - 298.0f, y + 11.0f, 280.0f, 34.0f}, values, idx);
+        if (next != idx) app_.setHotkey(i, next == 0 ? std::string() : values[static_cast<size_t>(next)]);
+        y += rowH;
+    }
+    TextStyle f;
+    f.size = 12.0f;
+    f.color = theme::kMuted;
+    g_.text("Kısayollar yalnız bu pencere açıkken çalışır; garlyfg-cli ile oyun modunda kısayol yoktur.",
+            {r.x + 18.0f, y + 6.0f, r.w - 36.0f, 20.0f}, f);
+    return r.y + h;
+}
+#endif
 
 // FPS counter designer: every look / content option of the in-game counter with a real-size preview drawn by the
 // same renderer as the overlay. Changes apply to a running game mode at once.

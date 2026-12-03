@@ -184,7 +184,7 @@ inline const char* optionHelp(int opt) {
         case kMultiplier: return "Gerçek kare başına kare sayısı; 'Ekrana uyarla' kesirli.";
         case kQuality: return "Hareket tahmini: Performans ucuz, Kalite tam çözünürlük.";
         case kFlow: return "Akış çözünürlüğü; Otomatik GPU bütçesine göre seçer.";
-        case kLatency: return "Otomatik / Düşük: ara kare, temiz görüntü · Ultra: tahmin, en düşük gecikme ama iz bırakabilir.";
+        case kLatency: return "Otomatik / Düşük: ara kare, temiz görüntü · Ultra: tahmin, en düşük gecikme; hızlı harekette ara kareye geçer.";
         case kCounter: return "Overlay'deki FPS sayacı ve kare süresi grafiği.";
         case kSceneDetect: return "Kesmede iki sahne karışmaz; gerçek kare gösterilir.";
         case kAdapter: return "Frame Gen'in çalıştığı GPU; Otomatik en güçlü kart.";
@@ -196,8 +196,8 @@ inline const char* optionHelp(int opt) {
         case kHud: return "Sabit HUD ve altyazıları yerinde tutar (hayalet olmaz).";
         case kFallback: return "Hareket güvenilmezse en yakın gerçek kareye yaklaşır.";
         case kCaptureApi: return "WGC önerilir; DXGI'de overlay kayıtlarda görünmez.";
-        case kNeural: return "Deneysel sinir ağı düzeltmesi; her sahnede kazandırmıyor.";
-        case kCounterPos: return "Overlay sayacının köşesi; oyunda Ctrl+Alt+H gizler.";
+        case kNeural: return "Deneysel; oyunda pahalı: ara kare 3-8 ms (normal ~1), +140 MB VRAM, gecikme artar. Önerilmez.";
+        case kCounterPos: return "Overlay sayacının köşesi; oyunda sayaç kısayoluyla (varsayılan Ctrl+Alt+H) gizlenir.";
         case kTarget: return "'Ekrana uyarla' çıkışı: ekran Hz ya da sabit bir FPS.";
         case kPower: return "Dizüstü / pil: tümleşik GPU'da Performans, en çok 120 FPS.";
         default: return "";

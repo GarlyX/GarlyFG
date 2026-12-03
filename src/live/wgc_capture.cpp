@@ -158,6 +158,48 @@ void WgcCapture::release() {
 
 bool WgcCapture::closed() const { return !impl_ || impl_->closed.load(); }
 
+bool WgcCapture::acquireNewer(Frame& out, int timeoutMs) {
+    if (!impl_ || !impl_->current) return false;
+    try {
+        // The pool has a free buffer again (all but the current frame were returned), so the game's next frame lands
+        // in it. The event may still be set from an earlier frame: wait until the deadline, not just once.
+        const ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(std::max(0, timeoutMs));
+        wgc::Direct3D11CaptureFrame next = impl_->pool.TryGetNextFrame();
+        while (!next) {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= until) return false;
+            WaitForSingleObject(impl_->event, static_cast<DWORD>(until - now));
+            next = impl_->pool.TryGetNextFrame();
+        }
+        int dropped = out.dropped;
+        for (auto more = impl_->pool.TryGetNextFrame(); more; more = impl_->pool.TryGetNextFrame()) {
+            next.Close();
+            next = more;
+            ++dropped;
+        }
+        const SizeInt32 size = next.ContentSize();
+        if (size.Width != impl_->poolSize.Width || size.Height != impl_->poolSize.Height) {
+            impl_->poolSize = size;
+            impl_->pool.Recreate(impl_->device, impl_->format, impl_->bufferCount, size);
+        }
+        auto access = next.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(&tex)));
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        release();  // the stale frame goes back to the pool
+        out.texture = tex;
+        out.width = std::min(static_cast<int>(d.Width), size.Width);
+        out.height = std::min(static_cast<int>(d.Height), size.Height);
+        out.time = static_cast<double>(next.SystemRelativeTime().count()) / 1e7;
+        out.dropped = dropped + 1;  // the stale frame is skipped too
+        impl_->current = next;
+        return out.width > 0 && out.height > 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool WgcCapture::acquire(Frame& out, int timeoutMs, bool newestOnly) {
     if (!impl_) return false;
     release();

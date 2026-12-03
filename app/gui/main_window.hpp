@@ -49,7 +49,10 @@ private:
     float pageGameIdle(const RectF& r);
     float pageGameLive(const RectF& r);
     float pageSettings(const RectF& r);
-    float counterDesigner(const RectF& r);  // Ayarlar > FPS sayacı; returns its height
+    float counterDesigner(const RectF& r);
+#if defined(GARLYFG_HAS_LIVE)
+    float hotkeySettings(const RectF& r);  // Ayarlar > Kısayollar
+#endif  // Ayarlar > FPS sayacı; returns its height
     float pageProfiles(const RectF& r);
     float pageTelemetry(const RectF& r);
     float pageSystem(const RectF& r);

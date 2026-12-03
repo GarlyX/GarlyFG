@@ -25,7 +25,7 @@ struct TelemetrySample {
 
 struct TelemetryEvent {
     double t = 0;
-    int kind = 0;  // 0 session start, 1 flow scale change, 2 scene cut, 3 recovery
+    int kind = 0;  // 0 session start, 1 flow scale change, 2 scene cut, 3 recovery, 4 settings change
     std::string text;
 };
 
@@ -68,6 +68,7 @@ private:
     std::vector<TelemetryEvent> events_;
     std::string game_, mode_;
     uint64_t realFrames_ = 0, generatedFrames_ = 0, dropped_ = 0, lastCuts_ = 0;
+    uint64_t realBase_ = 0, generatedBase_ = 0, droppedBase_ = 0, lastReal_ = 0;  // totals of earlier restarts
     int lastRecoveries_ = 0, lastFlow_ = -1;
 };
 

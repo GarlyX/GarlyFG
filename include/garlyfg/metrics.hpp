@@ -15,6 +15,8 @@ double meanAbsDiff(const ImageRGBA8& a, const ImageRGBA8& b);
 // Edge PSNR: squared error weighted by the reference's luma gradient magnitude, so errors on
 // object boundaries / texture edges (halo, tearing) dominate. dB, capped at 99.
 double edgePsnr(const ImageRGBA8& out, const ImageRGBA8& ref);
+// PSNR of the outer `strip` pixels only (all four sides): content entering / leaving the screen on camera motion.
+double borderPsnr(const ImageRGBA8& out, const ImageRGBA8& ref, int strip = 32);
 
 // Temporal flicker of the error between two consecutive generated frames:
 // mean |(out1 - ref1) - (out0 - ref0)| over RGB, 0..255. A stable generator keeps its (small)

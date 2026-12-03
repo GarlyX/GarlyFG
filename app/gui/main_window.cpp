@@ -449,16 +449,17 @@ void MainWindow::drawSidebar(const RectF& r) {
     g_.text("OYUNDAYKEN", {r.x + 24.0f, sy, r.w - 48.0f, 18.0f}, cap);
     sy += 26.0f;
     struct Hk {
-        const char* key;
+        std::string key;
         const char* what;
         bool ok;
     };
 #if defined(GARLYFG_HAS_LIVE)
-    const Hk keys[] = {{"Ctrl+Alt+G", "Frame Gen aç/kapat", app_.hotkeyToggle()},
-                       {"Ctrl+Alt+M", "çarpanı değiştir", app_.hotkeyMultiplier()},
-                       {"Ctrl+Alt+H", "sayacı gizle", app_.hotkeyCounter()}};
+    std::vector<Hk> keys;
+    const char* what[3] = {"Frame Gen aç/kapat", "çarpanı değiştir", "sayacı gizle"};
+    for (int i = 0; i < 3; ++i)
+        if (!app_.hotkeyName(i).empty()) keys.push_back({app_.hotkeyName(i), what[i], app_.hotkeyRegistered(i)});
 #else
-    const Hk keys[] = {{"Ctrl+Alt+G", "yalnız D3D11 ile", false}};
+    const std::vector<Hk> keys = {{"Ctrl+Alt+G", "yalnız D3D11 ile", false}};
 #endif
     for (const Hk& k : keys) {
         TextStyle ks;
@@ -619,6 +620,21 @@ void MainWindow::graph(const RectF& r, const std::string& title, const std::vect
 namespace gfg::app {
 
 int runInteractive(const CliOptions& cli) {
+    // One window per user session: a second garlyfg.exe brings the first one to the front and exits (two copies
+    // registered the same shortcuts and could start two game mode sessions on one game).
+    HANDLE instance = CreateMutexW(nullptr, FALSE, L"Local\\GarlyFG.Arayuz");
+    if (instance && GetLastError() == ERROR_ALREADY_EXISTS) {
+        for (int i = 0; i < 20; ++i) {  // the first copy may still be creating its window
+            if (HWND other = FindWindowW(L"GarlyFGMainWindow", nullptr)) {
+                if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
+                SetForegroundWindow(other);
+                break;
+            }
+            Sleep(100);
+        }
+        CloseHandle(instance);
+        return 0;
+    }
     App app(cli, !cli.anyArgs);  // plain `garlyfg` restores the saved settings
     gui::MainWindow win(app);
     return win.run(SW_SHOWDEFAULT);

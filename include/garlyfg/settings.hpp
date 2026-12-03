@@ -44,6 +44,9 @@ struct FGSettings {
     // Calibrated with fg_quality --verbose: normal motion stays below cost 0.025 and
     // 5% inconsistent blocks, real cuts land around cost 0.08 and > 90% inconsistent.
     bool sceneChangeDetection = true;
+    // Fast camera turns reach cost 0.04-0.06 with 50-79 % inconsistent blocks and count as cuts here: the nearest real
+    // frame is shown. Interpolating them measured +0.4 dB (0.07 / 0.85) but tore walls and crates into blocks on
+    // screen (125-degree flick, test game); a clean, slightly juddering frame is preferred (user's rule: clean image).
     float sceneCostThreshold = 0.04f;          // mean |dLuma| per pixel after best match
     float sceneFractionThreshold = 0.35f;      // fraction of forward/backward-inconsistent blocks
     float sceneHardCostThreshold = 0.15f;      // cut regardless of consistency above this

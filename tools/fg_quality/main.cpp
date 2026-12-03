@@ -246,6 +246,7 @@ int runCorpus(const tools::Args& args) {
                         "Titreme", "Karışım PSNR", "Kenar", "Titreme", "Kopya PSNR", "Kazanç"});
     struct Sum { double gain = 0, psnr = 0; int n = 0; };
     std::map<int, Sum> perStride;  // mean over all corpora and backends, per stride
+    std::vector<std::string> borderLines;
     int failures = 0;
     for (const std::string& dir : dirs) {
         Corpus corpus;
@@ -266,6 +267,22 @@ int runCorpus(const tools::Args& args) {
             s.adapterIndex = tools::parseAdapter(args);
             if (args.has("fallback")) s.fallbackStrength = static_cast<float>(args.getDouble("fallback", 0.0));
             if (args.has("flow")) s.flowLevel = args.getInt("flow", 0);
+            // Parameter sweeps on real recordings: --set occlusion_tau=1.5,scene_cost_threshold=0.05
+            for (const std::string& kv : tools::split(args.get("set"))) {
+                const size_t eq = kv.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string k = kv.substr(0, eq);
+                const float v = static_cast<float>(std::atof(kv.c_str() + eq + 1));
+                if (k == "occlusion_tau") s.occlusionTau = v;
+                else if (k == "scene_cost_threshold") s.sceneCostThreshold = v;
+                else if (k == "scene_fraction_threshold") s.sceneFractionThreshold = v;
+                else if (k == "scene_hard_cost_threshold") s.sceneHardCostThreshold = v;
+                else if (k == "scene_hard_fraction_threshold") s.sceneHardFractionThreshold = v;
+                else if (k == "fallback") s.fallbackStrength = v;
+                else if (k == "fallback_cost0") s.fallbackCost0 = v;
+                else if (k == "fallback_cost1") s.fallbackCost1 = v;
+                else std::fprintf(stderr, "UYARI: --set bilinmeyen anahtar %s\n", k.c_str());
+            }
             auto fg = createAndInitialize(s, w, h, &err);
             if (!fg) {
                 std::fprintf(stderr, "[%s] başlatılamadı: %s\n", toString(b), err.c_str());
@@ -296,6 +313,8 @@ int runCorpus(const tools::Args& args) {
                     ++failures;
                     continue;
                 }
+                borderLines.push_back(name + " " + std::to_string(stride) + "x " + fg->name() + ": GarlyFG " +
+                                      tools::f2(r.borderFG) + " dB, karışım " + tools::f2(r.borderBlend) + " dB");
                 Sum& sum = perStride[stride];
                 sum.gain += gain;
                 sum.psnr += r.psnrFG;
@@ -305,6 +324,9 @@ int runCorpus(const tools::Args& args) {
     }
     std::printf("\n");
     table.print();
+    // Outer 32 px of the frame: smearing where content enters the screen on camera motion.
+    std::printf("\nKenar şeridi (dış 32 px) PSNR:\n");
+    for (const auto& l : borderLines) std::printf("  %s\n", l.c_str());
     if (dirs.size() > 1 || backends.size() > 1)
         for (const auto& [stride, sum] : perStride)
             std::printf("Ortalama %dx (%d ölçüm): GarlyFG %.2f dB, en iyi basit yönteme göre %+.2f dB\n", stride, sum.n,

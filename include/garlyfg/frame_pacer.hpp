@@ -47,8 +47,19 @@ public:
     void skipGeneratedOnce() { skipOnce_ = true; }
     bool extrapolate() const { return extrapolate_; }
     bool adaptive() const { return targetFps_ > 0.0; }
-    // Output frames per real frame currently produced (multiplier, or interval * target).
+    // Output frames per real frame currently produced (multiplier, or source interval * target, capped).
     double effectiveRatio() const;
+    // Measured cost of one Present (seconds, 0 = unknown). Target-FPS mode caps the ratio so that the presents of one
+    // real frame fit in ~85 % of the source interval: a saturated GPU made each Present take 4-14 ms, the loop fell
+    // behind, and a ratio derived from the consumer's (slowing) pace climbed to 8x (The Last of Us: 4 real FPS).
+    void setPresentCost(double seconds) { presentCost_ = std::max(0.0, seconds); }
+    // Real frames presented alone because they followed a hitch (gap > 4 source intervals) or a stale capture.
+    int resyncs() const { return resyncs_; }
+    // A captured frame this old at `now` is stale: the capture's frame pool filled up while the loop was stuck (a slow
+    // Present) and dropped the newer frames, so the newest one it hands out is hundreds of ms old. The caller should
+    // wait briefly for a fresh frame instead. Limit: 2 source intervals + 10 ms.
+    bool isStale(double arrival, double now) const { return hasPrev_ && now - arrival > staleLimit(); }
+    double staleLimit() const { return 2.0 * interval_ + 0.010; }
 
     // A real frame arrived at `arrival` (seconds) and its generated frames are ready
     // `processing` seconds later. Fills `slots` in presentation order; the last slot is the real
@@ -90,6 +101,10 @@ private:
     // exactly this span per real frame, so the output rate equals the target however many frames are skipped.
     double procInterval_ = 1.0 / 60.0;
     double gridNext_ = -1.0;  // content offset of the next output frame (<= 0: not started)
+    double presentCost_ = 0.0;
+    int hitchRun_ = 0;   // consecutive frames after a long gap (3 in a row: the source really slowed down)
+    int resyncs_ = 0;
+    double ratioCap() const;  // target mode: output frames per real frame allowed now
 };
 
 // Statistics of a presented frame sequence (used by tools / UI).

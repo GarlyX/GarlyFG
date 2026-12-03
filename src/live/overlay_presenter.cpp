@@ -140,10 +140,15 @@ void OverlayPresenter::renderHud() {
     d2dCtx_->Clear(D2D1::ColorF(0, 0, 0, 0));
     counter_.draw(d2dCtx_.Get(), style_, values_, graph_, graphCount_, textPx, 0.0f, 0.0f);
     if (FAILED(d2dCtx_->EndDraw())) return;
-    const float margin = std::round(style_.margin * height_ / 1080.0f);
+    // Placed in the game's client area: the overlay covers the whole window as WGC captures it (title bar and border
+    // included), and in a windowed game the counter sat on the title bar.
+    const float cl = static_cast<float>(inset_[0]), ct = static_cast<float>(inset_[1]);
+    const float cw = static_cast<float>(std::max(1, width_ - inset_[0] - inset_[2]));
+    const float ch = static_cast<float>(std::max(1, height_ - inset_[1] - inset_[3]));
+    const float margin = std::round(style_.margin * ch / 1080.0f);
     const bool right = style_.corner == 1 || style_.corner == 3, bottom = style_.corner >= 2;
-    hudRect_[0] = right ? std::max(0.0f, width_ - w - margin) : margin;
-    hudRect_[1] = bottom ? std::max(0.0f, height_ - h - margin) : margin;
+    hudRect_[0] = right ? std::max(0.0f, cl + cw - w - margin) : cl + margin;
+    hudRect_[1] = bottom ? std::max(0.0f, ct + ch - h - margin) : ct + margin;
     hudRect_[2] = static_cast<float>(w);
     hudRect_[3] = static_cast<float>(h);
 }
@@ -363,6 +368,19 @@ void OverlayPresenter::track(HWND target, bool visible) {
         // frame tries again instead of staying blank until the window changes size.
         if ((w != width_ || h != height_ || !rtv_) && !resize(w, h)) rect_ = RECT{0, 0, 0, 0};
         SetWindowPos(hwnd_, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE);
+    }
+    // Client area inside the captured bounds (title bar / borders of a windowed game): where the counter goes.
+    RECT cr{};
+    POINT tl{0, 0};
+    if (GetClientRect(target, &cr) && ClientToScreen(target, &tl)) {
+        const int in[4] = {std::clamp(static_cast<int>(tl.x - r.left), 0, std::max(0, w / 2)),
+                           std::clamp(static_cast<int>(tl.y - r.top), 0, std::max(0, h / 2)),
+                           std::clamp(static_cast<int>(r.right - (tl.x + cr.right)), 0, std::max(0, w / 2)),
+                           std::clamp(static_cast<int>(r.bottom - (tl.y + cr.bottom)), 0, std::max(0, h / 2))};
+        if (std::memcmp(in, inset_, sizeof(inset_)) != 0) {
+            std::memcpy(inset_, in, sizeof(inset_));
+            hudDirty_ = true;
+        }
     }
     if (visible != visible_) {
         ShowWindow(hwnd_, visible ? SW_SHOWNOACTIVATE : SW_HIDE);

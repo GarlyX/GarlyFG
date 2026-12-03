@@ -108,7 +108,9 @@ std::string writeReport(const std::string& outDir) {
           << (a.software ? " | yazılım" : "") << "\n";
 #if defined(GARLYFG_HAS_LIVE)
     const SystemHints h = querySystemHints();
-    o << "\n== Sistem\nekran GPU'su: " << h.displayGpu << "\nekran: " << h.refreshHz << " Hz" << (h.hdr ? " · HDR açık" : "")
+    // HDR on its own line: "off" was only implied by a missing suffix and easy to overlook in a report.
+    o << "\n== Sistem\nekran GPU'su: " << h.displayGpu << "\nekran: " << h.refreshHz << " Hz"
+      << "\nHDR (Windows, ana monitör): " << (h.hdr ? "açık (oyun modu scRGB / FP16 kullanır)" : "kapalı")
       << "\nHAGS: " << (h.hags < 0 ? "bilinmiyor" : (h.hags ? "açık" : "kapalı"))
       << "\nVRR (yırtılmalı sunum desteği): " << (h.tearing ? "var" : "yok")
       << "\nWindows pencereli VRR ayarı: " << (h.windowedVrr < 0 ? "bilinmiyor" : (h.windowedVrr ? "açık" : "kapalı")) << "\n";

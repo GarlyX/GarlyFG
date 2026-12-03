@@ -155,6 +155,62 @@ bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, i
     return true;
 }
 
+bool recordScreen(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs) {
+    out = Corpus{};
+    const HWND target = reinterpret_cast<HWND>(hwnd);
+    const HMONITOR mon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        if (error) *error = "monitör bilgisi alınamadı";
+        return false;
+    }
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (!createDevice(dev, ctx, error)) return false;
+    live::WgcCapture cap;
+    if (!cap.startMonitor(dev.Get(), mon, error, 8)) return false;
+    ComPtr<ID3D11Texture2D> staging;
+    std::vector<uint8_t> bgra;
+    const double deadline = nowSeconds() + timeoutMs / 1000.0;
+    while (static_cast<int>(out.frames.size()) < frames && nowSeconds() < deadline) {
+        live::WgcCapture::Frame f;
+        if (!cap.acquire(f, 100, false)) {
+            if (cap.closed()) break;
+            continue;
+        }
+        // The window's area on the monitor (bounds as WGC / the overlay use them).
+        const RECT wb = live::visibleWindowBounds(target);
+        const LONG l = std::clamp<LONG>(wb.left - mi.rcMonitor.left, 0, f.width - 1);
+        const LONG t = std::clamp<LONG>(wb.top - mi.rcMonitor.top, 0, f.height - 1);
+        const LONG r = std::clamp<LONG>(wb.right - mi.rcMonitor.left, l + 1, f.width);
+        const LONG b = std::clamp<LONG>(wb.bottom - mi.rcMonitor.top, t + 1, f.height);
+        const D3D11_BOX box{static_cast<UINT>(l), static_cast<UINT>(t), 0, static_cast<UINT>(r), static_cast<UINT>(b), 1};
+        int w = 0, h = 0;
+        if (!readback(dev.Get(), ctx.Get(), f.texture.Get(), box, staging, bgra, w, h)) {
+            if (error) *error = "kare okunamadı";
+            return false;
+        }
+        cap.release();
+        if (!out.frames.empty() && (w != out.frames.front().width || h != out.frames.front().height)) break;
+        ImageRGBA8 img(w, h);
+        for (size_t i = 0; i < img.pixels.size(); i += 4) {
+            img.pixels[i] = bgra[i + 2];
+            img.pixels[i + 1] = bgra[i + 1];
+            img.pixels[i + 2] = bgra[i];
+            img.pixels[i + 3] = 255;
+        }
+        out.frames.push_back(std::move(img));
+        out.times.push_back(f.time);
+    }
+    cap.stop();
+    if (out.frames.empty()) {
+        if (error) *error = "ekrandan kare yakalanamadı";
+        return false;
+    }
+    return true;
+}
+
 bool measureFlashLatency(uintptr_t hwnd, const std::string& flashLog, double seconds, LatencyReport& out,
                          std::string* error) {
     out = LatencyReport{};

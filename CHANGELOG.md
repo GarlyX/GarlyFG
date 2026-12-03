@@ -2,6 +2,45 @@
 
 ## Geliştirmede (yayınlanmadı)
 
+### Oyun modu: doğruluk ve kararlılık
+- **Ekrana uyarla / Hedef FPS çöküşü düzeltildi**: oran oyunun kare aralığından (yakalama zaman damgaları) hesaplanır,
+  GarlyFG'nin işleme hızından değil; gerçek kare başına sunumlar ölçülen sunum maliyetine göre kaynak aralığına
+  sığdırılır. Önceden ekran kartı doluyken oran 8x'e kilitlenip oyun 4 FPS'e düşüyordu (The Last of Us). RDR2:
+  63 → 186 / 200 FPS, oran 2.7–3.5x, 12.5 ms.
+- **Başlangıçta / takılmadan sonra gecikme birikmesi giderildi**: eski yakalama karesi (havuz dolarken yeni kareler
+  düşmüş) yerine kısa süre yenisi beklenir; uzun boşluktan sonraki gerçek kare ara karesiz gösterilir; ilk kare
+  aralığı ölçümü takılmayı benimsemez (önceden ~6 sn'de toparlanıyordu). RDR2 10 aç / kapat: 3. saniyeden sonra
+  gecikme ≤ 13.5 ms.
+- **Gizli overlay telemetrisi**: oyun önde değilken çıkış FPS'i 0, ekran gecikmesi "gizli" (önceden 140 FPS ve donmuş
+  166.9 ms gösteriyordu); CLI özetleri gizli saniyeleri ortalamaya katmaz.
+- **Tek oturum**: aynı pencereye ikinci oyun modu oturumu (başka bir GarlyFG ya da `garlyfg-cli`) açık hatayla
+  reddedilir; ikinci `garlyfg.exe` açık olanı öne getirip kapanır.
+- **Küçültülmüş oyun**: pencere listesinde "küçültülmüş" etiketiyle görünür; oyun modu pencere geri açılana kadar
+  bekler (önceden 146x28 boyutunda yeniden başlıyor, 10 sn sonra yanıltıcı "özel tam ekran" hatası veriyordu).
+- **Ultra (tahmin)** belirgin hızlı dönüşlerde o anlık ara kareye geçer (tahmin hızlı dönüşte yırtılıyordu).
+- "Sunum … ms" uyarısı oturum başına bir kez (3 sn sürerse) ve sabit bir FPS sınırı önerisiyle verilir.
+
+### Ölçüm ve kararlılık
+- `fg_quality` korpusta "kenar şeridi (dış 32 px)" PSNR'ı yazar; `--set anahtar=değer` ile parametre taraması.
+- **Bellek sızıntısı giderildi**: overlay gizliyken (oyun önde değil) kareler GPU'ya gönderilip hiç sunulmuyordu;
+  süreç belleği dakikada ~0.6 MB büyüyordu. Artık gizliyken kare işlenmez (oyun FPS'i sayılmaya devam eder).
+- `fg_record --screen`: pencerenin üstünde monitörde görüneni (GarlyFG overlay'i ve sayacı dahil) kaydeder.
+- İlk oyun modu açılışında gölgelendirici derlemesi (15–20 sn) artık program açılırken arka planda önbelleğe yapılır.
+
+### Arayüz ve kullanım
+- **Kısayollar değiştirilebilir**: Ayarlar → Kısayollar (Frame Gen aç/kapat, çarpan, sayaç; kapatılabilir); başka bir
+  programın tuttuğu kısayol işaretlenir. `kisayol_*` anahtarlarıyla saklanır, oyun profilleri değiştirmez.
+- Telemetri ayar değişikliğinde sıfırlanmaz: oturum sürer, değişiklik olay olarak yazılır, kare sayaçları toplanır.
+- FPS sayacı pencereli oyunda başlık çubuğuna değil istemci alanına yerleşir.
+- `--help` düzeltildi (gecikme varsayılanı `auto`; `--measure-fps`, `--max-ratio`, kısayolların yalnız arayüzde olduğu);
+  `--diag` HDR durumunu ayrı satırda yazar; nöral iyileştirmenin açıklaması maliyetini söyler.
+
+### Test
+- Kare zamanlayıcısı için kapalı döngü birim testleri (yavaş sunumda oranın tırmanmaması, yavaş ilk sunumlar,
+  takılma, eski kare); yardım metni ile `parseCli` karşılaştırması; kısayol testleri.
+- `fg_unit_tests --filter / --exclude`; ctest'te `unit` (hızlı, ~1 sn, etiket `fast`) ve `unit_gpu` (D3D11 / game3d,
+  etiket `slow`) ayrı: `ctest -L fast`.
+
 ### Arayüz
 - **Terminal arayüzü yerine pencereli arayüz** (Win32 + Direct2D / DirectWrite; ek kütüphane yok). OCCT'nin renk
   paleti: neredeyse siyah yüzeyler, açık gri yazı, kırmızı (#FF002B) vurgu; Windows 11'de koyu başlık çubuğu.

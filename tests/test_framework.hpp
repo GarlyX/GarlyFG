@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <functional>
@@ -37,9 +38,26 @@ struct Register {
     throw Failure(out.str());
 }
 
-inline int runAll() {
-    int failed = 0;
+// True if `name` contains one of the comma-separated parts of `list`.
+inline bool matchesAny(const std::string& name, const std::string& list) {
+    size_t start = 0;
+    while (start <= list.size()) {
+        const size_t end = std::min(list.find(',', start), list.size());
+        const std::string part = list.substr(start, end - start);
+        if (!part.empty() && name.find(part) != std::string::npos) return true;
+        start = end + 1;
+    }
+    return false;
+}
+
+// filter: run only the cases whose name contains one of its comma-separated parts (empty: all).
+// exclude: skip the cases whose name contains one of its parts.
+inline int runAll(const std::string& filter = {}, const std::string& exclude = {}) {
+    int failed = 0, ran = 0;
     for (const auto& c : cases()) {
+        if (!filter.empty() && !matchesAny(c.name, filter)) continue;
+        if (!exclude.empty() && matchesAny(c.name, exclude)) continue;
+        ++ran;
         try {
             c.run();
             std::cout << "[GECTI] " << c.name << '\n';
@@ -51,7 +69,7 @@ inline int runAll() {
             std::cerr << "[HATA] " << c.name << ": bilinmeyen istisna\n";
         }
     }
-    std::cout << cases().size() << " test, " << failed << " hata\n";
+    std::cout << ran << " test, " << failed << " hata\n";
     return failed == 0 ? 0 : 1;
 }
 

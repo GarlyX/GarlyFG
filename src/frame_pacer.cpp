@@ -19,6 +19,8 @@ void FramePacer::reset(int multiplier) {
     droppedByDisplay_ = 0;
     gridNext_ = -1.0;
     procInterval_ = 1.0 / 60.0;
+    hitchRun_ = 0;
+    resyncs_ = 0;
 }
 
 void FramePacer::setTarget(double targetFps, double maxRatio) {
@@ -27,9 +29,19 @@ void FramePacer::setTarget(double targetFps, double maxRatio) {
     maxRatio_ = std::max(1.0, maxRatio);
 }
 
+double FramePacer::ratioCap() const {
+    // From the SOURCE interval (capture timestamps / source frames), never from the consumer's pace: when the presents
+    // slowed the loop down, the processed-frame interval grew, the ratio followed it and made every real frame cost
+    // even more presents - a positive feedback that locked "Ekrana uyarla" at 8x (The Last of Us: 4.2 real FPS, 970 ms).
+    double cap = std::clamp(interval_ * targetFps_, 1.0, maxRatio_);
+    // The presents of one real frame must fit in the source interval, or the loop falls behind and skips frames.
+    if (presentCost_ > 0.0) cap = std::min(cap, std::max(1.0, 0.85 * interval_ / presentCost_));
+    return cap;
+}
+
 double FramePacer::effectiveRatio() const {
     if (!adaptive()) return multiplier_;
-    return std::clamp(procInterval_ * targetFps_, 1.0, maxRatio_);
+    return ratioCap();
 }
 
 void FramePacer::emitFixed(double start, std::vector<PresentSlot>& slots) const {
@@ -49,8 +61,10 @@ void FramePacer::emitTarget(double start, double /*ready*/, std::vector<PresentS
     // the slot that shows u is presented at start + u - step, like the fixed multiplier
     // (u = step .. interval). The phase carries over to the next real frame, so the output stays an even
     // `step` cadence whatever the source rate, and a late real frame shifts slots instead of losing them.
+    // A consumer that falls behind (processes every other source frame) covers a longer span with the same number of
+    // output frames: the output rate drops with it instead of asking for even more presents.
     const double span = procInterval_;
-    const double step = std::max(1.0 / targetFps_, span / maxRatio_);
+    const double step = std::max(1.0 / targetFps_, span / ratioCap());
     if (gridNext_ <= 0.0 || gridNext_ > step + 1e-9) gridNext_ = step;  // (re)start: first slot one step in
     double u = gridNext_;
     while (u <= span + 1e-9) {
@@ -78,13 +92,60 @@ double FramePacer::vblankAtOrAfter(double t) const {
 
 void FramePacer::onRealFrame(double arrival, double processing, std::vector<PresentSlot>& slots, int framesSincePrev) {
     slots.clear();
+    // A hitch (the game stalled, or this loop did - a slow first Present, a stale capture): the pair spans far more
+    // than one frame. Interpolating it spread a jump of hundreds of ms over the following slots and the stretched
+    // interval estimate held the next frames back (start-up of The Last of Us: 1x output, 100-730 ms). The real frame is
+    // shown at once instead, alone, and the estimates are left alone; only three long gaps in a row mean that the source
+    // really slowed down.
+    bool resync = false;
+    if (hasPrev_ && samples_ >= 1) {
+        const double gap = (arrival - lastArrival_) / std::max(1, framesSincePrev);
+        if (gap > 4.0 * interval_ && arrival - lastArrival_ > 0.05) {
+            if (++hitchRun_ < 3) resync = true;
+            else {
+                interval_ = gap;
+                procInterval_ = arrival - lastArrival_;
+                hitchRun_ = 0;
+            }
+        } else {
+            hitchRun_ = 0;
+        }
+    }
+    if (resync) {
+        ++resyncs_;
+        lastArrival_ = arrival;
+        const double ready = arrival + processing;
+        PresentSlot s;
+        s.time = ready;
+        s.t = 1.0f;
+        slots.push_back(s);
+        nextSlot_ = ready + (adaptive() ? procInterval_ : interval_);
+        gridNext_ = -1.0;
+        skipOnce_ = false;
+        if (snap_) {
+            double vb = vblankAtOrAfter(ready + margin_);
+            if (vb <= lastVblank_ + 1e-6) vb = lastVblank_ + period_;
+            slots.back().time = vb - margin_;
+            lastVblank_ = vb;
+        }
+        lastLatency_ = std::max(slots.back().time, ready) - arrival;
+        return;
+    }
     if (hasPrev_) {
         const double raw = std::max(0.0, arrival - lastArrival_);
+        // The first measurements are taken directly, keeping the shortest: the very first pair often spans a start-up
+        // stall (the first Present of a new overlay took 400 ms while The Last of Us filled the GPU), and adopting it as
+        // the frame interval spread the slots over 400 ms and needed ~6 s of easing to recover.
         if (samples_ == 0) procInterval_ = raw > 0.0 ? raw : procInterval_;
+        else if (samples_ < 4 && raw > 0.0) procInterval_ = std::min(procInterval_, raw);
         else procInterval_ += (std::min(raw, procInterval_ * 3.0) - procInterval_) * 0.1;
         const double dt = (arrival - lastArrival_) / std::max(1, framesSincePrev);
-        if (dt > 0.0 && samples_++ == 0) {
+        if (dt > 0.0 && samples_ == 0) {
             interval_ = dt;  // first measurement: adopt directly instead of easing from the default
+            ++samples_;
+        } else if (dt > 0.0 && samples_ < 4) {
+            interval_ = std::min(interval_, dt);
+            ++samples_;
         } else if (dt > 0.0) {
             // EMA of the real frame interval; spikes (> 3x) are clamped so one hitch
             // does not stretch the cadence of the following frames.

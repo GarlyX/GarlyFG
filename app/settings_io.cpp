@@ -1,6 +1,8 @@
 #include "app.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +12,68 @@
 #include <set>
 
 namespace gfg::app {
+
+// --- in-game shortcuts ---------------------------------------------------------------------------------------------
+// Modifier bits are those of RegisterHotKey (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4); keys are virtual-key codes:
+// A-Z and 0-9 are their ASCII codes, F1-F12 0x70-0x7B.
+bool parseHotkey(const std::string& text, unsigned& mods, unsigned& vk) {
+    mods = 0;
+    vk = 0;
+    std::string rest = text;
+    for (;;) {
+        const size_t plus = rest.find('+');
+        if (plus == std::string::npos) break;
+        std::string m = rest.substr(0, plus);
+        for (auto& c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (m == "ctrl") mods |= 2;
+        else if (m == "alt") mods |= 1;
+        else if (m == "shift") mods |= 4;
+        else return false;
+        rest = rest.substr(plus + 1);
+    }
+    if (mods == 0 || rest.empty()) return false;  // a bare key would fire while typing in the game
+    std::string k = rest;
+    for (auto& c : k) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (k.size() == 1 && ((k[0] >= 'A' && k[0] <= 'Z') || (k[0] >= '0' && k[0] <= '9'))) {
+        vk = static_cast<unsigned>(k[0]);
+        return true;
+    }
+    if (k.size() >= 2 && k[0] == 'F') {
+        const int n = std::atoi(k.c_str() + 1);
+        if (n >= 1 && n <= 12 && k.size() <= 3) {
+            vk = 0x70u + static_cast<unsigned>(n - 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string hotkeyName(unsigned mods, unsigned vk) {
+    std::string s;
+    if (mods & 2) s += "Ctrl+";
+    if (mods & 1) s += "Alt+";
+    if (mods & 4) s += "Shift+";
+    if (vk >= 0x70 && vk <= 0x7B) s += "F" + std::to_string(vk - 0x70 + 1);
+    else s += static_cast<char>(vk);
+    return s;
+}
+
+const std::vector<std::string>& hotkeyChoices() {
+    static const std::vector<std::string> v = {
+        "Kapalı",       "Ctrl+Alt+G",   "Ctrl+Alt+M",   "Ctrl+Alt+H",   "Ctrl+Alt+F",  "Ctrl+Alt+J",
+        "Ctrl+Alt+K",   "Ctrl+Alt+N",   "Ctrl+Alt+B",   "Ctrl+Shift+G", "Ctrl+Shift+M", "Ctrl+Shift+H",
+        "Alt+Shift+G",  "Alt+Shift+M",  "Alt+Shift+H",  "Ctrl+Alt+F9",  "Ctrl+Alt+F10", "Ctrl+Alt+F11",
+        "Ctrl+Alt+F12", "Alt+F9",       "Alt+F10"};
+    return v;
+}
+
+int hotkeyChoiceIndex(const std::string& name) {
+    if (name.empty()) return 0;
+    const auto& v = hotkeyChoices();
+    for (size_t i = 1; i < v.size(); ++i)
+        if (v[i] == name) return static_cast<int>(i);
+    return -1;  // set in the file by hand: shown as is
+}
 
 const char* const kOptKeys[kOptCount] = {"carpan", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu",
                                          "backend", "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum", "hedef"};
@@ -122,7 +186,7 @@ const std::set<std::string>& schemaKeys() {
     static const std::set<std::string> keys = {
         "surum", "carpan", "hedef_fps", "uyarla_hedef", "gecikme_otomatik", "kalite", "akis", "gecikme", "sayac", "kesme", "gpu", "backend",
         "sahne", "fps", "cozunurluk", "agircekim", "hud", "fallback", "yakalama", "noral", "guc", "sayac_konum", "sayac_olcek", "sayac_ayrinti", "gelismis", "otobaslat",
-        "cpu_threads", "scene_cost_threshold", "scene_fraction_threshold", "scene_hard_cost_threshold",
+        "kisayol_ac", "kisayol_carpan", "kisayol_sayac", "cpu_threads", "scene_cost_threshold", "scene_fraction_threshold", "scene_hard_cost_threshold",
         "scene_hard_fraction_threshold", "occlusion_tau", "fallback_cost0", "fallback_cost1", "hud_static_tau",
         "hud_min_neighbours", "hud_ratio", "hud_rect_count", "hud_rect_0", "hud_rect_1", "hud_rect_2", "hud_rect_3",
         "gpu_timing", "profile_stages"};
@@ -338,6 +402,9 @@ bool writeSettingsState(const std::string& path, const AppSettings& state, bool 
     (void)profile;  // Both flags are serialized; callers may ignore the UI-layout flag in a game profile.
     out["gelismis"] = state.advanced ? "1" : "0";
     out["otobaslat"] = state.autoStart ? "1" : "0";
+    out["kisayol_ac"] = state.hotkeys[0].empty() ? "yok" : state.hotkeys[0];
+    out["kisayol_carpan"] = state.hotkeys[1].empty() ? "yok" : state.hotkeys[1];
+    out["kisayol_sayac"] = state.hotkeys[2].empty() ? "yok" : state.hotkeys[2];
     out.insert(old.begin(), old.end());
     std::error_code ec;
     const auto parent = std::filesystem::path(path).parent_path();
@@ -437,6 +504,15 @@ bool readSettingsState(const std::string& path, AppSettings& state) {
     readInt(values, "sayac_kenar", state.counterMargin, 0, 200);
     readBool(values, "gelismis", state.advanced);
     readBool(values, "otobaslat", state.autoStart);
+    {
+        const char* keys[3] = {"kisayol_ac", "kisayol_carpan", "kisayol_sayac"};
+        for (int i = 0; i < 3; ++i)
+            if (const auto* hk = find(values, keys[i])) {
+                unsigned mods = 0, vk = 0;
+                if (hk->second == "yok") state.hotkeys[i].clear();
+                else if (parseHotkey(hk->second, mods, vk)) state.hotkeys[i] = hotkeyName(mods, vk);
+            }
+    }
     int threads = static_cast<int>(s.cpuThreads); readInt(values, "cpu_threads", threads, 0, 1024); s.cpuThreads = static_cast<unsigned>(threads);
     readFloat(values, "scene_cost_threshold", s.sceneCostThreshold, 0.0f, 1.0f);
     readFloat(values, "scene_fraction_threshold", s.sceneFractionThreshold, 0.0f, 1.0f);

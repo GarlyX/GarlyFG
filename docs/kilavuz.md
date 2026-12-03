@@ -57,7 +57,7 @@ dosyasına kendiliğinden kaydedilir.
 
 | Ayar | Seçenekler | Ne işe yarar |
 |---|---|---|
-| Çarpan | 2x, 3x, 4x, Ekrana uyarla | Gerçek kare başına gösterilen kare. "Ekrana uyarla" çıkışı monitör tazelemesine sabitler (ör. 47 FPS → 200 Hz = 4.26x). Ekran kartı oyunla doluyken (sunum yavaş, çok sayıda düzensiz kare) tazelemenin yarısına iner, rahatlayınca geri döner: The Last of Us'ta 200 → 100 FPS, oyun +%8, sayaçta çok daha az kırmızı. |
+| Çarpan | 2x, 3x, 4x, Ekrana uyarla | Gerçek kare başına gösterilen kare. "Ekrana uyarla" çıkışı monitör tazelemesine sabitler (ör. 47 FPS → 200 Hz = 4.26x). Ekran kartı oyunla doluyken (sunum yavaş, çok sayıda düzensiz kare) tazelemenin yarısına iner, rahatlayınca geri döner. Oran oyunun kendi kare aralığından hesaplanır ve sunumlar yavaşsa (GPU dolu) kendiliğinden düşer; eski sürümde The Last of Us'ta oran 8x'e kilitlenip çıkış 16 FPS'e çöküyordu. Red Dead Redemption 2'de (2026-12-03, 63 FPS oyun): 186 / 200 FPS çıkış, 2.7–3.5x, gecikme 12.5 ms. |
 | Kalite | Performans, Dengeli, Kalite | Hareket tahmininin ayrıntısı. Performans en ucuz; tümleşik GPU'larda önerilir. |
 | Akış ölçeği | Otomatik, %100, %50, %25, %12.5 | Hareket çözünürlüğü. Otomatik: GarlyFG'nin GPU işi oyunun kare süresinin %80'ini geçerse düşürür. |
 | Gecikme | Otomatik, Düşük, Dengeli, Pürüzsüz, Ultra (tahmin) | Otomatik (varsayılan) / Düşük / Dengeli / Pürüzsüz: ara kare, iki gerçek karenin arası; görüntü temiz, gecikme oyunun kare süresiyle büyür (The Last of Us 35–40 FPS: 2x 15–20 ms, 3x 22–30 ms). Pürüzsüz eşit aralık için biraz daha bekletir. Ultra: gerçek kare hemen gösterilir, sonraki kareler ileriye tahmin edilir (ekrana 2–9 ms); hızlı harekette ve tekrarlayan desenlerde (pencere ızgarası, çit) kenarlarda iz / yırtılma bırakabilir. |
@@ -105,8 +105,11 @@ kat, kırmızı = takılma. Ayarlar `ayarlar.ini`'de `sayac_*` anahtarlarıyla s
 | GarlyFG | F5 | Pencere ve profil listelerini yenile |
 | GarlyFG | Esc | Açık seçim listesini kapat |
 
-Kısayolu başka bir program kullanıyorsa GarlyFG'nin sol alt köşesinde "başka programda" yazar; o işlevi arayüzden
-kullanın.
+Oyun kısayolları **Ayarlar → Kısayollar**'dan değiştirilebilir (ya da kapatılabilir); değişiklik hemen kaydedilir.
+Kısayolu başka bir program kullanıyorsa GarlyFG'nin sol alt köşesinde ve Kısayollar kartında "başka programda"
+yazar: başka bir tuş seçin. Kısayollar yalnız pencereli arayüz açıkken çalışır (`garlyfg-cli --capture` ile yok).
+GarlyFG ikinci kez açılırsa yeni kopya açık olanı öne getirip kapanır; aynı oyuna ikinci bir oyun modu oturumu
+(ör. ayrıca `garlyfg-cli`) açık bir hatayla reddedilir.
 
 ## 6. Oyun profilleri ve otomatik başlatma
 

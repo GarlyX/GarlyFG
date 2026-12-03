@@ -44,7 +44,9 @@ void waitUntil(double t, const std::atomic<bool>& stop) {
 }
 
 // Explains the most common reasons why the output rate falls short of the expected rate.
-std::string diagnose(const LiveStats& s, double expectedOut) {
+// capFps: the frame rate cap to suggest (decided once per session by the caller, so the advice does not change from
+// one second to the next; 0 = derive it from this window).
+std::string diagnose(const LiveStats& s, double expectedOut, int capFps = 0) {
     if (s.outputFps <= 1.0 || s.captureFps <= 1.0) return {};
     const double frameMs = 1000.0 / s.outputFps;
     // Present() takes far longer than usual (< 1 ms) and the output falls short. Two causes look the same from here:
@@ -55,7 +57,7 @@ std::string diagnose(const LiveStats& s, double expectedOut) {
     //   pins Present while the game, not the overlay, owns the foreground.
     // The earlier text blamed only the driver cap, also on machines where it is off.
     if ((s.presentMs > 2.0 || s.presentMs > 0.6 * frameMs) && s.outputFps < expectedOut * 0.85) {
-        const int cap = std::max(30, static_cast<int>(s.captureFps * 0.85 / 5.0) * 5);  // early windows read low
+        const int cap = capFps > 0 ? capFps : std::max(30, static_cast<int>(s.captureFps * 0.85 / 5.0) * 5);
         char b[512];
         std::snprintf(b, sizeof(b),
                       "Sunum %.1f ms sürüyor, çıkış %.0f / %.0f FPS: ekran kartı oyunla dolu olabilir (oyunda FPS "
@@ -333,6 +335,24 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         stats.target = windowTitle(target);
         stats.refreshHz = displayRefreshHz(target);
     }
+    // A minimized window has no content (WGC hands out its 146x28 title bar, and a restart after a settings change
+    // built the whole pipeline for that size, then reported "exclusive full screen" 10 s later): wait until it is
+    // restored.
+    if (IsIconic(target)) {
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            stats.minimized = true;
+        }
+        setStatus("oyun penceresi simge durumunda, geri açılması bekleniyor");
+        while (!stop && IsWindow(target) && IsIconic(target)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (stop) return Restart::None;
+        if (!IsWindow(target)) {
+            fail("hedef pencere kapandı");
+            return Restart::None;
+        }
+        std::lock_guard<std::mutex> lk(mutex);
+        stats.minimized = false;
+    }
 
     FGSettings s = cfg.settings;
     s.backend = BackendType::D3D11;
@@ -444,7 +464,13 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     constexpr double kLatencyBudgetMs = 10.0;
     const char* budgetEnv = std::getenv("GARLYFG_LATENCY_BUDGET");
     const bool latencyBudget = cfg.latency != LatencyMode::Ultra && budgetEnv && budgetEnv[0] == '1';
-    fg.setMotionSummary(latencyBudget);
+    // Fast-motion guard: while the image moves fast, interpolate instead of predicting. Also in Ultra: its prediction
+    // tore the character and blocked window frames on fast camera turns in The Last of Us (-2.5 dB on the 125-degree
+    // flick corpus); a fast turn now costs the interpolation latency for its duration instead of a torn image.
+    // GARLYFG_ULTRA_ALWAYS_PREDICT=1 keeps Ultra predicting always (A/B).
+    const char* ultraEnv = std::getenv("GARLYFG_ULTRA_ALWAYS_PREDICT");
+    const bool motionGuard = latencyBudget || (cfg.latency == LatencyMode::Ultra && !(ultraEnv && ultraEnv[0] == '1'));
+    fg.setMotionSummary(motionGuard);
     bool extrapolating = cfg.latency == LatencyMode::Ultra || latencyBudget;
     double displayOverheadMs = 5.0;  // present -> shown, learned from the display statistics
     int slowWindows = 0, fastWindows = 0;
@@ -454,7 +480,11 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     // (90th percentile, share of the frame width per real frame); back to extrapolation after 8 calm frames. On the
     // game3d scene (30 FPS, exact ground truth) extrapolation stayed at 30-34 dB below 1.2 % and fell to 23-29 dB
     // above it, always ~3 dB under interpolation.
-    constexpr double kFastMotion = 0.012, kCalmMotion = 0.006;
+    // Ultra keeps predicting through ordinary camera motion (Red Dead Redemption 2 on horseback: 0.9-1.2 % per frame
+    // all the time, which at the budget's thresholds made Ultra interpolate - 12 ms instead of ~3 ms) and switches only
+    // on clear flicks, where its prediction tears.
+    const bool ultraGuard = cfg.latency == LatencyMode::Ultra;
+    const double kFastMotion = ultraGuard ? 0.025 : 0.012, kCalmMotion = ultraGuard ? 0.015 : 0.006;
     bool budgetExtrapolate = extrapolating;  // what the latency budget wants
     bool fastMotion = false;
     int calmFrames = 0;
@@ -496,10 +526,16 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     std::vector<PresentSlot> slots;
     bool haveFrame = false;
     double windowStart = nowSeconds();
-    uint64_t windowCaptures = 0, windowPresents = 0;
+    uint64_t windowCaptures = 0, windowPresents = 0, windowHidden = 0;
+    double slotCostEma = 0.0;      // CPU time of one output frame (interpolate + draw + Present), fed to the pacer
+    int presentWarnWindows = 0;    // consecutive windows with the "Sunum ... ms" symptom
+    std::string presentWarning;    // issued once per session, then kept as is
+    double captureFpsEma = 0.0;
 
     double presentSum = 0, acquireSum = 0, pushSum = 0;
     uint64_t presentCount = 0, acquireCount = 0, pushCount = 0;
+    double captureAgeSum = 0;  // capture timestamp -> frame ready on the GPU queue
+    uint64_t captureAgeCount = 0;
     double queueLatSum = 0;  // pacer queue latency of the real frames of the current 1 s window
     uint64_t queueLatCount = 0;
     double dispLatSum = 0;
@@ -538,7 +574,10 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         }
         presentSum += pt.ms();
         ++presentCount;
-        ++windowPresents;
+        // Only what reached the screen counts as output: with the overlay hidden (game not in front) the frames were
+        // still generated and "presented" here, and the output read 140 FPS while nothing was shown.
+        if (visible) ++windowPresents;
+        else ++windowHidden;
     };
 
     // A real frame that arrived while predicted frames of the previous one were still waiting (see the slot loop).
@@ -550,6 +589,21 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
     double lastHealthCheck = sessionStart;
     const char* simEnv = std::getenv("GARLYFG_TEST_DEVICE_LOSS");
     const double simAfter = simulateLoss && simEnv ? std::atof(simEnv) : 0.0;
+    // Statistics of a second without processed frames (game paused, or the overlay hidden).
+    auto idleStats = [&]() {
+        const double now = nowSeconds();
+        if (now - windowStart < 1.0) return;
+        std::lock_guard<std::mutex> lk(mutex);
+        stats.captureFps = windowCaptures / (now - windowStart);
+        stats.outputFps = windowPresents / (now - windowStart);
+        stats.overlayVisible = overlay.visible();
+        stats.minimized = IsIconic(target) != FALSE;
+        if (!stats.overlayVisible && !stats.minimized) stats.status = "oyun önde değil (overlay gizli)";
+        if (windowPresents == 0) stats.displayLatencyMs = 0.0;
+        windowStart = now;
+        windowCaptures = windowPresents = windowHidden = 0;
+        windowIntervals.clear();
+    };
     while (!stop) {
         // Phase 19: GPU reset (TDR, driver update) or the game moved to another monitor -> rebuild everything.
         if (nowSeconds() - lastHealthCheck > 0.25) {
@@ -599,17 +653,28 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         }
         if (!got) {
             // No new content (game paused / static): keep the last presented frame.
-            const double now = nowSeconds();
-            if (now - windowStart >= 1.0) {
-                std::lock_guard<std::mutex> lk(mutex);
-                stats.captureFps = windowCaptures / (now - windowStart);
-                stats.outputFps = windowPresents / (now - windowStart);
-                stats.overlayVisible = overlay.visible();
-                windowStart = now;
-                windowCaptures = windowPresents = 0;
-                windowIntervals.clear();
-            }
+            idleStats();
             continue;
+        }
+        // Minimized: WGC delivers the 146x28 title bar. Keep the pipeline as it is and wait for the window to return.
+        if (IsIconic(target) || frame.width < 64 || frame.height < 64) {
+            capture.release();
+            std::lock_guard<std::mutex> lk(mutex);
+            stats.minimized = IsIconic(target) != FALSE;
+            stats.status = "oyun penceresi simge durumunda, geri açılması bekleniyor";
+            stats.overlayVisible = false;
+            continue;
+        }
+        // Stale frame: while this loop was stuck (a slow Present at start-up, a stall in the driver) the capture pool
+        // filled up and dropped the game's newer frames, so the newest frame it has can be hundreds of ms old (The Last
+        // of Us start-up: 100-730 ms). Wait briefly for the next one instead of showing and interpolating old content.
+        if (!fromPending && haveFrame && frame.time > 0.0 && pacer.isStale(frame.time, nowSeconds())) {
+            const int waitMs = std::clamp(static_cast<int>(pacer.estimatedInterval() * 1500.0) + 5, 5, 60);
+            phase = "capture.acquireNewer";
+            if (capture.acquireNewer(frame, waitMs)) {
+                std::lock_guard<std::mutex> lk(mutex);
+                ++stats.staleFrames;
+            }
         }
         windowCaptures += 1 + static_cast<uint64_t>(frame.dropped);  // source (game) frame rate
 
@@ -635,17 +700,32 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         if (sample) lastSampleTime = nowSeconds();
         fg.setGpuTiming(sample || !cfg.asyncGpu);
         Timer proc;
+        // Hidden overlay (the game is not in front): nothing reaches the screen, so the frame is not processed at all.
+        // Pushing frames and running motion estimation without ever presenting grew the process memory by ~0.6 MB a
+        // minute (the driver reclaims at Present; a 10 min run hidden most of the time: 115 -> 121 MB). The game's frame
+        // rate is still counted; the first frame after the game returns is shown alone (the pacer's hitch rule).
+        if (haveFrame && !overlay.visible()) {
+            capture.release();
+            idleStats();
+            continue;
+        }
         phase = "fg.pushTexture";
         fg.pushTexture(frame.texture.Get());
         // From the capture timestamp: a frame picked up late (the loop was still presenting) is ready only now.
-        const double processing = std::max(proc.seconds(), nowSeconds() - arrival);
+        const double pushCpu = proc.seconds();
+        const double processing = std::max(pushCpu, nowSeconds() - arrival);
+        // Two separate numbers: the CPU time of the hand-off, and how old the frame is when it is ready. The report
+        // used to call `processing` the "transfer (CPU)": with --hdr on it read 10.5 ms, which was the age of the
+        // capture (DWM converting to FP16 for an SDR monitor), not CPU work.
         if (!sample) {  // sampled frames wait for the GPU; only the asynchronous hand-off is the push cost
-            pushSum += processing * 1000.0;
+            pushSum += pushCpu * 1000.0;
             ++pushCount;
         }
+        captureAgeSum += processing * 1000.0;
+        ++captureAgeCount;
         capture.release();
         haveFrame = true;
-        if (latencyBudget) {
+        if (motionGuard) {
             float p90 = 0.0f;
             if (fg.motionSummary(p90) && fgW > 0) {
                 motionShare = p90 / static_cast<double>(fgW);
@@ -678,8 +758,13 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
         pacer.onRealFrame(arrival, processing, slots, frame.dropped + 1);
         double interpSum = 0;
         int interpCount = 0;
+        double slotWork = 0.0;  // seconds spent working (not waiting) for the slots of this real frame
+        int slotsDone = 0;
+        bool slotsVisible = false;
         for (const PresentSlot& slot : slots) {
             if (stop) break;
+            const double slotStart = nowSeconds();
+            double waited = 0.0;
             const bool generated = std::fabs(slot.t - 1.0f) > 0.001f;  // t = 1: the real frame
             if (generated) {
                 phase = "fg.interpolate";
@@ -698,13 +783,28 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             const double left = slot.time - nowSeconds();
             if (generated && extrapolating && left > 0.003) {
                 phase = "capture.acquire (tahmin sırasında)";
+                const double w0 = nowSeconds();
                 if (capture.acquire(pendingFrame, static_cast<int>((left - 0.002) * 1000.0))) {
                     havePending = true;
                     break;
                 }
+                waited += nowSeconds() - w0;
             }
+            const double w0 = nowSeconds();
             waitUntil(slot.time, stop);
+            waited += nowSeconds() - w0;
+            slotsVisible = slotsVisible || overlay.visible();
             presentFrame(overlay.visible(), generated ? -1.0 : arrival);
+            slotWork += std::max(0.0, nowSeconds() - slotStart - waited);
+            ++slotsDone;
+        }
+        // What one output frame costs this loop (mostly Present, which waits behind the game's GPU work when the GPU is
+        // full). Target-FPS mode keeps the presents of a real frame within its interval; hidden presents cost nothing
+        // and are not measured.
+        if (slotsDone > 0 && slotsVisible) {
+            const double per = slotWork / slotsDone;
+            slotCostEma = slotCostEma <= 0.0 ? per : slotCostEma + (per - slotCostEma) * 0.2;
+            if (adaptive) pacer.setPresentCost(slotCostEma);
         }
 
         phase = "istatistik";
@@ -770,16 +870,33 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
                     }
                 }
             }
+            // Hidden overlay: nothing reached the screen, so there is no display latency (it used to stay frozen at its
+            // last value, 166.9 ms for 10 s after an alt-tab).
             if (dispLatCount > 0) stats.displayLatencyMs = dispLatSum / dispLatCount;
+            else if (windowPresents == 0) stats.displayLatencyMs = 0.0;
             dispLatSum = 0;
             dispLatCount = 0;
             stats.acquireMs = acquireCount ? acquireSum / acquireCount : 0.0;
             stats.pushMs = pushCount ? pushSum / pushCount : 0.0;
+            stats.captureAgeMs = captureAgeCount ? captureAgeSum / captureAgeCount : 0.0;
+            captureAgeSum = 0;
+            captureAgeCount = 0;
             countUneven(windowIntervals, stats);
             windowIntervals.clear();
             const double expectedOut =
                 adaptive ? std::min(pacer.targetFps(), stats.captureFps * cfg.maxRatio) : stats.captureFps * m;
-            stats.warning = diagnose(stats, expectedOut);
+            // The "Sunum ... ms" advice: once per session, after the symptom held for 3 s (start-up seconds read low and
+            // gave a different suggested cap every second, 30-70 FPS in one run), then kept word for word.
+            captureFpsEma = captureFpsEma <= 0.0 ? stats.captureFps : captureFpsEma + (stats.captureFps - captureFpsEma) * 0.2;
+            {
+                std::string w = diagnose(stats, expectedOut);
+                presentWarnWindows = w.empty() ? 0 : presentWarnWindows + 1;
+                if (presentWarning.empty() && presentWarnWindows >= 3) {
+                    const int cap = std::max(30, static_cast<int>(captureFpsEma * 0.85 / 5.0) * 5);
+                    presentWarning = diagnose(stats, expectedOut, cap);
+                }
+                stats.warning = presentWarning;
+            }
             // Interpolation waits for the next real frame, so its latency grows with the game's frame interval: The
             // Last of Us Part I at 33 FPS gave 44-51 ms with "Ekrana uyarla" + Düşük, 7.5-9.7 ms with Ultra.
             const double shownLatency = std::max(stats.displayLatencyMs, stats.latencyMs);  // display stats can be missing
@@ -810,6 +927,9 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             stats.extrapolating = extrapolating;
             stats.fastMotion = fastMotion && budgetExtrapolate;
             stats.motionPx = motionShare * 100.0;
+            stats.motionKnown = motionGuard;
+            stats.resyncs = pacer.resyncs();
+            stats.minimized = false;
             if (stats.warning.empty() && cfg.latency != LatencyMode::Ultra && cfg.latency != LatencyMode::Auto &&
                 !latencyBudget &&
                 shownLatency > 30.0) {
@@ -848,7 +968,7 @@ LiveSession::Impl::Restart LiveSession::Impl::runOnce(bool simulateLoss) {
             presentSum = acquireSum = pushSum = 0;
             presentCount = acquireCount = pushCount = 0;
             windowStart = t;
-            windowCaptures = windowPresents = 0;
+            windowCaptures = windowPresents = windowHidden = 0;
         }
     }
     phase = "overlay.destroy";
@@ -868,6 +988,21 @@ bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
     if (!IsWindow(reinterpret_cast<HWND>(cfg.hwnd))) {
         if (error) *error = "geçersiz pencere";
         return false;
+    }
+    // One session per window, also across processes: two sessions on The Last of Us fought over the presents
+    // (4-7.6 s latency) and neither stopped within 3 s. The mutex lives as long as this session.
+    {
+        char name[96];
+        std::snprintf(name, sizeof(name), "Local\\GarlyFG.OyunModu.%llX",
+                      static_cast<unsigned long long>(cfg.hwnd));
+        HANDLE m = CreateMutexA(nullptr, FALSE, name);
+        if (m && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(m);
+            if (error) *error = "bu pencerede zaten bir GarlyFG oyun modu çalışıyor (başka bir GarlyFG penceresinde ya da "
+                                "garlyfg-cli'de); önce onu durdurun";
+            return false;
+        }
+        windowLock_ = m;
     }
     impl_->cfg = cfg;
     impl_->stop = false;
@@ -892,6 +1027,10 @@ bool LiveSession::start(const LiveConfig& cfg, std::string* error) {
 }
 
 bool LiveSession::stop(int timeoutMs) {
+    if (windowLock_) {
+        CloseHandle(static_cast<HANDLE>(windowLock_));
+        windowLock_ = nullptr;
+    }
     if (!impl_) return true;
     impl_->stop = true;
     if (impl_->thread.joinable()) {

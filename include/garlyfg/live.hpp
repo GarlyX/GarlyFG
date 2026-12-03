@@ -22,10 +22,12 @@ struct CaptureWindowInfo {
     uintptr_t hwnd = 0;
     std::string title;
     std::string process;  // executable file name
-    int width = 0, height = 0;
+    int width = 0, height = 0;  // restored size for a minimized window
+    bool minimized = false;     // game mode waits until it is restored
 };
 
-// Visible top-level windows that can be captured (excludes this process, tool/cloaked/minimized windows).
+// Visible top-level windows that can be captured (excludes this process, tool / cloaked windows; minimized ones are
+// included with minimized = true).
 std::vector<CaptureWindowInfo> listCaptureWindows();
 // First window whose title contains `needle` (case-insensitive ASCII). hwnd == 0 if none.
 CaptureWindowInfo findCaptureWindow(const std::string& needle);
@@ -99,17 +101,19 @@ struct LiveStats {
     std::string target;
     int width = 0, height = 0;  // captured content size
     double captureFps = 0;      // real frames per second delivered by the game
-    double outputFps = 0;       // presents per second
+    double outputFps = 0;       // presents per second that reached the screen (0 while the overlay is hidden)
     double refreshHz = 0;       // display refresh rate (DWM)
     double targetFps = 0;       // adaptive mode output target (0 = fixed multiplier)
     double ratio = 0;           // output frames per real frame (multiplier or fractional)
     double motionMs = 0;        // GPU motion estimation per real frame
     double interpMs = 0;        // GPU interpolation per generated frame
     double latencyMs = 0;       // arrival of a real frame -> its presentation (pacer schedule), last 1 s average
-    double displayLatencyMs = 0;  // arrival of a real frame -> the refresh that showed it (DXGI frame statistics)
+    double displayLatencyMs = 0;  // arrival of a real frame -> the refresh that showed it (DXGI frame statistics);
+                                  // 0 while the overlay is hidden (nothing is shown)
     double presentMs = 0;       // average time spent inside Present()
     double acquireMs = 0;       // average wait for a captured frame
     double pushMs = 0;          // average CPU time to hand a captured frame to the GPU (copy + queued passes)
+    double captureAgeMs = 0;    // average age of a captured frame when it is ready (capture delivery + loop wait)
     int gpuPriority = 0;        // IDXGIDevice::SetGPUThreadPriority value that was accepted (0 = default)
     int flowLevel = 1;          // current flow scale level (0 = 100 % ... 3 = 12.5 %)
     bool autoFlow = false;      // flow scale adapts to the GPU budget
@@ -131,7 +135,11 @@ struct LiveStats {
     bool sceneChange = false;
     bool extrapolating = false;
     bool fastMotion = false;    // interpolating because the image moves fast (extrapolation would smear)
-    double motionPx = 0;        // 90th percentile motion per real frame, % of the frame width // generated frames predict ahead (Ultra, or Auto in its low-latency state)
+    double motionPx = 0;        // 90th percentile motion per real frame, % of the frame width (only when motionKnown)
+    bool motionKnown = false;   // motionPx is measured (only the latency budget reads the motion summary back)
+    bool minimized = false;     // the target window is minimized: the session waits for it
+    uint64_t staleFrames = 0;   // captured frames replaced by a fresher one (the pool filled up while the loop was stuck)
+    int resyncs = 0;            // real frames shown alone after a hitch (no interpolation across the gap)
     bool halfRate = false;      // "Ekrana uyarla" runs at half the refresh while the GPU is full
     double vramMb = 0;          // video memory used by this process (all adapters, local segments)
     int uneven = 0;             // last second: visible present intervals > 1.5x their median (graph: red)
@@ -149,6 +157,9 @@ struct Corpus;  // garlyfg/evaluation.hpp
 // Records `frames` consecutive captured frames of a window, oldest first (no frames are skipped on
 // purpose; gaps show up in the timestamps). Used by fg_record to build fg_quality --corpus data.
 bool recordWindow(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs = 15000);
+// The same, but what the monitor really shows over the window (DWM composition: GarlyFG's overlay and its counter
+// included). GDI screenshots cannot see the DirectComposition overlay; this is how it is checked visually.
+bool recordScreen(uintptr_t hwnd, int frames, Corpus& out, std::string* error, int timeoutMs = 15000);
 
 // The game's own frame rate as Windows.Graphics.Capture delivers it, without frame generation or an overlay
 // (baseline for "how much does GarlyFG cost the game"). One value per second in perSecond.
@@ -192,6 +203,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    void* windowLock_ = nullptr;  // named mutex: one game mode session per window, across processes
     const char* stuckIn_ = "";
     std::string stuckStack_;
 };

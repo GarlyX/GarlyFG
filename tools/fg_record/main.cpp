@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     tools::Args args(argc, argv);
     if (args.has("help") || !args.has("window") || !args.has("out")) {
-        std::printf("fg_record --window \"başlık\" --out KLASÖR [--frames 120]\n");
+        std::printf("fg_record --window \"başlık\" --out KLASÖR [--frames 120] [--screen]\n"
+                    "  --screen: pencerenin üstünde ekranda görüneni kaydet (GarlyFG overlay'i ve sayacı dahil)\n");
         return args.has("help") ? 0 : 2;
     }
     const CaptureWindowInfo win = findCaptureWindow(args.get("window"));
@@ -34,7 +35,9 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
     Corpus corpus;
     std::string err;
-    if (!recordWindow(win.hwnd, frames, corpus, &err)) {
+    // --screen: what the monitor shows over the window (GarlyFG's overlay included), for visual checks of game mode.
+    const bool screen = args.has("screen");
+    if (!(screen ? recordScreen(win.hwnd, frames, corpus, &err) : recordWindow(win.hwnd, frames, corpus, &err))) {
         std::fprintf(stderr, "HATA: %s\n", err.c_str());
         return 1;
     }

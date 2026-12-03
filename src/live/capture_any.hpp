@@ -11,6 +11,8 @@ struct CaptureAny {
     DxgiCapture dxgi;
     bool useDxgi = false;
     bool acquire(WgcCapture::Frame& f, int timeoutMs) { return useDxgi ? dxgi.acquire(f, timeoutMs) : wgc.acquire(f, timeoutMs); }
+    // Desktop duplication always hands out the current desktop, so only WGC frames can be stale.
+    bool acquireNewer(WgcCapture::Frame& f, int timeoutMs) { return !useDxgi && wgc.acquireNewer(f, timeoutMs); }
     void release() { if (!useDxgi) wgc.release(); }
     bool closed() const { return useDxgi ? dxgi.closed() : wgc.closed(); }
     void stop() { wgc.stop(); dxgi.stop(); }

@@ -31,6 +31,10 @@ public:
     // Waits up to timeoutMs for a frame and returns the newest one.
     // newestOnly = true: drop older queued frames (live mode). false: oldest first (recording).
     bool acquire(Frame& out, int timeoutMs, bool newestOnly = true);
+    // The current frame is stale (the pool filled up while the caller was stuck and dropped newer frames): keep it and
+    // wait up to timeoutMs for a frame captured after it. On success `out` holds the newer frame (the stale one is
+    // returned to the pool); otherwise `out` and the current frame are unchanged.
+    bool acquireNewer(Frame& out, int timeoutMs);
     void release();  // return the current frame to the pool
     bool closed() const;
 

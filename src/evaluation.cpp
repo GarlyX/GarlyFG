@@ -204,6 +204,8 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
             r.edgeFG += edgePsnr(out, gt);
             r.psnrBlend += psnr(blend, gt);
             r.edgeBlend += edgePsnr(blend, gt);
+            r.borderFG += borderPsnr(out, gt);
+            r.borderBlend += borderPsnr(blend, gt);
             r.psnrDup += pd;
             if (!prevOut.empty()) {
                 r.flickerFG += errorFlicker(prevOut, prevGt, out, gt);
@@ -219,6 +221,7 @@ CorpusResult evaluateCorpus(IFrameInterpolator& fg, const Corpus& corpus, int st
     if (r.samples > 0) {
         const double s = r.samples;
         r.psnrFG /= s; r.ssimFG /= s; r.edgeFG /= s; r.psnrBlend /= s; r.edgeBlend /= s; r.psnrDup /= s;
+        r.borderFG /= s; r.borderBlend /= s;
     }
     if (flickerSamples > 0) {
         r.flickerFG /= flickerSamples;

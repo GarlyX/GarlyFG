@@ -35,8 +35,10 @@ std::string processName(DWORD pid) {
     return name;
 }
 
+// Minimized windows are listed too (with minimized = true): a game minimized while GarlyFG starts was simply missing
+// from the list. Game mode waits until such a window is restored.
 bool isCapturable(HWND w) {
-    if (!IsWindowVisible(w) || IsIconic(w)) return false;
+    if (!IsWindowVisible(w)) return false;
     if (GetAncestor(w, GA_ROOT) != w) return false;
     const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     if (ex & WS_EX_TOOLWINDOW) return false;
@@ -55,7 +57,14 @@ bool isCapturable(HWND w) {
 BOOL CALLBACK enumProc(HWND w, LPARAM lp) {
     auto* list = reinterpret_cast<std::vector<CaptureWindowInfo>*>(lp);
     if (!isCapturable(w)) return TRUE;
-    const RECT r = live::visibleWindowBounds(w);
+    const bool minimized = IsIconic(w) != FALSE;
+    RECT r = live::visibleWindowBounds(w);
+    if (minimized) {
+        // A minimized window's bounds are its title bar (146x28); the restored size is what the user knows.
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(w, &wp)) r = wp.rcNormalPosition;
+    }
     const int width = r.right - r.left, height = r.bottom - r.top;
     if (width < 100 || height < 100) return TRUE;
     wchar_t title[256];
@@ -68,6 +77,7 @@ BOOL CALLBACK enumProc(HWND w, LPARAM lp) {
     info.process = processName(pid);
     info.width = width;
     info.height = height;
+    info.minimized = minimized;
     list->push_back(std::move(info));
     return TRUE;
 }
@@ -111,11 +121,14 @@ std::vector<CaptureWindowInfo> listCaptureWindows() {
 
 CaptureWindowInfo findCaptureWindow(const std::string& needle) {
     const std::string n = lowerAscii(needle);
+    // A visible match first: the same title may also belong to a minimized window.
+    CaptureWindowInfo minimizedMatch;
     for (const auto& w : listCaptureWindows()) {
-        if (lowerAscii(w.title).find(n) != std::string::npos || lowerAscii(w.process).find(n) != std::string::npos)
-            return w;
+        if (lowerAscii(w.title).find(n) == std::string::npos && lowerAscii(w.process).find(n) == std::string::npos) continue;
+        if (!w.minimized) return w;
+        if (!minimizedMatch.hwnd) minimizedMatch = w;
     }
-    return {};
+    return minimizedMatch;
 }
 
 }  // namespace gfg

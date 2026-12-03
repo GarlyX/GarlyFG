@@ -26,3 +26,6 @@ korpus/
 fg_imgtool_selftest.bmp
 dist/
 build-release/
+
+# Driver log folder that the NVIDIA driver creates in the working directory (umdlogs)
+NVIDIA Corporation/

@@ -1,5 +1,6 @@
 #include "garlyfg/metrics.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gfg {
@@ -53,6 +54,31 @@ double ssim(const ImageRGBA8& a, const ImageRGBA8& b) {
         }
     }
     return windows ? total / windows : 0.0;
+}
+
+double borderPsnr(const ImageRGBA8& a, const ImageRGBA8& b, int strip) {
+    if (a.width != b.width || a.height != b.height || a.empty()) return 0.0;
+    strip = std::max(1, std::min(strip, std::min(a.width, a.height) / 4));
+    double se = 0.0;
+    size_t n = 0;
+    for (int y = 0; y < a.height; ++y) {
+        const bool rowIn = y < strip || y >= a.height - strip;
+        for (int x = 0; x < a.width; ++x) {
+            if (!rowIn && x >= strip && x < a.width - strip) {
+                x = a.width - strip - 1;  // skip the interior of this row
+                continue;
+            }
+            const size_t i = (static_cast<size_t>(y) * a.width + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const double d = static_cast<double>(a.pixels[i + c]) - b.pixels[i + c];
+                se += d * d;
+            }
+            ++n;
+        }
+    }
+    const double mse = se / (static_cast<double>(n) * 3.0);
+    if (mse <= 1e-10) return 99.0;
+    return std::min(99.0, 10.0 * std::log10(255.0 * 255.0 / mse));
 }
 
 double edgePsnr(const ImageRGBA8& out, const ImageRGBA8& ref) {

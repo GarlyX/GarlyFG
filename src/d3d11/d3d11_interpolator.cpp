@@ -125,6 +125,10 @@ bool D3D11Interpolator::prewarmSharedDevice(int adapterIndex, std::string* error
     fg.settings_.adapterIndex = adapterIndex;
     fg.sharedDevice_ = true;
     const bool ok = fg.createDevice(error);
+    // Fill the shader cache too: compiled at the first game mode start this took 15-20 s (the shaders were cold) while
+    // the player waited in the game. Only the device (free-threaded) and D3DCompile are used here, never the context,
+    // so a session starting meanwhile is not disturbed; it finds the cache files or compiles the rest itself.
+    if (ok) fg.compileShaders(nullptr, false);
     fg.ctx_.Reset();  // the destructor must not clear state of a context a session may already be using
     fg.device_.Reset();
     return ok;

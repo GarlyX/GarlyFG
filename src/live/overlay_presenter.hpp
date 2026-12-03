@@ -96,6 +96,7 @@ private:
     RECT rect_{0, 0, 0, 0};
     uint64_t busyPresents_ = 0;
     int width_ = 0, height_ = 0;
+    int inset_[4] = {};  // client area of the target inside the overlay: left, top, right, bottom (pixels)
     bool visible_ = false;
     bool hdr_ = false;
     HANDLE waitable_ = nullptr;  // frame latency waitable object

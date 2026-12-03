@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <initializer_list>
 #include <string>
@@ -24,6 +25,7 @@
 #include "cpu/cpu_math.hpp"
 #include "session_log.hpp"
 #include "garlyfg/frame_pacer.hpp"
+#include "garlyfg/metrics.hpp"
 
 using namespace gfg;
 using namespace gfg::app;
@@ -296,6 +298,134 @@ GFG_TEST("pacer: display snapping drops collisions") {
     GFG_CHECK(p.droppedByDisplay() == 2);
 }
 
+namespace {
+
+// Closed-loop model of the live session: a game presents at sourceFps, a capture pool of two buffers keeps the next
+// two frames after the last one taken (newer ones are dropped while it is full, like Windows.Graphics.Capture), the
+// consumer takes the newest, schedules it with the pacer and spends `cost(i)` seconds in each Present.
+struct LoopResult {
+    double processedFps = 0, outputFps = 0, maxRatio = 0, maxLatencyAfter = 0;
+    int singleSlotFramesAfter = 0, framesAfter = 0;
+};
+
+LoopResult simulateLoop(FramePacer& p, double sourceFps, double seconds, double settleAfter, bool feedCost,
+                        bool freshOnStale, const std::function<double(int)>& cost) {
+    LoopResult r;
+    double t = 0.0, costEma = 0.0;
+    int lastK = -1, outputs = 0, processed = 0, presents = 0;
+    std::vector<PresentSlot> slots;
+    while (t < seconds) {
+        const int newest = static_cast<int>(std::floor(t * sourceFps + 1e-9));
+        int k = lastK < 0 ? newest : std::min(newest, lastK + 2);  // the pool stopped after two frames
+        if (k <= lastK) {
+            k = lastK + 1;
+            t = k / sourceFps;  // wait for the next frame
+        }
+        if (freshOnStale && p.isStale(k / sourceFps, t)) {
+            k = static_cast<int>(std::floor(t * sourceFps + 1e-9)) + 1;  // hold it, take the next one the pool gets
+            t = k / sourceFps;
+        }
+        const int since = lastK < 0 ? 1 : std::min(k - lastK, 2);  // the pool counts what it kept, not what it dropped
+        lastK = k;
+        const double arrival = k / sourceFps;
+        t += 0.0005;  // hand-off to the GPU
+        p.onRealFrame(arrival, t - arrival, slots, since);
+        ++processed;
+        if (arrival > settleAfter) {
+            r.maxRatio = std::max(r.maxRatio, p.effectiveRatio());
+            r.maxLatencyAfter = std::max(r.maxLatencyAfter, p.queueLatency());
+            ++r.framesAfter;
+            if (slots.size() == 1) ++r.singleSlotFramesAfter;
+        }
+        double work = 0.0;
+        for (const PresentSlot& s : slots) {
+            t = std::max(t, s.time);
+            const double c = cost(presents++);
+            t += c;
+            work += c;
+            ++outputs;
+        }
+        if (feedCost && !slots.empty()) {
+            const double per = work / static_cast<double>(slots.size());
+            costEma = costEma == 0.0 ? per : costEma + (per - costEma) * 0.2;
+            p.setPresentCost(costEma);
+        }
+    }
+    r.processedFps = processed / seconds;
+    r.outputFps = outputs / seconds;
+    return r;
+}
+
+}  // namespace
+
+GFG_TEST("pacer: adaptive ratio does not climb when presents are slow") {
+    // The Last of Us Part I: 60 FPS game, 200 Hz, the GPU full so every Present took 4-14 ms. The ratio used to follow
+    // the consumer's slowing pace up to 8x: 4 real FPS, ~1 s latency. It must stay at the source ratio or below.
+    for (const double costMs : {2.0, 5.0, 8.0, 14.0}) {
+        FramePacer p(8, 0.5);
+        p.setTarget(200.0, 8.0);
+        const LoopResult r = simulateLoop(p, 60.0, 10.0, 2.0, true, true, [&](int) { return costMs / 1000.0; });
+        GFG_CHECK(r.maxRatio <= 200.0 / 60.0 + 0.5);
+        GFG_CHECK(r.processedFps > 0.85 * 60.0);              // the game's frames are not skipped
+        GFG_CHECK(r.maxLatencyAfter < 2.0 / 60.0 + 0.010);
+        GFG_CHECK(r.outputFps > 60.0 * 1.2 || costMs >= 14.0);  // frames are still added where there is time
+    }
+}
+
+GFG_TEST("pacer: adaptive ratio without a cost estimate converges") {
+    // Even before the first cost estimate the ratio comes from the source interval, not the consumer's pace.
+    FramePacer p(8, 0.5);
+    p.setTarget(200.0, 8.0);
+    const LoopResult r = simulateLoop(p, 60.0, 10.0, 2.0, false, true, [](int) { return 0.008; });
+    GFG_CHECK(r.maxRatio <= 200.0 / 60.0 + 0.5);
+    GFG_CHECK(r.processedFps > 25.0);
+}
+
+GFG_TEST("pacer: slow first presents leave no queue behind") {
+    // Start-up: the first presents take 400 ms (overlay / DWM warming up while the game fills the GPU). From 3 s on no
+    // frame may be later than 2 frame intervals + 10 ms, and every frame gets its generated frame (no 1x seconds).
+    FramePacer p(2, 0.5);
+    const LoopResult r = simulateLoop(p, 60.0, 8.0, 3.0, false, true, [](int i) { return i < 6 ? 0.4 : 0.001; });
+    GFG_CHECK(r.framesAfter > 250);
+    GFG_CHECK(r.maxLatencyAfter < 2.0 / 60.0 + 0.010);
+    GFG_CHECK(r.singleSlotFramesAfter == 0);
+    GFG_CHECK_NEAR(p.estimatedInterval(), 1.0 / 60.0, 0.002);
+}
+
+GFG_TEST("pacer: a hitch shows the next real frame alone and keeps the interval") {
+    FramePacer p(3, 0.5);
+    std::vector<PresentSlot> s;
+    for (int i = 0; i < 60; ++i) p.onRealFrame(1.0 + i / 60.0, 0.001, s);
+    const double before = p.estimatedInterval();
+    p.onRealFrame(1.0 + 59 / 60.0 + 0.3, 0.001, s);  // the game stalled for 300 ms
+    GFG_CHECK(s.size() == 1);
+    GFG_CHECK_NEAR(s[0].t, 1.0, 1e-6);
+    GFG_CHECK(p.queueLatency() < 0.002);
+    GFG_CHECK_NEAR(p.estimatedInterval(), before, 1e-9);
+    GFG_CHECK(p.resyncs() == 1);
+    p.onRealFrame(1.0 + 59 / 60.0 + 0.3 + 1 / 60.0, 0.001, s);
+    GFG_CHECK(s.size() == 3);
+}
+
+GFG_TEST("pacer: three long gaps in a row adopt the slower source") {
+    FramePacer p(2, 0.5);
+    std::vector<PresentSlot> s;
+    double t = 1.0;
+    for (int i = 0; i < 30; ++i, t += 1 / 60.0) p.onRealFrame(t, 0.001, s);
+    for (int i = 0; i < 10; ++i, t += 0.1) p.onRealFrame(t, 0.001, s);  // the game now runs at 10 FPS
+    GFG_CHECK(p.estimatedInterval() > 0.08);
+    GFG_CHECK(s.size() == 2);
+}
+
+GFG_TEST("pacer: stale capture detection") {
+    FramePacer p(2);
+    std::vector<PresentSlot> s;
+    GFG_CHECK(!p.isStale(0.0, 10.0));  // nothing known yet
+    for (int i = 0; i < 10; ++i) p.onRealFrame(1.0 + i / 60.0, 0.001, s);
+    GFG_CHECK(!p.isStale(1.2, 1.2 + 0.02));
+    GFG_CHECK(p.isStale(1.2, 1.2 + 0.1));
+}
+
 GFG_TEST("display: invalid period is identity") {
     const std::vector<double> input{1.0, 1.1, 1.2};
     GFG_CHECK(displayedTimes(input, 0.0, 0.0) == input);
@@ -418,6 +548,78 @@ GFG_TEST("cli: defaults") {
     GFG_CHECK(o.frames == 120);
     GFG_CHECK(o.settings.multiplier == 2);
     GFG_CHECK_NEAR(o.fps, 30.0, 1e-9);
+}
+
+GFG_TEST("cli: help text matches the parser") {
+    // Every option parseCli accepts is documented, and the documented defaults are the real ones (the help used to say
+    // "low (varsayılan)" for --latency while the default was auto, and left out auto / --measure-fps / --max-ratio).
+    const std::string help = helpText();
+    const char* options[] = {"--help", "--headless", "--diag", "--ui-test", "--frames", "--config", "--backend",
+                             "--adapter", "--multiplier", "--quality", "--scene", "--fps", "--res", "--list-windows",
+                             "--capture", "--measure-fps", "--seconds", "--no-counter", "--counter-pos",
+                             "--counter-scale", "--counter-detail", "--latency", "--flow", "--target", "--max-ratio",
+                             "--vblank", "--sync-gpu", "--capture-api", "--hdr", "--power-saver", "--neural",
+                             "--fallback", "--hud-protect", "--hud", "--always-show"};
+    for (const char* opt : options) {
+        GFG_CHECK(help.find(opt) != std::string::npos);
+        // and the parser knows it (a missing value is fine here; only "unknown argument" is a failure)
+        std::vector<std::string> storage{"garlyfg", opt};
+        std::vector<char*> argv;
+        for (auto& s : storage) argv.push_back(s.data());
+        CliOptions o;
+        std::string err;
+        parseCli(static_cast<int>(argv.size()), argv.data(), o, err);
+        GFG_CHECK(err.find("bilinmeyen") == std::string::npos);
+    }
+    const CliOptions defaults = parseOk({});
+#if defined(GARLYFG_HAS_LIVE)
+    GFG_CHECK(defaults.latency == LatencyMode::Auto);
+#endif
+    GFG_CHECK(help.find("auto (varsayılan) | low") != std::string::npos);
+    GFG_CHECK(help.find("low (varsayılan)") == std::string::npos);
+    GFG_CHECK_NEAR(defaults.maxRatio, 8.0, 1e-9);
+    GFG_CHECK(help.find("varsayılan 8") != std::string::npos);
+    GFG_CHECK(defaults.settings.multiplier == 2);
+    GFG_CHECK(help.find("2 (varsayılan)") != std::string::npos);
+    GFG_CHECK(help.find("yalnız pencereli arayüz") != std::string::npos);  // shortcuts are not a CLI feature
+}
+
+GFG_TEST("hotkeys: parse, name and settings round trip") {
+    unsigned mods = 0, vk = 0;
+    GFG_CHECK(parseHotkey("Ctrl+Alt+M", mods, vk));
+    GFG_CHECK(mods == 3 && vk == 'M');
+    GFG_CHECK(hotkeyName(mods, vk) == "Ctrl+Alt+M");
+    GFG_CHECK(parseHotkey("alt+shift+f10", mods, vk));
+    GFG_CHECK(hotkeyName(mods, vk) == "Alt+Shift+F10");
+    GFG_CHECK(!parseHotkey("G", mods, vk));            // no modifier: would fire while typing
+    GFG_CHECK(!parseHotkey("Ctrl+Alt+F13", mods, vk));
+    GFG_CHECK(!parseHotkey("Win+G", mods, vk));
+    for (size_t i = 1; i < hotkeyChoices().size(); ++i) {
+        GFG_CHECK(parseHotkey(hotkeyChoices()[i], mods, vk));
+        GFG_CHECK(hotkeyName(mods, vk) == hotkeyChoices()[i]);
+        GFG_CHECK(hotkeyChoiceIndex(hotkeyChoices()[i]) == static_cast<int>(i));
+    }
+    AppSettings a;
+    a.hotkeys[1] = "Ctrl+Shift+M";
+    a.hotkeys[2].clear();  // off
+    const auto path = (profileTestDir() / "hotkeys.ini").string();
+    GFG_CHECK(writeSettingsState(path, a, false));
+    AppSettings b;
+    GFG_CHECK(readSettingsState(path, b));
+    GFG_CHECK(b.hotkeys[0] == "Ctrl+Alt+G");
+    GFG_CHECK(b.hotkeys[1] == "Ctrl+Shift+M");
+    GFG_CHECK(b.hotkeys[2].empty());
+}
+
+GFG_TEST("metrics: border PSNR looks only at the outer strip") {
+    ImageRGBA8 a(64, 64), b(64, 64);
+    std::fill(a.pixels.begin(), a.pixels.end(), static_cast<uint8_t>(100));
+    b = a;
+    for (int y = 20; y < 44; ++y)
+        for (int x = 20; x < 44; ++x) b.pixels[(static_cast<size_t>(y) * 64 + x) * 4] = 0;  // interior differs
+    GFG_CHECK(borderPsnr(a, b, 8) >= 99.0);
+    b.pixels[0] = 0;  // corner differs
+    GFG_CHECK(borderPsnr(a, b, 8) < 60.0);
 }
 
 GFG_TEST("cli: help and headless") {

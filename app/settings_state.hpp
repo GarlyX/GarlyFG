@@ -35,6 +35,8 @@ struct AppSettings {
     int slowMo = 0;
     bool advanced = false;
     bool autoStart = false;
+    // In-game shortcuts (GUI only): "Ctrl+Alt+G" form, "" = off. 0 Frame Gen on/off, 1 multiplier, 2 counter.
+    std::string hotkeys[3] = {"Ctrl+Alt+G", "Ctrl+Alt+M", "Ctrl+Alt+H"};
     int sourceVersion = 2;
     std::map<std::string, std::string> unknown;  // forward-compatible keys, preserved verbatim
 };

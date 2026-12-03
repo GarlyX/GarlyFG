@@ -90,3 +90,9 @@ if(GARLYFG_ENABLE_D3D11)
     add_test(NAME gpuinfo
              COMMAND fg_gpuinfo --selftest)
 endif()
+
+# Labels: `ctest -L fast` runs the quick checks (seconds), `ctest -L slow` the long quality / GPU runs.
+set_tests_properties(pacing pacing_target imgtool_roundtrip PROPERTIES LABELS fast)
+if(GARLYFG_ENABLE_D3D11)
+    set_tests_properties(gpuinfo PROPERTIES LABELS fast)
+endif()

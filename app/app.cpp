@@ -46,12 +46,20 @@ bool fileExists(const std::string& p) {
 }
 
 #if defined(_WIN32)
-void HotkeyListener::start() {
+void HotkeyListener::start(const std::string (&keys)[3]) {
+        stop();
+        ready_ = false;
+        for (int i = 0; i < 3; ++i)
+            if (keys[i].empty() || !parseHotkey(keys[i], mods_[i], vks_[i])) mods_[i] = vks_[i] = 0;
         thread_ = std::thread([this] {
             tid_ = GetCurrentThreadId();
-            okToggle_ = RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G') != 0;
-            okMult_ = RegisterHotKey(nullptr, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M') != 0;
-            okCounter_ = RegisterHotKey(nullptr, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H') != 0;  // counter
+            auto reg = [&](int id) {
+                const int i = id - 1;
+                return vks_[i] != 0 && RegisterHotKey(nullptr, id, mods_[i] | MOD_NOREPEAT, vks_[i]) != 0;
+            };
+            okToggle_ = reg(1);
+            okMult_ = reg(2);
+            okCounter_ = reg(3);
             ready_ = true;
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -99,17 +107,7 @@ App::App(const CliOptions& cli, bool loadSaved) {
         // Game mode's D3D11 device now, while no game fills the GPU: created later it waited seconds inside NVIDIA's
         // capture hook (see prewarmLiveDevice). In the background, so the menu opens at once.
         std::thread([adapter = currentSettings().adapterIndex] { prewarmLiveDevice(adapter); }).detach();
-        hotkeys_.start();
-        // Only advertise the shortcuts that could be registered: another program may own one of them (seen on a
-        // test machine: Ctrl+Alt+M was taken, and pressing it opened the game's map instead).
-        if (hotkeys_.toggleRegistered())
-            log(std::string("Oyundayken Ctrl+Alt+G: Frame Gen aç/kapat") +
-                (hotkeys_.multiplierRegistered() ? " · Ctrl+Alt+M: çarpanı değiştir" : "") +
-                (hotkeys_.counterRegistered() ? " · Ctrl+Alt+H: sayaç" : "") + ". (GarlyFG'ye geçmeniz gerekmez.)");
-        else
-            log(txt::kUyariCtrlAltG);
-        if (!hotkeys_.multiplierRegistered()) log(txt::kUyariCtrlAltM);
-        if (!hotkeys_.counterRegistered()) log(txt::kUyariCtrlAltH);
+        registerHotkeys();
         log(txt::kYaDaBuradaEnter);
 #else
         log(txt::kEnterIleSentetikDemoyu);
@@ -210,20 +208,52 @@ void App::stopLive() {
         log("Oyun modu durduruldu.");
     }
 
+void App::registerHotkeys() {
+        hotkeys_.start(settings_.hotkeys);
+        // Only advertise the shortcuts that could be registered: another program may own one of them (seen on a
+        // test machine: Ctrl+Alt+M was taken, and pressing it opened the game's map instead). They can be changed in
+        // Ayarlar > Kısayollar.
+        const char* what[3] = {"Frame Gen aç/kapat", "çarpanı değiştir", "sayaç"};
+        std::string ok;
+        for (int i = 0; i < 3; ++i) {
+            const std::string& k = settings_.hotkeys[i];
+            if (k.empty()) continue;
+            if (hotkeyRegistered(i)) ok += (ok.empty() ? "" : " · ") + k + ": " + what[i];
+            else log("UYARI: " + k + " (" + what[i] + ") başka bir program tarafından kullanılıyor; Ayarlar > Kısayollar'dan "
+                     "başka bir tuş seçin.");
+        }
+        if (!ok.empty()) log("Oyundayken " + ok + ". (GarlyFG'ye geçmeniz gerekmez.)");
+    }
+
+void App::setHotkey(int i, const std::string& name) {
+        if (i < 0 || i > 2) return;
+        unsigned mods = 0, vk = 0;
+        if (!name.empty() && !parseHotkey(name, mods, vk)) return;
+        const std::string norm = name.empty() ? std::string() : app::hotkeyName(mods, vk);
+        // The same combination for two actions: the other one is turned off (RegisterHotKey would refuse it anyway).
+        for (int j = 0; j < 3; ++j)
+            if (j != i && !norm.empty() && settings_.hotkeys[j] == norm) settings_.hotkeys[j].clear();
+        settings_.hotkeys[i] = norm;
+        saveSettings();
+        registerHotkeys();
+        if (!norm.empty() && !hotkeyRegistered(i)) return;  // registerHotkeys logged the conflict
+        log("Kısayol: " + (norm.empty() ? std::string("kapatıldı") : norm));
+    }
+
 void App::handleHotkey(const HotkeyListener::Event& e) {
         if (e.kind == HotkeyListener::Kind::Counter) {
             changeOption(kCounter, +1);
             live_.setCounterVisible(settings_.counterVisible);
-            log(std::string(txt::kCtrlAltHOverlay) + (settings_.counterVisible ? txt::kAcik : txt::kKapali));
+            log(settings_.hotkeys[2] + ": overlay sayacı " + (settings_.counterVisible ? txt::kAcik : txt::kKapali));
             return;
         }
         if (e.kind == HotkeyListener::Kind::Multiplier) {
             changeOption(kMultiplier, +1);
-            log(txt::kCtrlAltMCarpan + options_[kMultiplier].values[options_[kMultiplier].index]);
+            log(settings_.hotkeys[1] + ": çarpan " + options_[kMultiplier].values[options_[kMultiplier].index]);
             return;
         }
         if (live_.running()) {
-            log(txt::kCtrlAltGOyun);
+            log(settings_.hotkeys[0] + ": oyun modu kapatılıyor.");
             stopLive();
             return;
         }
@@ -236,7 +266,7 @@ void App::handleHotkey(const HotkeyListener::Event& e) {
             startLive(w.hwnd, w.title);
             return;
         }
-        log(txt::kCtrlAltGOnde);
+        log(settings_.hotkeys[0] + ": önde bir oyun penceresi yok. Önce oyuna geçin, sonra kısayola basın.");
     }
 
 void App::toggleAutoStart() {
@@ -402,7 +432,8 @@ void App::tick(double now) {
                 log("Oyun modu: " + ls.status);
             }
             if (live_.running() && !liveStallReported_ && now - liveStatusSince_ > 10.0 &&
-                ls.status != txt::kCalisiyor && ls.status.find("overlay gizli") == std::string::npos) {
+                ls.status != txt::kCalisiyor && ls.status.find("overlay gizli") == std::string::npos &&
+                ls.status.find("simge durumunda") == std::string::npos && !ls.minimized) {
                 liveStallReported_ = true;
                 log("HATA: oyun modu 10 saniyedir \"" + ls.status + txt::kAdiminda2 +
                     (ls.status == "ilk kare bekleniyor"
@@ -643,7 +674,11 @@ void App::writeSettings(const std::string& path, bool profile) const {
 void App::loadSettings() { loadSettingsFrom(settingsPath()); }
 
 void App::loadSettingsFrom(const std::string& path) {
+        // Shortcuts belong to the program, not to a game: a profile never changes them.
+        std::string keys[3] = {settings_.hotkeys[0], settings_.hotkeys[1], settings_.hotkeys[2]};
         if (!readSettingsState(path, settings_)) return;
+        if (path != settingsPath())
+            for (int i = 0; i < 3; ++i) settings_.hotkeys[i] = keys[i];
         advanced_ = settings_.advanced;
         autoStart_ = settings_.autoStart;
         syncOptionsFromSettings(settings_, options_, adapters_);

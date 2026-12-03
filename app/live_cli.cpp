@@ -16,7 +16,8 @@ int runListWindows() {
     const auto list = listCaptureWindows();
     std::printf("%zu yakalanabilir pencere:\n", list.size());
     for (const auto& w : list)
-        std::printf("  %-48.48s  %-22.22s  %dx%d\n", w.title.c_str(), w.process.c_str(), w.width, w.height);
+        std::printf("  %-48.48s  %-22.22s  %dx%d%s\n", w.title.c_str(), w.process.c_str(), w.width, w.height,
+                    w.minimized ? "  (küçültülmüş)" : "");
     return 0;
 }
 
@@ -95,15 +96,22 @@ int runCapture(const CliOptions& o) {
     while (live.running() && !g_ctrlC && (o.seconds <= 0 || nowSeconds() - start < o.seconds)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         const LiveStats s = live.stats();
+        // Hidden overlay (game not in front): nothing reaches the screen, so there is no output and no display latency.
+        char display[32];
+        if (s.overlayVisible || s.displayLatencyMs > 0.0) std::snprintf(display, sizeof(display), "ekran %5.1f", s.displayLatencyMs);
+        else std::snprintf(display, sizeof(display), "ekran gizli");
+        std::string flags = std::string(s.extrapolating ? " | tahmin" : "") + (s.fastMotion ? " | hızlı hareket: ara kare" : "") +
+                            (s.halfRate ? " | yarım hız" : "");
+        if (s.motionKnown) {
+            char mv[32];
+            std::snprintf(mv, sizeof(mv), " | hareket %%%.1f", s.motionPx);
+            flags += mv;
+        }
         std::printf("  [%5.1fs] gerçek %5.1f FPS -> çıkış %6.1f FPS | ekran %3.0f Hz | hareket %.2f ms | ara kare %.2f ms"
-                    " | gecikme %5.1f ms (ekran %5.1f) | present %.2f ms | akış %s%s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
+                    " | gecikme %5.1f ms (%s) | present %.2f ms | akış %s%s | oran %.2fx | düzensiz %d (en uzun %.1f ms) | VRAM %.0f MB | %s\n",
                     nowSeconds() - start, s.captureFps, s.outputFps, s.refreshHz, s.motionMs, s.interpMs, s.latencyMs,
-                    s.displayLatencyMs, s.presentMs, flowLevelName(s.flowLevel),
-                    (std::string(s.extrapolating ? " | tahmin" : "") + (s.fastMotion ? " | hızlı hareket: ara kare" : "") +
-                     (s.halfRate ? " | yarım hız" : "") + " | hareket %" + std::to_string(static_cast<int>(s.motionPx * 10 + 0.5) / 10.0).substr(0, 4)).c_str(),
-                    s.ratio, s.uneven,
-                    s.worstIntervalMs,
-                    s.vramMb, s.status.c_str());
+                    display, s.presentMs, flowLevelName(s.flowLevel), flags.c_str(), s.ratio, s.uneven,
+                    s.worstIntervalMs, s.vramMb, s.status.c_str());
         if (s.vblankLocked)
             std::printf("           tazeleme kilidi: periyot %.3f ms | atlanan ara kare %d\n", s.displayPeriodMs,
                         s.displayDrops);
@@ -114,7 +122,7 @@ int runCapture(const CliOptions& o) {
         lastWarning = s.warning;
         peakVramMb = std::max(peakVramMb, s.vramMb);
         std::fflush(stdout);
-        if (s.captureFps > 0) {
+        if (s.captureFps > 0 && s.overlayVisible) {  // hidden seconds show nothing: not part of the averages
             sumCapture += s.captureFps;
             sumOutput += s.outputFps;
             sumLatency += s.latencyMs;
@@ -162,9 +170,13 @@ int runCapture(const CliOptions& o) {
                 static_cast<unsigned long long>(s.realFrames), static_cast<unsigned long long>(s.generatedFrames),
                 summary.averageCaptureFps, summary.averageOutputFps, summary.p1OutputFps,
                 summary.averageLatencyMs, s.recoveries);
-    std::printf("Yakalama yolu (%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | present %.2f ms\n", s.captureApi.c_str(),
-                s.acquireMs, s.pushMs, s.presentMs);
+    std::printf("Yakalama yolu (%s%s): bekleme %.2f ms | aktarım %.3f ms (CPU) | kare yaşı %.2f ms (yakalama -> hazır) | "
+                "present %.2f ms\n",
+                s.captureApi.c_str(), s.hdr ? ", HDR" : "", s.acquireMs, s.pushMs, s.captureAgeMs, s.presentMs);
     if (peakVramMb > 0) std::printf("VRAM (GarlyFG süreci): en çok %.0f MB\n", peakVramMb);
+    if (s.staleFrames > 0 || s.resyncs > 0)
+        std::printf("Takılma sonrası: %llu bayat yakalama karesi yenisiyle değiştirildi, %d gerçek kare ara karesiz gösterildi\n",
+                    static_cast<unsigned long long>(s.staleFrames), s.resyncs);
     if (s.intervalsTotal > 0)
         std::printf("Düzensiz sunum aralığı (> 1.5x medyan): %.1f%%\n",
                     100.0 * static_cast<double>(s.unevenTotal) / static_cast<double>(s.intervalsTotal));
