@@ -25,6 +25,9 @@
 - **Bellek sızıntısı giderildi**: overlay gizliyken (oyun önde değil) kareler GPU'ya gönderilip hiç sunulmuyordu;
   süreç belleği dakikada ~0.6 MB büyüyordu. Artık gizliyken kare işlenmez (oyun FPS'i sayılmaya devam eder).
 - `fg_record --screen`: pencerenin üstünde monitörde görüneni (GarlyFG overlay'i ve sayacı dahil) kaydeder.
+- `--measure-fps` (oyunun kendi FPS'i) bağımsız flip ile sunan oyunlarda düşük okuyordu: The Outlast Trials 60 FPS
+  sınırda 35–58 FPS (Windows'un DXGI Present olayları 60.1/sn). Ölçüm sırasında oyunun köşesine görünmez, sürekli
+  sunan bir katman konur (oyun modundaki gibi DWM birleştirmesi): artık 59.4–60.2 FPS.
 - İlk oyun modu açılışında gölgelendirici derlemesi (15–20 sn) artık program açılırken arka planda önbelleğe yapılır.
 
 ### Arayüz ve kullanım

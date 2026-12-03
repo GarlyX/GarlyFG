@@ -160,3 +160,11 @@ build\bin\fg_testwindow.exe --fps 30 --scene objects
 build\bin\garlyfg-cli.exe --capture "GarlyFG Test" -m 2
 ```
 
+## Oyunun kendi FPS'ini ölçmek (`--measure-fps`)
+
+`garlyfg-cli --measure-fps "oyun" --seconds 10` GarlyFG kapalıyken oyunun FPS'ini yakalama zaman damgalarından sayar.
+Ölçüm sırasında oyunun sol üst köşesine 64x64, tamamen saydam ve her yenilemede sunan bir katman konur: oyun bağımsız
+flip ile sunarken Windows.Graphics.Capture kareleri eksik görüyordu (The Outlast Trials, 60 FPS sınır: 35–58 okundu,
+DXGI Present olayları 60.1/sn). Katman, oyun modundaki overlay gibi DWM birleştirmesini zorlar; taban böylece oyun
+moduyla aynı koşulda ölçülür (59.4–60.2). Bağımsız flip'ten çıkmanın kendi maliyeti bu tabanda yoktur; Outlast'ta ETW
+ile GarlyFG kapalı 60.1, açık 60.0 Present/sn ölçüldü.

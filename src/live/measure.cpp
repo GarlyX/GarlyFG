@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <dcomp.h>
+#include <dxgi1_2.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -69,6 +71,85 @@ bool readback(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src,
 
 }  // namespace
 
+// A 64x64 fully transparent layer on the game's corner that presents every refresh. Windows.Graphics.Capture missed
+// frames of a game presenting without composition (independent flip): The Outlast Trials capped at 60 FPS read 35-58
+// FPS here while the DXGI Present events (ETW) counted 60.1 per second, and with GarlyFG's overlay presenting on top
+// this same measurement read 60.5. A static window was not enough; a presenting one makes DWM compose every game
+// frame, as in game mode, so the baseline is taken under the same condition as game mode. (The cost of losing
+// independent flip itself is not in this baseline: on that game ETW showed 60.1 without and 60.0 with GarlyFG.)
+class CompositionProbe {
+public:
+    CompositionProbe(ID3D11Device* device, HWND target) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"GarlyFGCompositionProbe";
+        RegisterClassExW(&wc);
+        const RECT r = live::visibleWindowBounds(target);
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT |
+                                    WS_EX_NOREDIRECTIONBITMAP,
+                                wc.lpszClassName, L"", WS_POPUP, r.left, r.top, 64, 64, nullptr, nullptr, wc.hInstance,
+                                nullptr);
+        if (!hwnd_) return;
+        ComPtr<IDXGIDevice> dxgiDevice;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) || FAILED(dxgiDevice->GetAdapter(&adapter)) ||
+            FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
+            return;
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = sd.Height = 64;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.Scaling = DXGI_SCALING_STRETCH;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        ComPtr<ID3D11Texture2D> back;
+        if (FAILED(factory->CreateSwapChainForComposition(device, &sd, nullptr, &swap_)) ||
+            FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&dcomp_))) ||
+            FAILED(dcomp_->CreateTargetForHwnd(hwnd_, TRUE, &target_)) || FAILED(dcomp_->CreateVisual(&visual_)) ||
+            FAILED(visual_->SetContent(swap_.Get())) || FAILED(target_->SetRoot(visual_.Get())) ||
+            FAILED(dcomp_->Commit()) || FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&back))) ||
+            FAILED(device->CreateRenderTargetView(back.Get(), nullptr, &rtv_))) {
+            swap_.Reset();
+            return;
+        }
+        device->GetImmediateContext(&ctx_);
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    }
+    ~CompositionProbe() {
+        rtv_.Reset();
+        swap_.Reset();
+        if (hwnd_) DestroyWindow(hwnd_);
+    }
+    // One transparent frame, at most once per ~4 ms.
+    void present() {
+        if (!swap_) return;
+        MSG m;
+        while (PeekMessageW(&m, hwnd_, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        const double now = nowSeconds();
+        if (now - last_ < 0.004) return;
+        last_ = now;
+        // D3D11 flip model: buffer 0 is always the current back buffer. Premultiplied zero = invisible.
+        const float clear[4] = {0, 0, 0, 0};
+        ctx_->ClearRenderTargetView(rtv_.Get(), clear);
+        swap_->Present(0, 0);
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+    ComPtr<IDXGISwapChain1> swap_;
+    ComPtr<IDCompositionDevice> dcomp_;
+    ComPtr<IDCompositionTarget> target_;
+    ComPtr<IDCompositionVisual> visual_;
+    ComPtr<ID3D11RenderTargetView> rtv_;
+    ComPtr<ID3D11DeviceContext> ctx_;
+    double last_ = 0.0;
+};
+
 bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSecond, std::string* error,
                       std::vector<double>* worstGapMs) {
     perSecond.clear();
@@ -79,12 +160,15 @@ bool measureWindowFps(uintptr_t hwnd, double seconds, std::vector<double>& perSe
     if (!createDevice(dev, ctx, error)) return false;
     live::WgcCapture cap;
     if (!cap.start(dev.Get(), reinterpret_cast<HWND>(hwnd), error, 2)) return false;
+    CompositionProbe probe(dev.Get(), reinterpret_cast<HWND>(hwnd));
+    Sleep(300);  // let DWM switch the game to composition
     const double start = nowSeconds();
     double windowStart = start;
     uint64_t frames = 0;
     while (nowSeconds() - start < seconds) {
+        probe.present();
         live::WgcCapture::Frame f;
-        if (cap.acquire(f, 50, true)) {
+        if (cap.acquire(f, 4, true)) {
             frames += 1 + static_cast<uint64_t>(f.dropped);
             if (lastFrame > 0.0 && f.dropped == 0) worst = std::max(worst, (f.time - lastFrame) * 1000.0);
             lastFrame = f.time;
